@@ -4,8 +4,8 @@ The project has independent PHP, Python and browser-JavaScript suites, all used 
 [CI](../.github/workflows/ci.yml). Do not hard-code test/assertion counts in documentation; the
 current runner output is authoritative.
 
-CI covers PHP 8.1, 8.4 and 8.5 with MySQL 8.4 and MariaDB 11.4 and 11.8 (the pairs are listed
-in the workflow; 8.5 with MariaDB 11.8 is the production combination), plus Python 3.11, 3.13 and
+CI covers PHP 8.1, 8.4, 8.5 and 8.6 with MySQL 8.4 and MariaDB 11.4 and 11.8 (the pairs are listed
+in the workflow; 8.6 with MariaDB 11.8 is the production combination), plus Python 3.11, 3.13 and
 3.14. Separate policy checks validate syntax, pinned action SHAs, lock hashes and agreement,
 digest-pinned container bases, the release number in every file that states it, and common secret
 formats. They also check that each lock satisfies every name and version range of the
@@ -25,7 +25,7 @@ fails when a checksum used in the workflow is missing from this table):
 | PHP | PHPUnit | SHA-256 |
 |---|---|---|
 | 8.1, 8.2 | 10.5.66 | `42bcac97bbf9fb1aecf5a7d6a1b37123a11e7e295458978f0e268999f6d9e50f` |
-| 8.3, 8.4, 8.5 | 12.5.39 | `cf9a68e3e294257fac2da235c2dcfef29efd90462cafd67941ef32f52142dfce` |
+| 8.3, 8.4, 8.5, 8.6 | 12.5.39 | `cf9a68e3e294257fac2da235c2dcfef29efd90462cafd67941ef32f52142dfce` |
 
 ```bash
 curl --fail --location --silent --show-error \
@@ -84,7 +84,7 @@ where it exists, `colorama` only on Windows). A plain `pip-compile` run on one m
 that, which is how production once ended up without `uvloop`.
 
 ```bash
-python -m pip install uv==0.13.14
+python -m pip install uv==0.14.0
 uv pip compile requirements.txt --universal --python-version 3.11 --generate-hashes --upgrade \
   -o requirements-lock.txt
 uv pip compile requirements-dev.txt requirements.txt --universal --python-version 3.11 \

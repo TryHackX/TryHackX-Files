@@ -6,9 +6,8 @@
 # Splitting them would mean rewriting those upstreams and exposing the metrics port.
 # MySQL runs as its own service — see docker-compose.yml.
 
-# PHP 8.5 on Debian 13 matches production (PHP 8.5, Python 3.13). The digest makes the build
-# reproducible; Dependabot's docker ecosystem refreshes tag and digest together.
-FROM php:8.5-apache-trixie@sha256:08af36df144462d84c7f16190557eec06cb9f656882685610b712a15eec54d46
+# The digest makes the build reproducible; Dependabot's docker ecosystem refreshes tag and digest together.
+FROM php:8.5-apache-trixie@sha256:482f5e761acf3dae9115046094165205ec33f6492de9d0f1fc714a634f2b2d5e
 
 # PYTHONUNBUFFERED: the upload server's print() warnings must reach `docker compose logs` at once.
 ENV DEBIAN_FRONTEND=noninteractive \

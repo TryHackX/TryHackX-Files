@@ -1,6 +1,6 @@
 # TryHackX Files testing and quality gates
 
-CI runs the same classes of checks across PHP 8.1/8.4/8.5, MySQL 8.4, MariaDB 11.4/11.8 (8.5 with
+CI runs the same classes of checks across PHP 8.1/8.4/8.5/8.6, MySQL 8.4, MariaDB 11.4/11.8 (8.6 with
 MariaDB 11.8 is what production runs) and Python 3.11/3.13/3.14. The exact pairs are in
 `.github/workflows/ci.yml`; branches are tested once, through their pull request.
 
