@@ -7,6 +7,27 @@ Notable TryHackX Files changes are recorded here. The format follows
 Detailed pre-2.69 development notes were condensed when all public documentation was standardized
 in English for the first GitHub release.
 
+## [2.81.6] - 2026-12-24
+
+### Security
+
+- pydantic 2.14.4 for the upload server; 2.14.2 closed two advisories, GHSA-qpmf-fgh3-ff25 and
+  GHSA-3r8g-cqwr-jr29.
+
+### Changed
+
+- FastAPI 0.168.3, Starlette 1.11.2, Uvicorn 0.58.0, uvloop 0.24.0, cryptography 51.0.1, bcrypt 5.1.0
+  and PyMySQL 1.2.4 for the upload server, and imageio-ffmpeg 0.8.2, which brings ffmpeg 9.0.2 instead
+  of 7.0.2. Thumbnails of MP4, MKV, WebM, AVI, WMV, FLV and MOV files come out in the same sizes.
+- The tests also run on PHP 8.6, with MySQL 8.4 and MariaDB 11.8. Test tools PHPStan 2.4.1,
+  pytest 9.2.0, Ruff 0.17.8 and uv 0.14.0, the CI action setup-php 2.41.0, and newer builds of the
+  PHP 8.5 and MySQL 8.4 images.
+
+### Upgrade notes
+
+- No schema change. Install the new hash-locked requirements into the virtual environment and
+  restart `filehost-upload` and `filehost-mail-worker`. The bundled ffmpeg takes about 90 MB more.
+
 ## [2.81.5] - 2026-10-28
 
 ### Changed

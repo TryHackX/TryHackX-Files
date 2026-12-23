@@ -1,6 +1,6 @@
 # Upgrading an existing TryHackX Files installation
 
-This guide upgrades a running installation to **2.81.5**, database schema **64**. A code-only
+This guide upgrades a running installation to **2.81.6**, database schema **64**. A code-only
 rollback is not assumed to be compatible with a newer schema.
 
 > Create and restore-test a backup first. Migration locks, journaling and readiness checks reduce
@@ -142,6 +142,12 @@ After a failed step, web requests wait five minutes before running it again and 
 meanwhile, so a broken upgrade is not re-run by every visitor. Once the cause is fixed, retry at
 once as the service account — `sudo -u "$SERVICE_USER" php scripts/migrate.php` — instead of
 waiting (exit 0: schema current and ready; 2: the migration failed again, see the journal).
+
+2.81.6 is a **code-only upgrade — the schema stays at 64.** Install the release's hash-locked
+requirements into the virtual environment (FastAPI 0.168.3, Starlette 1.11.2, Uvicorn 0.58.0,
+pydantic 2.14.4, cryptography 51.0.1, imageio-ffmpeg 0.8.2 and others) and restart `filehost-upload`
+and `filehost-mail-worker`; the systemd unit templates are unchanged. The bundled ffmpeg 9.0.2 takes
+about 90 MB more than the old one. From an earlier release, follow the notes below too.
 
 2.81.5 is a **code-only upgrade — the schema stays at 64.** It changes the upload page only (a group
 of uploads is no longer interrupted by the verification); no requirement changes. Restart
