@@ -18,7 +18,7 @@ function type(input, value) {
 }
 
 function fields(list) {
-	const page = createPage({ html: '<div id="holder"></div>', globals: { t: text } });
+	const page = createPage({ html: '<div id="holder"></div>', globals: { t: text, FHUi: { addEyes() {} } } });
 	page.run('api.js', 'file-passwords.js');
 	const form = page.window.FHFilePasswords.mount(page.byId('holder'), list);
 	return Object.assign(page, { form, inputs: page.$$('#holder input') });
@@ -104,7 +104,7 @@ function collectionPage(api) {
 	page.byId('collectionBootstrap').dataset.config = JSON.stringify({ collectionId: 'abc', zipUrl: 'https://files.example/api/collection?id=abc' });
 	const toasts = [];
 	page.run('util.js', 'api.js');
-	page.window.FHUi = { toast: message => toasts.push(message), singleFlight: (_key, task) => Promise.resolve(task()) };
+	page.window.FHUi = { addEyes() {}, toast: message => toasts.push(message), singleFlight: (_key, task) => Promise.resolve(task()) };
 	page.run('file-passwords.js', 'collection.js');
 	return Object.assign(page, {
 		toasts,

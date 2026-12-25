@@ -1,4 +1,10 @@
 <?php
+/*
+ * The trash of deleted files.
+ *   php scripts/file-quarantine.php list
+ *   php scripts/file-quarantine.php restore FILE_ID
+ *   php scripts/file-quarantine.php purge FILE_ID --force
+ */
 
 if (PHP_SAPI !== 'cli') {
 	http_response_code(403);

@@ -74,7 +74,9 @@ function fileTypeInfo(string $name, string $mime = ''): array
 function fileIconHtml(string $name, string $mime = ''): string
 {
 	$info = fileTypeInfo($name, $mime);
-	return '<i class="fa-solid ' . $info['icon'] . '" title="' . htmlspecialchars($info['label'], ENT_QUOTES) . '" aria-hidden="true"></i>';
+	// fa-ext-…: an icon of its own in packages that have one (IconPacks), nothing in the built-in set.
+	$own = preg_match('/\.([a-z0-9]{1,8})$/iD', $name, $m) === 1 ? ' fa-ext-' . strtolower($m[1]) : '';
+	return '<i class="fa-solid ' . $info['icon'] . $own . '" title="' . htmlspecialchars($info['label'], ENT_QUOTES) . '" aria-hidden="true"></i>';
 }
 
 function fileTypeLabel(string $name, string $mime = ''): string

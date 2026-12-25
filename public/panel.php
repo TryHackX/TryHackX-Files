@@ -226,7 +226,7 @@ $tabs = [
 	'users' => [$isAdmin, 'fa-users', 'panel.nav.users'],
 	'moderate' => [$canModerationPanel, 'fa-shield-halved', 'panel.nav.moderate'],
 	'settings' => [$isAdmin, 'fa-gear', 'panel.nav.settings'],
-	'myfiles' => [true, 'fa-folder-open', 'panel.nav.myfiles'],
+	'myfiles' => [true, 'fa-folder-open fa-own-files', 'panel.nav.myfiles'],
 	'premium' => [!$isAdmin && PremiumSettings::isEnabled(), 'fa-gem', 'premium.nav'],
 	'myads' => [!$isAdmin && AdsSettings::myAdsVisible((int) $currentUser['id']), 'fa-rectangle-ad', 'panel.myads.nav'],
 	'notifications' => [true, 'fa-bell', 'notif.title'],
@@ -309,6 +309,7 @@ $scripts = array_keys(array_filter([
 	'panel-mail' => $tab === 'settings' && $settingsTab === 'email',
 	'panel-settings-history' => $tab === 'settings' && $settingsTab === 'system',
 	'panel-pages' => $tab === 'settings' && $settingsTab === 'site',
+	'panel-icons' => $tab === 'settings' && $settingsTab === 'site',
 	'panel-ads-common' => $inAds || $tab === 'myads',
 	'panel-ads' => $inAds,
 	'panel-myads' => $tab === 'myads',
@@ -330,7 +331,7 @@ require_once __DIR__ . '/../src/includes/password_checklist.php';
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
 	<?= Theme::script(APP_URL) ?>
 	<title><?= _h($tabName) ?> - <?= _h('panel.title') ?> - <?= htmlspecialchars(APP_NAME, ENT_QUOTES, 'UTF-8') ?></title>
-	<link rel="stylesheet" href="<?= $appUrl ?>/assets/fontawesome/css/all.min.css?v=<?= APP_VERSION ?>">
+	<link rel="stylesheet" href="<?= $appUrl . htmlspecialchars(IconPacks::stylesheet(), ENT_QUOTES) ?>">
 	<link rel="stylesheet" href="<?= $appUrl ?>/assets/css/base.css?v=<?= APP_VERSION ?>">
 	<link rel="stylesheet" href="<?= $appUrl ?>/assets/css/panel.css?v=<?= APP_VERSION ?>">
 	<link rel="stylesheet" href="<?= $appUrl ?>/assets/css/panel-tables.css?v=<?= APP_VERSION ?>">

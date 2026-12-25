@@ -1,4 +1,10 @@
 <?php
+/*
+ * Housekeeping: expired files and links, storage limits, queues of deletions, warnings, payments, statistics.
+ * The upload server runs it by itself when that is switched on in the panel; otherwise from cron, every 15 minutes:
+ *   php /path/to/app/scripts/cleanup.php
+ * Exit 0: every step worked, 1: a step failed (the others still ran) or the script could not start.
+ */
 
 if (PHP_SAPI !== 'cli') {
 	http_response_code(403);

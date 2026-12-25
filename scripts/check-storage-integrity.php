@@ -1,4 +1,11 @@
 <?php
+/*
+ * Compares every file in the database with its folder and manifest, and lists folders that belong to no file.
+ *   php scripts/check-storage-integrity.php [--json]                    changes nothing
+ *   php scripts/check-storage-integrity.php --repair-missing            writes manifests of old files whose name and size match
+ *   php scripts/check-storage-integrity.php --remove-orphans [--force]  deletes the listed folders for good
+ * More than half of all folders without a file looks like a wrong UPLOADS_PATH, so then --force is needed.
+ */
 
 if (PHP_SAPI !== 'cli') {
 	http_response_code(403);

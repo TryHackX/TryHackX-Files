@@ -54,6 +54,7 @@
 			rows.unshift(common.row);
 		}
 		holder.replaceChildren(...rows);
+		window.FHUi.addEyes(holder);
 
 		function mark(field, wrong) {
 			field.wrong = wrong;

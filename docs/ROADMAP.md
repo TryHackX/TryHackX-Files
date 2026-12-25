@@ -1,6 +1,6 @@
 # TryHackX Files roadmap
 
-**Updated:** 2026-12-25 for version 2.82.0
+**Updated:** 2026-12-25 for version 2.83.0
 
 Only work that is still open. What has been done is in [CHANGELOG.md](../CHANGELOG.md).
 

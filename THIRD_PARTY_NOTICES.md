@@ -16,6 +16,9 @@ The upstream license and attribution information is available at
 <https://fontawesome.com/license/free>. The attribution comment embedded in
 `public/assets/fontawesome/css/all.min.css` must not be removed.
 
+A package that an operator adds in the panel, such as Font Awesome Pro, is kept in the private data directory
+under the operator's own licence. It must not be committed here or passed on.
+
 ## FFmpeg (via imageio-ffmpeg)
 
 The `imageio-ffmpeg` Python package (BSD-2-Clause) installs a prebuilt static FFmpeg executable

@@ -264,6 +264,10 @@
     color: var(--warning);
 }
 
+.file-info > .file-badge {
+    margin: 0 4px 0 0;
+}
+
 .file-badge.used {
     background: var(--bg-hover, rgba(148, 163, 184, 0.15));
     color: var(--text-muted);

@@ -595,6 +595,25 @@ th[tabindex]:focus-visible {
 	transition: opacity 0.2s ease;
 }
 
+.toast-item.is-anchored::after {
+	content: '';
+	position: absolute;
+	left: clamp(8px, calc(var(--arrow, 50%) - 5px), calc(100% - 18px));
+	bottom: -6px;
+	width: 10px;
+	height: 10px;
+	background: inherit;
+	border: inherit;
+	border-width: 0 1px 1px 0;
+	transform: rotate(45deg);
+}
+
+.toast-item.is-anchored.is-below::after {
+	top: -6px;
+	bottom: auto;
+	border-width: 1px 0 0 1px;
+}
+
 .auth-modal,
 .captcha-overlay,
 .modal-bg {
@@ -871,6 +890,47 @@ th[tabindex]:focus-visible {
 	font-size: 0.95rem;
 	transition: border-color 0.2s, box-shadow 0.2s;
 	outline: none;
+}
+
+.pw-field {
+	position: relative;
+	display: block;
+	flex: 1 1 auto;
+	width: 100%;
+	min-width: 0;
+}
+
+.pw-field > input {
+	width: 100%;
+	padding-right: 44px;
+}
+
+.pw-field > input::-ms-reveal {
+	display: none;
+}
+
+.pw-eye {
+	position: absolute;
+	inset: 1px 1px 1px auto;
+	width: 42px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	border: 0;
+	border-radius: 9px;
+	background: none;
+	color: var(--text-muted);
+	cursor: pointer;
+}
+
+.pw-eye:hover,
+.pw-eye[aria-pressed="true"] {
+	color: var(--text);
+}
+
+.pw-eye:focus-visible {
+	outline: 2px solid var(--accent-text);
+	outline-offset: -3px;
 }
 
 .auth-input:focus {

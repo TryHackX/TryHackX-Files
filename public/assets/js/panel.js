@@ -252,7 +252,7 @@
 
 	const modules = Object.assign({}, ...[
 		'Filters', 'Files', 'MyFiles', 'Collections', 'FileOptions', 'Trash', 'AccountTools', 'Users', 'Groups', 'Languages', 'Moderation', 'Dashboard', 'Settings', 'Docs', 'Notifications',
-		'Plans', 'Premium', 'MyPremium', 'AdsCommon', 'Ads', 'MyAds', 'Mail', 'SettingsHistory', 'Pages', 'BulkOptions', 'Boxes'
+		'Plans', 'Premium', 'MyPremium', 'AdsCommon', 'Ads', 'MyAds', 'Mail', 'SettingsHistory', 'Pages', 'Icons', 'BulkOptions', 'Boxes'
 	].map(name => window['FHPanel' + name]));
 
 	function wireEmailValidation(inputId, statusId) {
@@ -489,6 +489,7 @@
 				if (document.getElementById('mailQueue')) modules.loadMailQueue();
 				if (document.getElementById('settingsHistoryBody')) modules.loadSettingsHistory();
 				if (document.getElementById('sitePagesBody')) modules.loadSitePages();
+				if (document.getElementById('iconPacksBody')) modules.loadIconPacks();
 				if (document.getElementById('plansBody')) { modules.loadPlans(); modules.loadPaymentPlugins(); modules.loadPromoCodes(); }
 				if (document.getElementById('notifDefaultsBody')) {
 					modules.bindActions();

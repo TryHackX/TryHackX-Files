@@ -1,5 +1,7 @@
 <?php
 
+require_once __DIR__ . '/IconPacks.php';
+
 final class SiteOptions
 {
 	private const NUMBERS = [
@@ -19,6 +21,7 @@ final class SiteOptions
 		'search_engines' => false,
 		'short_links' => true,
 		'link_cards' => true,
+		'icon_better' => true,
 	];
 	private const CHOICES = [
 		'default_theme' => ['auto' => 'theme.auto', 'light' => 'theme.light', 'dark' => 'theme.dark'],
@@ -40,7 +43,7 @@ final class SiteOptions
 
 	public static function choice(string $key): string
 	{
-		$choices = array_keys(self::CHOICES[$key]);
+		$choices = array_map(strval(...), array_keys(self::choices($key)));
 		$stored = (string) Database::getSetting($key, $choices[0]);
 		return in_array($stored, $choices, true) ? $stored : $choices[0];
 	}
@@ -48,7 +51,11 @@ final class SiteOptions
 	/** @return array<string, string> */
 	public static function choices(string $key): array
 	{
-		return self::CHOICES[$key];
+		return match ($key) {
+			'icon_pack' => IconPacks::choices(),
+			'icon_style' => IconPacks::styleChoices(),
+			default => self::CHOICES[$key],
+		};
 	}
 
 	public static function text(string $key): string
@@ -66,8 +73,9 @@ final class SiteOptions
 		foreach (self::SWITCHES as $key => $on) {
 			$fields[$key] = ['switch', $on ? '1' : '0', 'site.' . $key];
 		}
-		foreach (self::CHOICES as $key => $choices) {
-			$fields[$key] = ['choice', array_key_first($choices), $choices, 'site.' . $key];
+		foreach ([...array_keys(self::CHOICES), 'icon_pack', 'icon_style'] as $key) {
+			$choices = self::choices($key);
+			$fields[$key] = ['choice', (string) array_key_first($choices), $choices, 'site.' . $key];
 		}
 		foreach (self::TEXTS as $key => $longest) {
 			$fields[$key] = ['text', '', $longest, 'site.' . $key];

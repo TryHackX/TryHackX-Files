@@ -20,7 +20,7 @@ Before staging files:
 4. preserve the licenses and notices of bundled third-party components;
 5. back up the database, `config/config.local.php`, `data/` and `uploads/` outside the
    repository;
-6. keep one version in `CHANGELOG.md`: the new section replaces the one of the previous release. Facts that stay
+6. keep in `CHANGELOG.md` the new version and the last big release it builds on, nothing older. Facts that stay
    true belong in the guides, not there.
 
 Never publish an installation key, database credentials, sessions, payment credentials, uploaded

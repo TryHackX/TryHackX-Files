@@ -81,6 +81,7 @@
 		modal.appendChild(body);
 		bg.appendChild(modal);
 		document.body.appendChild(bg);
+		window.FHUi.addEyes(bg);
 		return { bg: bg, form: form, input: input, cancel: cancel, submit: submit, message: message };
 	}
 

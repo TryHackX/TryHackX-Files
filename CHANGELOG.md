@@ -4,8 +4,30 @@ Notable TryHackX Files changes are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-Only the newest release is supported, so only its changes are listed. An upgrade from any older release follows
-[docs/MIGRATION.md](docs/MIGRATION.md).
+Only the newest release is supported. Listed are its changes and those of 2.82.0, the big release it builds on; an
+upgrade from any older release follows [docs/MIGRATION.md](docs/MIGRATION.md).
+
+## [2.83.0] - 2026-12-25
+
+### Added
+
+- **Icons from your own Font Awesome package.** Settings > Site > Icons takes the zip of version 6 or 7, Pro or
+  Free, and draws the whole site with it: up to 16 styles, a preview before anything is saved, and icons that only
+  Pro has where they fit better (a file shows ZIP, MP3 or PDF in its icon). Only the fonts and the names of the
+  icons are taken out of the package. They stay in the data directory of that server and are never part of this
+  repository. The same from the command line: `scripts/icon-pack.php`.
+- An eye inside every password field shows what was typed. The password is hidden again when the form is sent or
+  its window is closed.
+
+### Changed
+
+- The name of the chosen theme appears at the theme button instead of at the bottom of the page.
+- The buttons over the mail queue stand in the middle.
+
+### Fixed
+
+- The counters in buttons, tabs and notifications stand level with their text and can be seen in the light theme.
+- The padlock of a protected file no longer sticks to the file's number in the panel.
 
 ## [2.82.0] - 2026-12-25
 

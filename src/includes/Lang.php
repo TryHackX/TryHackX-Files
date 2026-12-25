@@ -333,6 +333,7 @@ class Lang
 		'panel-mail' => ['panel.mail.'],
 		'panel-settings-history' => ['panel.hist.'],
 		'panel-pages' => ['panel.pages.'],
+		'panel-icons' => ['panel.icons.'],
 		'panel-ads-common' => ['panel.ads.', 'panel.dash.no_data'],
 		'panel-ads' => ['panel.ads.', 'ads.err_', 'panel.myads.addon_', 'panel.coll.owner_deleted', 'panel.users.active', 'panel.users.inactive'],
 		'panel-myads' => ['panel.myads.', 'panel.ads.', 'panel.prem.invoice_btn'],

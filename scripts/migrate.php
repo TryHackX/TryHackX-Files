@@ -1,4 +1,9 @@
 <?php
+/*
+ * Upgrades the database now. Run it as the account PHP runs as.
+ *   php scripts/migrate.php
+ * Exit 0: the schema is current and ready, 1: it could not start, 2: a step failed (see the table migration_journal).
+ */
 
 if (PHP_SAPI !== 'cli') {
 	http_response_code(403);

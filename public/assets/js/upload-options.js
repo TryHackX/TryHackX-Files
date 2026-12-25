@@ -93,11 +93,6 @@
 		}
 
 		['input', 'change'].forEach(type => box.addEventListener(type, () => { draw(); keep(); }));
-		byId('uoReveal').addEventListener('click', event => {
-			const shown = fields.password.type === 'password';
-			fields.password.type = shown ? 'text' : 'password';
-			window.FHUi.press(event.currentTarget, shown);
-		});
 		restore();
 		draw();
 

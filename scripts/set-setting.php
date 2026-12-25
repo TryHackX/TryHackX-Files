@@ -1,4 +1,10 @@
 <?php
+/*
+ * Settings that have no field in the panel.
+ *   php scripts/set-setting.php                     all of them with their values
+ *   php scripts/set-setting.php NAME VALUE          change one
+ *   php scripts/set-setting.php NAME --default      back to the default
+ */
 
 if (PHP_SAPI !== 'cli') {
 	http_response_code(403);

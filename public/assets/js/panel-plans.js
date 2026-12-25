@@ -149,6 +149,7 @@
 
 		const msg = document.getElementById('pluginMessage');
 		if (msg) { msg.textContent = ''; msg.className = 'auth-message'; }
+		window.FHUi.addEyes(document.getElementById('pluginModal'));
 		showModal('pluginModal');
 	}
 

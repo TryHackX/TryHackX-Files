@@ -462,6 +462,7 @@ main h3 {
 }
 
 .btn.collect-slide {
+	align-items: baseline;
 	max-width: 0;
 	padding-left: 0;
 	padding-right: 0;
@@ -538,9 +539,10 @@ main h3 {
 	justify-content: center;
 	min-width: 22px;
 	height: 20px;
+	margin-block: -2px;
 	padding: 0 6px;
 	border-radius: 999px;
-	background: rgba(255, 255, 255, 0.22);
+	background: color-mix(in srgb, currentColor 20%, transparent);
 	font-size: 0.78rem;
 	font-weight: 600;
 }

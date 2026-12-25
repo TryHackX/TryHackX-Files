@@ -54,8 +54,7 @@
 		return i >= 0 ? name.slice(i + 1).toLowerCase() : '';
 	}
 
-	function resolve(name, mime) {
-		var e = ext(name);
+	function known(e, mime) {
 		if (Object.prototype.hasOwnProperty.call(EXT, e)) return { icon: EXT[e][0], label: EXT[e][1] };
 		if (mime) {
 			var major = String(mime).split('/')[0];
@@ -63,6 +62,13 @@
 			return { icon: 'fa-file', label: mime };
 		}
 		return { icon: 'fa-file', label: e ? e.toUpperCase() : 'File' };
+	}
+
+	// fa-ext-…: an icon of its own in packages that have one (src/includes/IconPacks.php), nothing in the built-in set.
+	function resolve(name, mime) {
+		var e = ext(name);
+		var found = known(e, mime);
+		return { icon: found.icon + (/^[a-z0-9]{1,8}$/.test(e) ? ' fa-ext-' + e : ''), label: found.label };
 	}
 
 	function esc(s) {

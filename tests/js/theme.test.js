@@ -38,6 +38,15 @@ test('a chosen theme does not care about the device', () => {
 	assert.equal(dark.light(), false);
 });
 
+test('the name of the theme stands at the button that was pressed, one message however quickly it is pressed', () => {
+	const page = open('auto', 'dark');
+	const press = () => page.$('button').dispatchEvent({ type: 'click', bubbles: true });
+	press();
+	press();
+	assert.deepEqual(page.$$('.toast-item').map(item => [item.querySelector('.toast-text').textContent, item.classList.contains('is-anchored')]), [['Theme: dark', true]]);
+	assert.equal(page.$$('.toast-stack .toast-item').length, 0, 'nothing at the bottom of the page');
+});
+
 test('the button goes to the other theme, back, and to the device; each press is remembered and said', () => {
 	const page = open('auto', 'dark');
 	assert.deepEqual(page.press(), ['light', true]);

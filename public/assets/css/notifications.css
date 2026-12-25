@@ -163,7 +163,6 @@
 	color: var(--accent-text);
 	font-size: 0.72rem;
 	font-weight: 700;
-	vertical-align: 1px;
 }
 
 .notif-empty {

@@ -88,7 +88,7 @@ async function render([, script, module, loader, action, answer, target, options
 }
 
 function handlersOf(html) {
-	return parseTags(html).flatMap(tag => tag.attrs.filter(attr => /^data-fh-/.test(attr.name)).map(attr => ({ attr, ...runHandler(attr.name, attr.value) })));
+	return parseTags(html).flatMap(tag => tag.attrs.filter(attr => /^data-fh-(?!i18n)/.test(attr.name)).map(attr => ({ attr, ...runHandler(attr.name, attr.value) })));
 }
 
 const elementsOf = node => node.querySelectorAll('*').map(element => element.tagName + '[' + element.getAttributeNames().join(',') + ']');

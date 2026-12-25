@@ -8,6 +8,17 @@
 .confirm-names li { overflow-wrap: anywhere; }
 .section-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .section-head-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; min-width: 0; }
+.section-head-actions.is-centered { justify-content: center; }
+
+.icon-preview {
+	display: block;
+	width: 100%;
+	height: 126px;
+	border: 1px solid var(--border);
+	border-radius: 12px;
+	background: var(--bg-card);
+	color-scheme: normal;
+}
 
 .upload-progress {
 	height: 6px;

@@ -435,9 +435,24 @@ Run maintenance scripts as that account (`sudo -u www-data php scripts/...`), no
 a script creates as root, with the private modes the application uses, cannot be read by the
 upload service afterwards: a restored or repaired upload would stop downloading, and the cleanup
 could no longer purge a quarantine copy. `cleanup.php`, `file-quarantine.php`, `mail-worker.php`, `migrate.php`,
-`set-setting.php` and `check-storage-integrity.php` with `--repair-missing` or `--remove-orphans` therefore refuse
+`set-setting.php`, `icon-pack.php` and `check-storage-integrity.php` with `--repair-missing` or `--remove-orphans` therefore refuse
 root and print the command for the account that owns the storage; `--allow-root` lets a deliberate run through
 (chown what it creates afterwards).
+
+### Icons from your own package
+
+The panel (**Settings → Site → Icons**) takes a Font Awesome 6 or 7 zip up to the PHP upload limit, 8 MiB with the
+pool above. The zip "For the web" of Pro is bigger. Either zip its folders `css` and `webfonts` again, which is all
+that is used, or add the whole one here:
+
+```bash
+sudo -u www-data php scripts/icon-pack.php add /tmp/fontawesome-pro-7.3.1-web.zip
+sudo -u www-data php scripts/icon-pack.php                       # what is installed, with its ID
+sudo -u www-data php scripts/icon-pack.php use ID regular        # or: use built-in
+sudo -u www-data php scripts/icon-pack.php remove ID
+```
+
+The package is kept in `data/icons/`, so it is part of a backup of the data directory and never of an upgrade.
 
 ### Settings without a panel field
 

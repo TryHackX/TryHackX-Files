@@ -1,4 +1,9 @@
 <?php
+/*
+ * Counts rows that point at a parent that is not there. Changes nothing.
+ *   php scripts/check-db-integrity.php
+ * Exit 0: none, 2: some were found, 1: the check could not be made.
+ */
 
 if (PHP_SAPI !== 'cli') {
 	http_response_code(403);

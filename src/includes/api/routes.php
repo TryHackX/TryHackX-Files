@@ -226,6 +226,10 @@ $routes = [
 	'admin_site_page_save' => $sensitive([SitePageController::class, 'handleSave']),
 	'admin_site_page_preview' => $panelWrite([SitePageController::class, 'handlePreview']),
 
+	'admin_icons' => $panelRead([IconController::class, 'handleList']),
+	'admin_icons_add' => $sensitive([IconController::class, 'handleAdd']),
+	'admin_icons_remove' => $sensitive([IconController::class, 'handleRemove']),
+
 	'admin_mail_queue' => $panelRead([MailController::class, 'handleQueue']),
 	'admin_mail_test' => $panelWrite([MailController::class, 'handleTest']),
 	'admin_mail_resend' => $panelWrite([MailController::class, 'handleResend']),

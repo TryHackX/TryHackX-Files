@@ -38,6 +38,8 @@ into memory.
 - automatic retention, quota enforcement, payment reconciliation and cleanup;
 - image/video thumbnails with resource caps;
 - PL, EN, ES and ZH application translations plus validated custom JSON languages;
+- free Font Awesome icons, or those of the operator's own Font Awesome 6 or 7 package (Pro included), added in
+  the panel or with `scripts/icon-pack.php`;
 - Premium plans and paid advertising;
 - per-plan control over which enforced limits appear on each Premium card;
 - tri-state sorting across panel tables, with server-side multi-column sorting for paged file and

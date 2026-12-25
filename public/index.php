@@ -89,10 +89,7 @@ require_once __DIR__ . '/../src/includes/password_checklist.php';
 						<div class="upload-options-body">
 							<div class="upload-option is-wide">
 								<label for="uoPassword"><?= _h('up.opt_password') ?></label>
-								<div class="upload-option-password">
-									<input type="password" class="auth-input" id="uoPassword" maxlength="<?= InputLimits::PASSWORD_MAX ?>" autocomplete="new-password" aria-describedby="uoPasswordNote">
-									<button type="button" class="btn-icon" id="uoReveal" aria-pressed="false" title="<?= _h('up.opt_reveal') ?>"><i class="fa-solid fa-eye" aria-hidden="true"></i></button>
-								</div>
+								<input type="password" class="auth-input" id="uoPassword" maxlength="<?= InputLimits::PASSWORD_MAX ?>" autocomplete="new-password" aria-describedby="uoPasswordNote">
 								<small id="uoPasswordNote"><?= _h('up.opt_password_hint') ?></small>
 							</div>
 							<div class="upload-option">

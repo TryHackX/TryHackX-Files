@@ -113,7 +113,10 @@
 		var left = bounds.left + bounds.width / 2 - item.offsetWidth / 2;
 		var top = bounds.top - item.offsetHeight - 8;
 		left = Math.max(5, Math.min(left, window.innerWidth - item.offsetWidth - 5));
-		if (top < 5) top = bounds.bottom + 8;
+		var below = top < 5;
+		if (below) top = bounds.bottom + 8;
+		item.classList.toggle('is-below', below);
+		item.style.setProperty('--arrow', bounds.left + bounds.width / 2 - left + 'px');
 		item.style.left = left + 'px';
 		item.style.top = top + 'px';
 	}
@@ -141,6 +144,7 @@
 				if (existing.getAttribute('data-toast-key') === key && existing.parentNode) {
 					fill(existing, type, text);
 					offer(existing, opts.action);
+					if (existing._fhToastPlace) existing._fhToastPlace();
 					scheduleRemoval(existing, duration);
 					return existing;
 				}
@@ -173,6 +177,7 @@
 			var followTarget = function () {
 				if (item.parentNode) anchoredPosition(item, anchor);
 			};
+			item._fhToastPlace = followTarget;
 			window.addEventListener('scroll', followTarget, { passive: true, capture: true });
 			window.addEventListener('resize', followTarget, { passive: true });
 			item._fhToastCleanup = function () {
@@ -219,13 +224,13 @@
 		};
 	}
 
-	function toggleTheme() {
+	function toggleTheme(button) {
 		var theme = window.FHTheme.next();
 		var name = window.t('theme.' + theme);
 		Array.prototype.forEach.call(document.querySelectorAll('[data-fh-action="toggle-theme"]'), function (button) {
 			button.title = window.t('nav.theme', { theme: name });
 		});
-		toast(window.t('nav.theme', { theme: name }), { key: 'theme' });
+		toast(window.t('nav.theme', { theme: name }), { key: 'theme', target: button });
 		return theme;
 	}
 	var inFlight = Object.create(null);
@@ -266,12 +271,54 @@
 		var trigger = event.target.closest ? event.target.closest('[data-fh-action]') : null;
 		if (!trigger) return;
 		if (trigger.getAttribute('data-fh-action') === 'toggle-theme') {
-			toggleTheme();
+			toggleTheme(trigger);
 		} else if (trigger.getAttribute('data-fh-action') === 'open-auth'
 			&& typeof window.showAuthModal === 'function') {
 			window.showAuthModal();
 		}
 	});
+
+	/** A password whose window was closed is hidden again. */
+	var closed = window.IntersectionObserver ? new IntersectionObserver(function (seen) {
+		seen.forEach(function (entry) {
+			if (!entry.isIntersecting && !entry.target.offsetParent) entry.target._fhShow(false);
+		});
+	}) : null;
+
+	/** An eye inside the field that shows what was typed. */
+	function addEye(input) {
+		if (input._fhShow) return;
+		var focused = document.activeElement === input;
+		var look = window.getComputedStyle(input);
+		var holder = node('span', 'pw-field');
+		holder.style.margin = [look.marginTop, look.marginRight, look.marginBottom, look.marginLeft].join(' ');
+		if (look.maxWidth !== 'none') holder.style.maxWidth = look.maxWidth;
+		var control = button('pw-eye', window.FHLang.msg('common.show_password'), 'fa-eye', function () {
+			show(input.type === 'password');
+			input.focus({ preventScroll: true });
+		});
+		function show(on) {
+			if (on === (input.type === 'text')) return;
+			input.type = on ? 'text' : 'password';
+			press(control, on);
+			control.replaceChildren(icon(on ? 'fa-eye-slash' : 'fa-eye'));
+		}
+		press(control, false);
+		input.style.margin = '0';
+		input.replaceWith(holder);
+		holder.append(input, control);
+		if (focused) input.focus({ preventScroll: true });
+		input._fhShow = show;
+		if (input.form) {
+			['submit', 'reset'].forEach(function (name) { input.form.addEventListener(name, function () { show(false); }); });
+		}
+		if (closed) closed.observe(input);
+	}
+
+	function addEyes(root) {
+		Array.prototype.forEach.call((root || document).querySelectorAll('input[type="password"]'), addEye);
+	}
+	document.addEventListener('DOMContentLoaded', function () { addEyes(); });
 
 	function passwordMeter(prefix, passId, confirmId) {
 		var at = function (id) { return document.getElementById(id); };
@@ -357,6 +404,7 @@
 	window.FHUi = window.FHUi || {};
 	window.FHUi.toast = toast;
 	window.FHUi.press = press;
+	window.FHUi.addEyes = addEyes;
 	window.FHUi.passwordMeter = passwordMeter;
 	window.FHUi.toggleTheme = toggleTheme;
 	window.FHUi.singleFlight = singleFlight;
@@ -389,8 +437,13 @@
 		return node.nodeName + '#' + id + '.' + leading;
 	}
 
+	/** A password field stands here in a holder with its eye, and the page from the server has only the field. */
+	function field(node) {
+		return node.nodeType === 1 && node.classList.contains('pw-field') ? node.firstElementChild : node;
+	}
+
 	function align(live, fresh) {
-		var liveKids = Array.prototype.filter.call(live.childNodes, comparable);
+		var liveKids = Array.prototype.filter.call(live.childNodes, comparable).map(field);
 		var freshKids = Array.prototype.filter.call(fresh.childNodes, comparable);
 		var pairs = [];
 		var i;

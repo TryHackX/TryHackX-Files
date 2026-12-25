@@ -5,6 +5,7 @@ if (!defined('APP_ROOT')) {
 }
 require_once __DIR__ . '/LocalConfig.php';
 require_once __DIR__ . '/Theme.php';
+require_once __DIR__ . '/IconPacks.php';
 $metaRows = $pageMeta ?? [];
 $pageIconName = preg_replace('/[^a-z0-9-]/i', '', (string) ($pageIcon ?? '')) ?: 'fa-circle-info';
 $pageLinkRow = isset($pageLink) && is_array($pageLink) && is_string($pageLink['href'] ?? null)
@@ -27,7 +28,7 @@ $pageBaseUrl = htmlspecialchars(filehostUrl());
 	<?= Theme::script(filehostUrl()) ?>
 	<meta name="robots" content="noindex, nofollow">
 	<title><?= htmlspecialchars($pageTitle) ?> - <?= htmlspecialchars(filehostAppName()) ?></title>
-	<link rel="stylesheet" href="<?= $pageBaseUrl ?>/assets/fontawesome/css/all.min.css?v=<?= $pageAssetVersion ?>">
+	<link rel="stylesheet" href="<?= $pageBaseUrl . htmlspecialchars(IconPacks::stylesheet(), ENT_QUOTES) ?>">
 	<?php if ($pageSignIn): ?>
 		<?php ?>
 		<link rel="stylesheet" href="<?= $pageBaseUrl ?>/assets/css/base.css?v=<?= $pageAssetVersion ?>">

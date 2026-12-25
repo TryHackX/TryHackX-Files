@@ -1,4 +1,10 @@
 <?php
+/*
+ * Sends the queue of letters.
+ *   php scripts/mail-worker.php --limit=25                     one batch, for cron
+ *   php scripts/mail-worker.php --loop --limit=25 --sleep=5    the service
+ *   php scripts/mail-worker.php --requeue-dead                 the letters that were given up on go again
+ */
 
 if (PHP_SAPI !== 'cli') {
 	http_response_code(403);
@@ -13,7 +19,7 @@ $argv = $_SERVER['argv'] ?? [];
 require_once dirname(__DIR__) . '/src/includes/CliBootstrap.php';
 CliBootstrap::start();
 if (!defined('APP_VERSION')) {
-	define('APP_VERSION', '2.82.0');
+	define('APP_VERSION', '2.83.0');
 }
 if (!defined('APP_URL')) {
 	fwrite(STDERR, "APP_CANONICAL_URL is required.\n");

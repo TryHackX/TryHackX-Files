@@ -62,6 +62,44 @@ if (!defined('APP_ROOT')) {
 		<?php $siteSwitch('background_motion'); ?>
 	</div>
 
+	<div class="settings-section" id="iconSettings">
+		<h2><i class="fa-solid fa-icons"></i> <?= _h('panel.icons.title') ?></h2>
+		<p class="field-help"><?= _h('panel.icons.intro') ?></p>
+		<?php foreach (['icon_pack', 'icon_style'] as $key): ?>
+			<div class="form-group" id="<?= $key ?>_group">
+				<label for="site_<?= $key ?>"><?= _h('site.' . $key) ?></label>
+				<select id="site_<?= $key ?>" name="<?= $key ?>" class="input" style="max-width:360px;">
+					<?php $chosen = (string) ($settings[$key] ?? ''); ?>
+					<?php foreach (SiteOptions::choices($key) as $value => $name): ?>
+						<option value="<?= htmlspecialchars((string) $value) ?>"<?= $chosen === (string) $value ? ' selected' : '' ?>><?= _h($name) ?></option>
+					<?php endforeach; ?>
+				</select>
+				<small><?= _h('site.' . $key . '_hint') ?></small>
+			</div>
+		<?php endforeach; ?>
+		<div id="icon_better_group"><?php $siteSwitch('icon_better'); ?></div>
+		<iframe class="icon-preview" id="iconPreview" title="<?= _h('panel.icons.preview') ?>" tabindex="-1"></iframe>
+		<div class="table-wrap" style="margin-top:18px;">
+			<table>
+				<thead>
+					<tr>
+						<th class="col-primary"><?= _h('panel.icons.th_package') ?></th>
+						<th><?= _h('panel.icons.th_icons') ?></th>
+						<th><?= _h('panel.icons.th_styles') ?></th>
+						<th class="col-size"><?= _h('common.size') ?></th>
+						<th class="col-actions"><?= _h('common.actions') ?></th>
+					</tr>
+				</thead>
+				<tbody id="iconPacksBody"><tr><td colspan="5" class="empty"><?= _h('common.loading') ?></td></tr></tbody>
+			</table>
+		</div>
+		<div class="section-head-actions is-centered" style="margin-top:18px;">
+			<input type="file" id="iconPackFile" accept=".zip,application/zip" hidden>
+			<button type="button" class="btn btn-primary" id="iconPackAdd" data-fh-click="chooseIconPack()"><i class="fa-solid fa-file-zipper" aria-hidden="true"></i> <?= _h('panel.icons.add') ?></button>
+		</div>
+		<div id="iconPackMessage" class="auth-message" style="margin-top:14px;"></div>
+	</div>
+
 	<div class="settings-section">
 		<h2><i class="fa-solid fa-scale-balanced"></i> <?= _h('panel.pages.title') ?></h2>
 		<p class="field-help"><?= _h('panel.pages.intro') ?></p>

@@ -598,9 +598,7 @@
 .coll-lock p { color: var(--text-secondary); margin-bottom: 16px; }
 .coll-lock-title { margin-bottom: 8px; font-size: 1.25rem; }
 .coll-lock form { display: flex; flex-direction: column; align-items: center; gap: 12px; }
-.coll-lock input[type="password"] { width: 100%; max-width: 320px; padding: 11px 14px; border-radius: 10px;
-	background: var(--bg-secondary); border: 1px solid var(--border); color: var(--text); font-size: 0.95rem; }
-.coll-lock input[type="password"]:focus { outline: none; border-color: var(--accent); }
+.coll-lock .auth-input { max-width: 320px; }
 .coll-pw-error { color: var(--danger); font-size: 0.87rem; }
 @media (max-width: 600px) {
 	.coll-file .cn { -webkit-line-clamp: 3; }

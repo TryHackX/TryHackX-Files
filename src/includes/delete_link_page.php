@@ -14,7 +14,7 @@ $accent = ['ok' => '#22c55e', 'ask' => '#f59e0b', 'bad' => '#ef4444'][$state] ??
 	<?= Theme::script(APP_URL) ?>
 	<meta name="robots" content="noindex, nofollow">
 	<title><?= htmlspecialchars($title) ?> — <?= htmlspecialchars(APP_NAME) ?></title>
-	<link rel="stylesheet" href="<?= htmlspecialchars(APP_URL) ?>/assets/fontawesome/css/all.min.css?v=<?= APP_VERSION ?>">
+	<link rel="stylesheet" href="<?= htmlspecialchars(APP_URL . IconPacks::stylesheet(), ENT_QUOTES) ?>">
 	<style>
 		:root {
 			color-scheme: dark;

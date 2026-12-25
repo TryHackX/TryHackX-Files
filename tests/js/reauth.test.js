@@ -11,6 +11,7 @@ function load(responses) {
 	const page = createPage({
 		globals: {
 			t: key => key,
+			FHUi: { addEyes() {} },
 			setTimeout: fn => { fn(); return 1; },
 			fetch: url => answer('fetch', url).then(body => ({ json: async () => body })),
 			FHApi: { get: (action, params) => answer('get', action, params), poll: action => answer('poll', action), post: (action, body) => answer('post', action, body), postForm: action => answer('postForm', action) }

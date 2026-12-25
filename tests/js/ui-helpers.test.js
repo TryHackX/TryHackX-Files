@@ -90,6 +90,56 @@ test('the password meter ticks the rules off, follows the shortest allowed lengt
 	assert.equal(typeof window.FHUi.passwordMeter('nothing', 'missing', 'missing'), 'function');
 });
 
+test('every password field gets an eye inside it; sending the form or closing its window hides the password again', () => {
+	const seen = [];
+	const page = createPage({
+		html: '<form id="form"><input type="password" id="pass" autocomplete="current-password"></form><input type="text" id="name">',
+		dictionary: { 'common.show_password': 'Show the password' },
+		globals: {
+			getComputedStyle: () => ({ marginTop: '8px', marginRight: '0px', marginBottom: '0px', marginLeft: '0px', maxWidth: '320px' }),
+			IntersectionObserver: class {
+				constructor(report) { seen.push(report); }
+				observe() {}
+			}
+		}
+	});
+	page.run('bootstrap.js', 'ui.js');
+	page.document.dispatchEvent({ type: 'DOMContentLoaded' });
+	const input = page.byId('pass');
+	const holder = input.parentElement;
+	const eye = holder.querySelector('button.pw-eye');
+	assert.deepEqual([holder.className, holder.style.margin, holder.style.maxWidth, input.style.margin], ['pw-field', '8px 0px 0px 0px', '320px', '0']);
+	assert.deepEqual([eye.type, eye.title, eye.getAttribute('aria-pressed'), page.$$('.pw-eye').length], ['button', 'Show the password', 'false', 1]);
+	const look = () => eye.dispatchEvent({ type: 'click', bubbles: true });
+	const state = () => [input.type, eye.getAttribute('aria-pressed'), Boolean(eye.querySelector('.fa-eye-slash'))];
+	look();
+	assert.deepEqual(state(), ['text', 'true', true]);
+	look();
+	assert.deepEqual(state(), ['password', 'false', false]);
+
+	look();
+	page.byId('form').dispatchEvent({ type: 'submit' });
+	assert.deepEqual(state(), ['password', 'false', false], 'a sent password is not left for the browser to remember as text');
+	look();
+	seen[0]([{ isIntersecting: false, target: { offsetParent: {}, _fhShow: input._fhShow } }]);
+	assert.equal(input.type, 'text', 'scrolled away is not closed');
+	seen[0]([{ isIntersecting: false, target: { offsetParent: null, _fhShow: input._fhShow } }]);
+	assert.deepEqual(state(), ['password', 'false', false]);
+	page.window.FHUi.addEyes(page.document);
+	assert.equal(page.$$('.pw-eye').length, 1, 'never two');
+});
+
+test('a password field with its eye follows the live language switch like any other', () => {
+	const form = (label, placeholder) => `<form><label for="pass">${label}</label><input type="password" id="pass" placeholder="${placeholder}"><p>${label}</p></form>`;
+	const page = loadLanguageSwitch(skeleton('Witaj', 'Zamknij', form('Hasło', 'Podaj hasło')));
+	page.window.getComputedStyle = () => ({ marginTop: '0px', marginRight: '0px', marginBottom: '0px', marginLeft: '0px', maxWidth: 'none' });
+	page.window.FHUi.addEyes(page.document);
+	page.$('form').append(page.window.FHUi.node('div', 'added-by-a-script', ''));
+	page.window.FHLang.apply(fetched(skeleton('Hello', 'Close', form('Password', 'Type the password'))), '/?lang=en');
+	assert.deepEqual([page.byId('pass').getAttribute('placeholder'), page.$('form p').textContent, page.$('form label').textContent], ['Type the password', 'Password', 'Password']);
+	assert.match(page.$('.pw-eye').getAttribute('data-fh-i18n-title'), /common\.show_password/, 'its own name is written again too');
+});
+
 test('no page script reads the theme back from web storage any more', () => {
 	for (const file of scripts) {
 		assert.doesNotMatch(readScript(file), /(?:local|session)Storage\.(?:get|set)Item\(\s*'theme'/, file);

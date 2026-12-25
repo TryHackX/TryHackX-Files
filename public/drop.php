@@ -56,7 +56,7 @@ $style = $ready ? 'index' : 'download';
 					<h1 class="coll-lock-title"><?= _h('drop.kind') ?></h1>
 					<p><?= _h('drop.protected') ?></p>
 					<form id="dropPwForm">
-						<input type="password" id="dropPwInput" maxlength="<?= InputLimits::PASSWORD_MAX ?>" placeholder="<?= _h('pwprompt.placeholder') ?>" aria-label="<?= _h('pwprompt.placeholder') ?>" autocomplete="current-password" required>
+						<input type="password" class="auth-input" id="dropPwInput" maxlength="<?= InputLimits::PASSWORD_MAX ?>" placeholder="<?= _h('pwprompt.placeholder') ?>" aria-label="<?= _h('pwprompt.placeholder') ?>" autocomplete="current-password" required>
 						<div class="coll-pw-error" id="dropPwError" role="alert" hidden></div>
 						<button type="submit" class="btn btn-primary" id="dropPwBtn"><i class="fa-solid fa-unlock" aria-hidden="true"></i> <?= _h('collection.unlock') ?></button>
 					</form>

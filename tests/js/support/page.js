@@ -250,7 +250,7 @@ function createPage(options = {}) {
 const PANEL_MODULES = [
 	'FHPanelFilters', 'FHPanelFiles', 'FHPanelMyFiles', 'FHPanelCollections', 'FHPanelFileOptions', 'FHPanelAccountTools', 'FHPanelUsers', 'FHPanelLanguages', 'FHPanelGroups', 'FHPanelModeration',
 	'FHPanelDashboard', 'FHPanelSettings', 'FHPanelNotifications', 'FHPanelDocs', 'FHPanelMyPremium', 'FHPanelPremium',
-	'FHPanelPlans', 'FHPanelAdsCommon', 'FHPanelAds', 'FHPanelMyAds', 'FHPanelMail', 'FHPanelSettingsHistory', 'FHPanelPages', 'FHPanelBulkOptions', 'FHPanelBoxes'
+	'FHPanelPlans', 'FHPanelAdsCommon', 'FHPanelAds', 'FHPanelMyAds', 'FHPanelMail', 'FHPanelSettingsHistory', 'FHPanelPages', 'FHPanelIcons', 'FHPanelBulkOptions', 'FHPanelBoxes'
 ];
 const panelScripts = () => Array.from(
 	readFile('public/panel.php').match(/\$scripts = array_keys\(array_filter\(\[([\s\S]*?)\n\]\)\);/)[1].matchAll(/'([a-z-]+)' =>/g),
