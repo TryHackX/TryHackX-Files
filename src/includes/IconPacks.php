@@ -80,6 +80,8 @@ final class IconPacks
 	private const MAX_CSS = 4194304;
 	private const MAX_PACKS = 10;
 	private const CSS_SHAPE = 1;
+	/** Not /icons/: Apache on Debian answers that one itself, from its own folder. */
+	private const PLACE = '/iconpacks/';
 
 	/* ── what is installed ── */
 
@@ -159,7 +161,7 @@ final class IconPacks
 	{
 		$style = in_array($style, $pack['styles'], true) ? $style : 'solid';
 		$name = $style . ($better ? '-better' : '-plain');
-		return '/icons/' . $pack['id'] . '/' . $name . '-' . substr(sha1(self::CSS_SHAPE . json_encode([self::BETTER, self::EXTENSIONS, self::used()])), 0, 8) . '.css';
+		return self::PLACE . $pack['id'] . '/' . $name . '-' . substr(sha1(self::CSS_SHAPE . json_encode([self::BETTER, self::EXTENSIONS, self::used()])), 0, 8) . '.css';
 	}
 
 	/** @return array{type: string, file: string}|array{type: string, body: string}|null What public/icons.php answers. */

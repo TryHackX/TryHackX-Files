@@ -19,7 +19,7 @@ $argv = $_SERVER['argv'] ?? [];
 require_once dirname(__DIR__) . '/src/includes/CliBootstrap.php';
 CliBootstrap::start();
 if (!defined('APP_VERSION')) {
-	define('APP_VERSION', '2.83.0');
+	define('APP_VERSION', '2.83.1');
 }
 if (!defined('APP_URL')) {
 	fwrite(STDERR, "APP_CANONICAL_URL is required.\n");

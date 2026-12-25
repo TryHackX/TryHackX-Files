@@ -123,13 +123,23 @@ final class IconPacksTest extends RepoTestCase
 		$pack = $this->add();
 		$this->assertSame($own, IconPacks::stylesheet(), 'adding is not choosing');
 		Database::setSetting('icon_pack', $pack['id']);
-		$this->assertMatchesRegularExpression('~^/icons/' . $pack['id'] . '/solid-better-[0-9a-f]{8}\.css$~', IconPacks::stylesheet());
+		$this->assertMatchesRegularExpression('~^/iconpacks/' . $pack['id'] . '/solid-better-[0-9a-f]{8}\.css$~', IconPacks::stylesheet());
 		Database::setSetting('icon_style', 'thin');
 		$this->assertStringContainsString('/solid-better-', IconPacks::stylesheet(), 'a style that the package lacks');
 		Database::setSetting('icon_style', 'regular');
 		$this->assertStringContainsString('/regular-better-', IconPacks::stylesheet());
 		IconPacks::remove($pack['id']);
 		$this->assertSame($own, IconPacks::stylesheet());
+	}
+
+	public function testItsAddressReachesTheSiteThroughApache(): void
+	{
+		$address = IconPacks::address($this->add(), 'solid', true);
+		$this->assertDoesNotMatchRegularExpression('~^/(icons|manual|javascript|cgi-bin)/~', $address, 'Apache on Debian answers these itself');
+		preg_match_all('/^\s*RewriteRule \^(iconpacks\S+)\$ icons\.php\?pack=\$1&file=\$2 \[L\]$/m', (string) file_get_contents(PROJECT_ROOT . '/public/.htaccess'), $rules);
+		$this->assertCount(1, $rules[1]);
+		$this->assertSame(1, preg_match('~^' . $rules[1][0] . '$~', ltrim($address, '/'), $asked));
+		$this->assertNotNull(IconPacks::serve($asked[1], $asked[2]));
 	}
 
 	public function testOnlyItsFontsAndStylesheetsAreServed(): void

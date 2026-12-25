@@ -175,7 +175,7 @@ write_storage_dropin() {
 install_packages() {
     local configured="$1" sapi
     local packages=(apache2 ca-certificates curl
-        php php-cli php-mysql php-curl php-mbstring php-gd php-xml
+        php php-cli php-mysql php-curl php-mbstring php-gd php-xml php-zip
         python3 python3-venv)
     local modules=(proxy proxy_http rewrite headers expires)
     if want_local_database "${FILEHOST_INSTALL_DB:-}" "$configured"; then

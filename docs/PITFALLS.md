@@ -21,6 +21,8 @@ page: [PAYMENTS.md](PAYMENTS.md).
   into password-reset links, so it is validated and never taken from the request.
 - The route decides about methods, sign-in, CSRF and limits before any controller runs. New routes state all of it;
   nothing is inferred from the name or the method.
+- Apache on Debian answers `/icons/` from its own folder before `.htaccess` is read, so no address of the site may begin
+  with it. The local test server has no such alias: try a new address behind Apache.
 - The browser never sees a row of `users` as it is: `UserRepository` lists the columns one by one.
 
 ## Files

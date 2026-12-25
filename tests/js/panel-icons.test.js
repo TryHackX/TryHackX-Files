@@ -13,7 +13,7 @@ const HTML = `<div id="iconSettings">
 	<input type="file" id="iconPackFile"><button id="iconPackAdd">add</button><div id="iconPackMessage"></div></div>`;
 const pack = (id, styles) => ({
 	id, title: 'Font <b>Awesome</b>', icons: 4321, styles, size: '6 MiB', added: 1,
-	sheets: [0, 1].map(better => Object.fromEntries(styles.map(style => [style, `https://files.example/icons/${id}/${style}-${better}.css`])))
+	sheets: [0, 1].map(better => Object.fromEntries(styles.map(style => [style, `https://files.example/iconpacks/${id}/${style}-${better}.css`])))
 });
 const PRO = pack('pro-7.3.1-aaaaaaaa', ['solid', 'regular']);
 

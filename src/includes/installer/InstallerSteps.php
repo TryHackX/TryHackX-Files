@@ -23,6 +23,7 @@ final class InstallerSteps
 		'fileinfo' => 'the kind of a file is guessed from its name',
 		'gd' => 'advertisement banners cannot be cropped',
 		'dom' => 'messages to all users written in HTML go out as plain text',
+		'zip' => 'a Font Awesome package of your own cannot be added',
 	];
 
 	/** @param array<string, mixed> $session */

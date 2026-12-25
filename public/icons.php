@@ -1,6 +1,6 @@
 <?php
 
-// /icons/PACKAGE/FILE: the stylesheet and the fonts of an installed icon package (src/includes/IconPacks.php).
+// /iconpacks/PACKAGE/FILE: the stylesheet and the fonts of an installed icon package (src/includes/IconPacks.php).
 define('FILEHOST_STATELESS_REQUEST', true);
 require_once __DIR__ . '/../src/config.php';
 require_once __DIR__ . '/../src/includes/IconPacks.php';

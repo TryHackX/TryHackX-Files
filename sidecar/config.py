@@ -16,7 +16,7 @@ def info_log(message: str) -> None:
 
 APP_DIR = Path(__file__).parent.parent.absolute()
 CONFIG_FILE = APP_DIR / "config" / "config.local.php"
-SERVER_VERSION = "2.83.0"
+SERVER_VERSION = "2.83.1"
 
 
 def _decode_php_single_quoted(value: str) -> str:

@@ -17,7 +17,7 @@ sudo bash scripts/install-debian.sh
 The script:
 
 - installs Apache, PHP with the extensions the application uses (`mysql`, `curl`, `mbstring`,
-  `gd`, `xml`), Python 3.11+ and, unless `FILEHOST_INSTALL_DB=0` is set, MariaDB;
+  `gd`, `xml`, `zip`), Python 3.11+ and, unless `FILEHOST_INSTALL_DB=0` is set, MariaDB;
 - enables the Apache modules `proxy`, `proxy_http`, `rewrite`, `headers` and `expires` (the
   long-cache rules in `public/.htaccess` do nothing without the last one);
 - installs hash-locked Python dependencies into `venv/` (it stops early on Python older than 3.11);
@@ -452,7 +452,8 @@ sudo -u www-data php scripts/icon-pack.php use ID regular        # or: use built
 sudo -u www-data php scripts/icon-pack.php remove ID
 ```
 
-The package is kept in `data/icons/`, so it is part of a backup of the data directory and never of an upgrade.
+This needs the PHP extension `zip` (`sudo apt install php-zip` where it is missing, then restart PHP). The package is
+kept in `data/icons/`, so it is part of a backup of the data directory and never of an upgrade.
 
 ### Settings without a panel field
 

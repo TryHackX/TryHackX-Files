@@ -10,13 +10,13 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PYTHONUNBUFFERED=1
 
 # mbstring, curl, openssl and fileinfo are compiled into the official image; only the extensions
-# the application really uses are added: pdo_mysql, pcntl for the mail worker, and GD with JPEG, PNG,
-# WebP and FreeType for advertisement banners (the cropper reads and writes WebP).
+# the application really uses are added: pdo_mysql, pcntl for the mail worker, zip for icon packages, and GD with
+# JPEG, PNG, WebP and FreeType for advertisement banners (the cropper reads and writes WebP).
 RUN apt-get update && apt-get install -y --no-install-recommends \
         python3 python3-venv supervisor \
-        libpng-dev libjpeg62-turbo-dev libfreetype6-dev libwebp-dev \
+        libpng-dev libjpeg62-turbo-dev libfreetype6-dev libwebp-dev libzip-dev \
     && docker-php-ext-configure gd --with-freetype --with-jpeg --with-webp \
-    && docker-php-ext-install pdo_mysql gd pcntl \
+    && docker-php-ext-install pdo_mysql gd pcntl zip \
     && php -m | grep -Fx mbstring \
     && php -m | grep -Fx curl \
     && php -r 'foreach (["imagecreatefromjpeg", "imagecreatefrompng", "imagecreatefromwebp", "imagewebp"] as $f) { if (!function_exists($f)) { fwrite(STDERR, "GD lacks $f\n"); exit(1); } }' \

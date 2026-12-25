@@ -50,7 +50,7 @@ ErrorDocument 504 /error.php
 	RewriteRule ^d/([A-Za-z0-9_-]{1,32})/?$ drop.php?id=$1 [L,QSA]
 
 	# The icons of the operator's own package (src/includes/IconPacks.php).
-	RewriteRule ^icons/([a-z0-9.-]+)/([a-z0-9-]+\.(?:css|woff2))$ icons.php?pack=$1&file=$2 [L]
+	RewriteRule ^iconpacks/([a-z0-9.-]+)/([a-z0-9-]+\.(?:css|woff2))$ icons.php?pack=$1&file=$2 [L]
 
 	# PHP-FPM answers a missing script with a line of its own ("File not found.").
 	RewriteCond %{REQUEST_FILENAME} !-f

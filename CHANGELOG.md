@@ -7,6 +7,15 @@ Notable TryHackX Files changes are recorded here. The format follows
 Only the newest release is supported. Listed are its changes and those of 2.82.0, the big release it builds on; an
 upgrade from any older release follows [docs/MIGRATION.md](docs/MIGRATION.md).
 
+## [2.83.1] - 2026-12-25
+
+### Fixed
+
+- The icons of an added package are served from `/iconpacks/`. In 2.83.0 the address was `/icons/`, which Apache on
+  Debian keeps for its own pictures, so the site showed no icons at all once a package was chosen.
+- The Debian installer, the Docker image and the list of requirements name the PHP extension `zip`, which adding a
+  package needs.
+
 ## [2.83.0] - 2026-12-25
 
 ### Added

@@ -78,7 +78,8 @@ against the exact supported schema version.
 ### Requirements
 
 - PHP 8.1+ with `pdo_mysql`, `curl`, `mbstring`, `openssl`, `xml` (class `DOMDocument`: messages to all users
-  written in HTML), preferably `fileinfo`, and `gd` (with WebP) for cropping advertisement banners;
+  written in HTML), preferably `fileinfo`, `gd` (with WebP) for cropping advertisement banners and `zip` for
+  adding icon packages;
 - MySQL 8.0.1+ or MariaDB 10.6+: the e-mail outbox uses `SELECT ... FOR UPDATE SKIP LOCKED`,
   which older servers reject. CI runs MySQL 8.4 and MariaDB 10.11, 11.4 and 11.8; older ones are accepted
   but not tested;
