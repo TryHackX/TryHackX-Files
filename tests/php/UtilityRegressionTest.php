@@ -54,11 +54,6 @@ final class UtilityRegressionTest extends RepoTestCase
 		);
 	}
 
-	/**
-	 * The panel rewrites UPLOADS_PATH in config.local.php. Whatever an administrator types
-	 * must come out as that literal string: a `$0` used to be expanded by preg_replace() and
-	 * leave a file that no longer parsed, taking every page down with it.
-	 */
 	public function testLocalConfigWriterStoresAnyValueLiterally(): void
 	{
 		require_once PROJECT_ROOT . '/src/includes/LocalConfig.php';
@@ -84,11 +79,6 @@ final class UtilityRegressionTest extends RepoTestCase
 		}
 	}
 
-	/**
-	 * Every process resolves UPLOADS_PATH / DATA_PATH the same way. The integrity report and the
-	 * mail worker used to ignore DATA_PATH and read (and write) a settings cache under
-	 * project/data that the panel never invalidates.
-	 */
 	public function testStorageRootsResolveTheSameWayEverywhere(): void
 	{
 		require_once PROJECT_ROOT . '/src/includes/LocalConfig.php';
@@ -101,13 +91,17 @@ final class UtilityRegressionTest extends RepoTestCase
 		$this->assertSame('/srv/files/storage/data', filehostResolveStoragePath('storage/data', '/x', $root));
 		$this->assertSame('/x', filehostResolveStoragePath('/', '/x', $root), 'a bare slash is no location');
 
-		foreach (['scripts/check-db-integrity.php', 'scripts/mail-worker.php', 'src/config.php'] as $file) {
-			$source = (string) file_get_contents(PROJECT_ROOT . '/' . $file);
-			$this->assertMatchesRegularExpression(
-				"/define\('DATA_DIR', filehostResolveStoragePath\(\s*defined\('DATA_PATH'\)/",
-				$source,
-				$file
-			);
+		$this->assertMatchesRegularExpression(
+			"/define\('DATA_DIR', filehostResolveStoragePath\(\s*defined\('DATA_PATH'\)/",
+			(string) file_get_contents(PROJECT_ROOT . '/src/config.php')
+		);
+		foreach (glob(PROJECT_ROOT . '/scripts/*.php') ?: [] as $script) {
+			if (basename($script) === 'check-repository-policy.php') {
+				continue;
+			}
+			$source = (string) file_get_contents($script);
+			$this->assertStringContainsString('CliBootstrap::start()', $source, basename($script));
+			$this->assertStringNotContainsString("define('DATA_DIR'", $source, basename($script));
 		}
 		$this->assertStringNotContainsString(
 			'Database::getSetting(',
@@ -116,10 +110,6 @@ final class UtilityRegressionTest extends RepoTestCase
 		);
 	}
 
-	/**
-	 * PHP 8.5 deprecates curl_close(). The 8.5 CI leg fails on any deprecation a test reaches
-	 * (phpunit.xml); this also covers the code paths no test executes, such as a live provider.
-	 */
 	public function testNoDeprecatedCurlCloseCalls(): void
 	{
 		$hits = [];
@@ -138,11 +128,6 @@ final class UtilityRegressionTest extends RepoTestCase
 		$this->assertSame([], $hits);
 	}
 
-	/**
-	 * Every notification type is listed in the preferences and the notification list with a
-	 * name and a description, and rendered with a message — in every shipped language. A
-	 * missing key shows up raw (`notif.desc.file.removed` did).
-	 */
 	public function testEveryNotificationTypeHasItsNameDescriptionAndMessage(): void
 	{
 		$missing = [];

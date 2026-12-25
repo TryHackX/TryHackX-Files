@@ -1,0 +1,14 @@
+{
+  "_about": "The address at which the upload server sends a preview that PHP has allowed. The signature covers the fields in this order, the network of the visitor and the stored password hash of the file. Read by tests/php/PreviewAddressTest.php and tests/python/test_previews.py.",
+  "key": "50d858e0985ecc7f60418aaf0cc5ab587f42c2570a884095a9e8ccacd0f6545c",
+  "address": "2001:db8:1:2:3:4:5:6",
+  "password_hash": "stored-password-hash",
+  "fields": {
+    "id": "sharedfilm01",
+    "until": 4102444800,
+    "mode": "preview",
+    "user": 7,
+    "type": "video/mp4"
+  },
+  "sign": "7968ece6492338b4deae672d72d3e0d8250ae0a7d105dfb3bfdb773d0c0b6f9d"
+}

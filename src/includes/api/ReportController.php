@@ -1,14 +1,7 @@
 <?php
-/**
- * ReportController (Faza 5 · #1).
- *
- * Abuse-report endpoints: public submission (with report-throttle CAPTCHA) and the
- * admin/moderator moderation queue (list, details, reject, delete-file). Handler bodies
- * are the former api.php handleXxx functions, moved verbatim; the router dispatches here.
- */
+
 final class ReportController
 {
-	/** The longest "additional information" a report keeps, in characters. */
 	public const INFO_MAX = 5000;
 
 	private static function text(mixed $value, int $maxLength): string
@@ -36,11 +29,6 @@ final class ReportController
 			&& filter_var($value, FILTER_VALIDATE_URL) !== false;
 	}
 
-	/**
-	 * Text for a reporter's e-mail. The reporter has no account and therefore no saved
-	 * language, so the installation's default language is the best guess — not whichever
-	 * language the moderator who resolved the report happens to use.
-	 */
 	public static function reporterText(string $key, array $params): string
 	{
 		return Lang::translateFor(self::reporterLanguage(), $key, $params);
@@ -51,19 +39,8 @@ final class ReportController
 		return (string) Database::getSetting('default_language', 'pl');
 	}
 
-	private static function requirePermission(string $permission): bool
-	{
-		if (empty($_SESSION['user_id']) || !Permissions::has($permission)) {
-			http_response_code(403);
-			echo json_encode(['success' => false, 'error' => __('api.unauthorized')]);
-			return false;
-		}
-		return true;
-	}
-
 	public static function handleReportFile()
 	{
-		header('Content-Type: application/json');
 		$input = json_decode(file_get_contents('php://input'), true);
 		if (!is_array($input)) {
 			http_response_code(400);
@@ -72,17 +49,15 @@ final class ReportController
 		}
 
 		$fileId = self::text($input['file_id'] ?? '', 32);
-		$captchaProof = $input['captcha_proof'] ?? $input['captcha_response'] ?? ''; // Accept both for verification
+		$captchaProof = $input['captcha_proof'] ?? $input['captcha_response'] ?? '';
 		$ip = getClientIP();
 
-		if (!FileManager::isValidFileId($fileId)) {
+		if (!FileAccess::isValidFileId($fileId)) {
 			http_response_code(422);
 			echo json_encode(['success' => false, 'error' => __('api.missing_file_id')]);
 			return;
 		}
 
-		// A hard cap per network and security window, whether or not a CAPTCHA is configured:
-		// without one, the shared write rate was the only brake on filling the moderation queue.
 		if (ReportRepository::sentFromNetwork($ip) >= ReportRepository::NETWORK_HARD_LIMIT) {
 			http_response_code(429);
 			echo json_encode([
@@ -93,21 +68,14 @@ final class ReportController
 			return;
 		}
 
-		// Check thresholds for CAPTCHA: reports from this network since its last passed one.
 		$reportThresholdCount = (int) Database::getSetting('recaptcha_report_threshold_count', 5);
 		$recaptchaReportRequired = false;
 
 		if ($reportThresholdCount !== -1) {
-			$reportWindow = (int) Database::getSetting('recaptcha_security_window', 60);
-			$userReportCount = Database::getReportCount($ip, $reportWindow);
-			if ($userReportCount >= $reportThresholdCount) {
-				$recaptchaReportRequired = true;
-			}
+			$recaptchaReportRequired = Database::getReportCount($ip) >= $reportThresholdCount;
 		}
 
 		if ($recaptchaReportRequired && Database::isRecaptchaEnabled()) {
-			// The page solves the CAPTCHA through `verify_captcha` and sends the proof token it
-			// got back, the same flow as downloads and deletions.
 			if (empty($captchaProof) || !Database::verifyUploadToken($captchaProof, $ip)) {
 				echo json_encode([
 					'success' => false,
@@ -117,9 +85,7 @@ final class ReportController
 				]);
 				return;
 			}
-			// Valid proof -> Consume it
 			Database::deleteUploadToken($captchaProof);
-			// Mark report flow as verified to "reset" the rolling window counter
 			Database::markReportVerified($ip);
 		}
 
@@ -127,14 +93,12 @@ final class ReportController
 			'name' => self::text($input['name'] ?? '', 100),
 			'email' => self::text($input['email'] ?? '', 255),
 			'entity' => self::text($input['entity'] ?? '', 255), // E.g. Copyright Holder
-			'org' => self::text($input['org'] ?? '', 255),       // E.g. Company Name
+			'org' => self::text($input['org'] ?? '', 255),
 			'title' => self::text($input['title'] ?? '', 255),   // Type of violation, e.g. "Copyright Infringement"
 			'link' => self::text($input['link'] ?? '', 255),
 			'info' => self::text($input['info'] ?? '', self::INFO_MAX)
 		];
 
-		// Backend validation. `error_kind` tells the page what sort of refusal this is; the
-		// wording is translated and must never be what the client matches on.
 		$missing = [];
 		foreach (['name', 'email', 'entity', 'org', 'title', 'info'] as $field) {
 			if ($data[$field] === '') {
@@ -161,212 +125,173 @@ final class ReportController
 			return;
 		}
 
-		// The same network reporting the same file again within the window adds nothing the
-		// moderators do not already have in front of them.
 		if (ReportRepository::alreadyReported($ip, $fileId)) {
 			echo json_encode(['success' => true, 'duplicate' => true]);
 			return;
 		}
 
-		// Use addReport which matches the schema better
 		$result = Database::addReport($fileId, $data);
 
 		if ($result['success']) {
-			// Moderation has a queue and until now nothing told anyone it had grown. Stacked per
-			// file, because ten complaints about one upload are one thing to look at.
-			$staffIds = array_values(array_diff(
-				Notifications::staffIds(),
-				[(int) ($_SESSION['user_id'] ?? 0)]
-			));
-			Notifications::sendMany($staffIds, 'report.new', [
+			Notifications::tellStaff('report.new', [
 				'subject' => (string) ($data['title'] ?? $fileId),
 				'group' => 'report.new:' . $fileId,
 				'link' => APP_URL . '/panel.php?tab=moderate',
-			]);
-			// Send email if needed (addReport might not send it, checks later)
+			], (int) ($_SESSION['user_id'] ?? 0));
 			echo json_encode(['success' => true]);
 		} else {
-			echo json_encode(['success' => false, 'error' => $result['error'] ?? 'Failed to save report']);
+			echo json_encode(['success' => false, 'error' => $result['error'] ?? __('api.db_error')]);
 		}
-	}
-
-	public static function handleGetReportConfig()
-	{
-		header('Content-Type: application/json');
-
-		$ip = getClientIP();
-		// Same default as the installer and handleReportFile.
-		$reportThresholdCount = (int) Database::getSetting('recaptcha_report_threshold_count', 5);
-		$reportWindow = (int) Database::getSetting('recaptcha_security_window', 60);
-
-		$requireCaptcha = false;
-
-		if ($reportThresholdCount !== -1) {
-			$userReportCount = Database::getReportCount($ip, $reportWindow);
-			if ($userReportCount >= $reportThresholdCount) {
-				$requireCaptcha = true;
-			}
-		}
-
-		echo json_encode(['success' => true, 'require_captcha' => $requireCaptcha]);
 	}
 
 	public static function handleGetReportedFiles()
 	{
-		if (!self::requirePermission('moderation.reports.view')) {
-			return;
-		}
-
-		header('Content-Type: application/json');
-		$page = (int) ($_GET['page'] ?? 1);
-		$limit = 20;
-
-		$data = Database::getReportedFiles($page, $limit);
-		sendCachedJson(['success' => true] + $data);
+		sendCachedJson(['success' => true] + ReportRepository::page(($_GET['state'] ?? '') !== 'closed', requestedPage()));
 	}
 
 	public static function handleGetReportDetails()
 	{
-		if (!self::requirePermission('moderation.reports.view')) {
-			return;
-		}
-
 		$id = (int) ($_GET['id'] ?? 0);
 		if (!$id) {
-			echo json_encode(['success' => false, 'error' => __('api.missing_id2')]);
+			echo json_encode(['success' => false, 'error' => __('api.missing_id')]);
 			return;
 		}
 
-		$details = Database::getReportDetails($id);
+		$details = ReportRepository::details($id);
 		if ($details) {
+			$details['copies'] = $details['file_id'] !== null && Permissions::has('moderation.files.delete')
+				? count(BlockedFiles::copiesOf(BlockedFiles::checksumOf((string) $details['file_id']), (string) $details['file_id']))
+				: 0;
+			unset($details['resolved_by']);
+			if (!Permissions::has('files.see_ip')) {
+				unset($details['ip_address']);
+			}
 			echo json_encode(['success' => true, 'report' => $details]);
 		} else {
 			echo json_encode(['success' => false, 'error' => __('api.report_not_found')]);
 		}
 	}
 
+	/** @return array<string, mixed>|null */
+	private static function openReport(int $id): ?array
+	{
+		if ($id < 1) {
+			echo json_encode(['success' => false, 'error' => __('api.missing_report_id')]);
+			return null;
+		}
+		$report = ReportRepository::details($id);
+		if ($report === null || $report['status'] !== ReportRepository::OPEN) {
+			http_response_code($report === null ? 404 : 409);
+			echo json_encode(['success' => false, 'error' => __($report === null ? 'api.report_not_found' : 'api.report_closed')]);
+			return null;
+		}
+		return $report;
+	}
+
+	/** @param array<string, mixed> $report */
+	private static function settle(array $report, string $status, string $note = ''): bool
+	{
+		$id = (int) $report['id'];
+		$name = (string) ($report['original_name'] ?? $report['file_name'] ?? '-');
+		if (!ReportRepository::resolve($id, $status, (int) $_SESSION['user_id'], (string) ($_SESSION['user_name'] ?? ''), $note)) {
+			return false;
+		}
+		Database::logAudit('report_' . $status, "#{$id}, file: {$name}" . ($note !== '' ? ', reason: ' . $note : ''));
+		$email = (string) $report['reporter_email'];
+		if (filter_var($email, FILTER_VALIDATE_EMAIL)) {
+			$params = ['id' => $id, 'file' => $name, 'title' => $report['report_title'], 'reason' => $note !== '' ? $note : '-', 'app' => APP_NAME];
+			MailService::send(
+				$email,
+				self::reporterText('report.mail_subject_' . $status, $params),
+				self::reporterText('report.mail_body_' . $status, $params),
+				"report-{$status}:{$id}",
+				self::reporterLanguage()
+			);
+		}
+		return true;
+	}
+
 	public static function handleRejectReport()
 	{
-		if (!self::requirePermission('moderation.reports.resolve')) {
-			return;
-		}
-
 		$input = json_decode(file_get_contents('php://input'), true);
-		$reportId = (int) ($input['report_id'] ?? 0);
-		$reason = self::text($input['reason'] ?? '', 2000);
-
-		if (!$reportId) {
-			echo json_encode(['success' => false, 'error' => __('api.missing_report_id')]);
+		$report = self::openReport((int) ($input['report_id'] ?? 0));
+		if ($report === null) {
 			return;
 		}
+		$done = self::settle($report, ReportRepository::REJECTED, self::text($input['reason'] ?? '', 2000));
+		echo json_encode($done ? ['success' => true] : ['success' => false, 'error' => __('api.report_closed')]);
+	}
 
-		// Fetch details for email
-		$details = Database::getReportDetails($reportId);
-		if (!$details) {
-			http_response_code(404);
-			echo json_encode(['success' => false, 'error' => __('api.report_not_found')]);
+	public static function handleCloseReport()
+	{
+		$input = json_decode(file_get_contents('php://input'), true);
+		$report = self::openReport((int) ($input['report_id'] ?? 0));
+		if ($report === null) {
 			return;
 		}
-		// Never trust a client-provided recipient for an administrative mail.
-		$email = self::text($details['reporter_email'] ?? '', 255);
-		$reportTitle = $details['report_title'] ?? '-';
-		$fileName = $details['original_name'] ?? '-';
-
-		if (Database::rejectReport($reportId)) {
-			if ($email) {
-				$params = [
-					'id' => $reportId,
-					'file' => $fileName,
-					'title' => $reportTitle,
-					'reason' => $reason !== '' ? $reason : '-',
-					'app' => APP_NAME,
-				];
-				MailService::send(
-					$email,
-					self::reporterText('report.mail_subject_rejected', $params),
-					self::reporterText('report.mail_body_rejected', $params),
-					'report-rejected:' . $reportId,
-					self::reporterLanguage()
-				);
-			}
-			echo json_encode(['success' => true]);
-		} else {
-			echo json_encode(['success' => false, 'error' => __('api.db_error2')]);
+		if ($report['file_id'] !== null) {
+			http_response_code(409);
+			echo json_encode(['success' => false, 'error' => __('api.report_file_exists')]);
+			return;
 		}
+		$done = self::settle($report, ReportRepository::GONE);
+		echo json_encode($done ? ['success' => true] : ['success' => false, 'error' => __('api.report_closed')]);
 	}
 
 	public static function handleDeleteReportedFile()
 	{
-		if (!self::requirePermission('moderation.files.delete')) {
-			return;
-		}
-		if (!requireRecentAuthentication()) {
-			return;
-		}
-
 		$input = json_decode(file_get_contents('php://input'), true);
 		$fileId = self::text($input['file_id'] ?? '', 32);
-		$reportId = (int) ($input['report_id'] ?? 0); // Optional, to also close the report
-		$email = '';
-
-		if (!FileManager::isValidFileId($fileId)) {
+		$reportId = (int) ($input['report_id'] ?? 0);
+		if (!FileAccess::isValidFileId($fileId)) {
 			http_response_code(422);
-			echo json_encode(['success' => false, 'error' => __('api.missing_file_id2')]);
+			echo json_encode(['success' => false, 'error' => __('api.missing_file_id')]);
 			return;
 		}
-
-		// Fetch details before deletion for email
-		$reportTitle = '-';
-		$fileName = '-';
-
-		if ($reportId) {
-			$details = Database::getReportDetails($reportId);
-			if (!$details) {
-				http_response_code(404);
-				echo json_encode(['success' => false, 'error' => __('api.report_not_found')]);
+		if ($reportId > 0) {
+			$report = self::openReport($reportId);
+			if ($report === null) {
 				return;
 			}
-			if (!hash_equals((string) ($details['file_id'] ?? ''), $fileId)) {
+			if (!hash_equals((string) $report['file_id'], $fileId)) {
 				http_response_code(409);
 				echo json_encode(['success' => false, 'error' => __('api.report_file_mismatch')]);
 				return;
 			}
-			$reportTitle = $details['report_title'] ?? '-';
-			$fileName = $details['original_name'] ?? '-';
-			$email = self::text($details['reporter_email'] ?? '', 255);
-		} elseif ($fileId) {
-			$file = FileManager::getFile($fileId);
-			if ($file)
-				$fileName = $file['name'] ?? '-';
 		}
-
-		// Delete file
-		if (FileManager::deleteFileAdmin($fileId)) {
-			// Also remove report if ID provided
-			if ($reportId) {
-				Database::rejectReport($reportId); // Actually this just deletes the report row, which is what we want
-			}
-
-			// $email is only ever set from a stored report, so $reportId is known here.
-			if ($email && filter_var($email, FILTER_VALIDATE_EMAIL)) {
-				$params = [
-					'id' => $reportId,
-					'file' => $fileName,
-					'title' => $reportTitle,
-					'app' => APP_NAME,
-				];
-				MailService::send(
-					$email,
-					self::reporterText('report.mail_subject_accepted', $params),
-					self::reporterText('report.mail_body_accepted', $params),
-					'report-accepted:' . ($reportId ?: $fileId),
-					self::reporterLanguage()
-				);
-			}
-
-			echo json_encode(['success' => true]);
-		} else {
+		$reports = ReportRepository::openFor($fileId);
+		if ($reports === [] && empty($_SESSION['is_admin'])) {
+			http_response_code(409);
+			echo json_encode(['success' => false, 'error' => __('api.report_none_for_file')]);
+			return;
+		}
+		$file = FileAccess::getFile($fileId);
+		$name = (string) ($file['name'] ?? '');
+		$sum = BlockedFiles::checksumOf($fileId);
+		if (!FileDeletion::deleteFileAdmin($fileId, (int) $_SESSION['user_id'], 'report_delete')) {
 			echo json_encode(['success' => false, 'error' => __('api.delete_file_failed')]);
+			return;
+		}
+		Database::logAudit('report_file_deleted', "id: {$fileId}, file: {$name}, reports: " . count($reports));
+		self::settleAll($reports);
+		$answer = ['success' => true, 'answered' => count($reports), 'copies' => 0];
+		if (!empty($input['block'])) {
+			$answer['blocked'] = BlockedFiles::block($sum, $name, (int) ($file['size'] ?? 0), (int) $_SESSION['user_id']);
+			if ($answer['blocked']) {
+				Database::logAudit('file_blocked', "{$name}, sha256: {$sum}");
+			}
+		}
+		if (!empty($input['copies'])) {
+			$answer['copies'] = BlockedFilesController::deleteCopies($sum)['deleted'];
+		}
+		echo json_encode($answer);
+	}
+
+	/** @param list<array<string, mixed>> $reports */
+	public static function settleAll(array $reports): void
+	{
+		foreach ($reports as $report) {
+			self::settle($report, ReportRepository::REMOVED);
 		}
 	}
 }

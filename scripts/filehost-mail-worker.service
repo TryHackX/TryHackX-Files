@@ -1,17 +1,13 @@
 # TryHackX Files - durable e-mail outbox worker (template for install-debian.sh)
 #
-# The worker must never hand mail to a setgid helper. NoNewPrivileges below strips the setgid
-# bit from Postfix's postdrop, which then warns about an unwritable maildrop and sleeps ten
-# seconds in a loop with no end - PHP mail() never returns and the queue silently stops.
-# Set Settings -> E-mail to the local mail server (SMTP on 127.0.0.1:25) or to an external
-# SMTP server; both submit over a socket and need no privilege transition.
+# The worker must never hand mail to a setgid helper: NoNewPrivileges takes the setgid bit from Postfix's
+# postdrop, which then repeats its warning without end, and PHP mail() never returns. Use the local mail server
+# (SMTP on 127.0.0.1:25) or an external SMTP server in Settings -> E-mail.
 [Unit]
 Description=TryHackX Files E-mail Outbox Worker
 After=network.target mysql.service mariadb.service postfix.service
-# The worker exits when the database is unreachable or the schema is mid-migration. A start
-# limit turned a minute of database downtime into a unit that stayed "failed" until someone ran
-# `systemctl reset-failed`, and the queue silently stopped. Keep retrying instead; the journal
-# rate limit below bounds the noise of a long outage.
+# The worker exits when the database does not answer or the schema is being changed. No start limit: after an
+# outage it has to come back by itself.
 StartLimitIntervalSec=0
 
 [Service]
@@ -24,12 +20,12 @@ ExecStart=/usr/bin/php __APP_DIR__/scripts/mail-worker.php --loop --limit=25 --s
 Restart=always
 RestartSec=10
 
-# A blocked transport used to leave the process "active (running)" while it delivered nothing.
-# The worker reports liveness between messages, so a stuck delivery is restarted, not endured.
+# The worker reports between messages, so a delivery that is stuck ends in a restart.
 NotifyAccess=main
 WatchdogSec=120
+TimeoutStopSec=120
 
-# One misbehaving helper filled a journal with 3.4 GB of identical warnings. Cap the unit.
+# A helper that repeats its warning must not fill the journal.
 LogRateLimitIntervalSec=30s
 LogRateLimitBurst=200
 
@@ -42,8 +38,8 @@ MemoryMax=512M
 NoNewPrivileges=true
 PrivateTmp=true
 PrivateDevices=true
-# "full", not "strict": the relaxed mode of scripts/mail-worker-hardening.sh lets PHP mail() reach
-# the setgid postdrop helper, which writes to /var/spool/postfix/maildrop.
+# "full", not "strict": in the relaxed mode of scripts/mail-worker-hardening.sh PHP mail() writes to
+# /var/spool/postfix/maildrop.
 ProtectSystem=full
 # install-debian.sh switches this to read-only when the application lives under /home or /root.
 ProtectHome=true
@@ -61,8 +57,7 @@ LockPersonality=true
 SystemCallArchitectures=native
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
-# AF_UNIX carries the database socket and the watchdog datagrams, AF_NETLINK is what glibc
-# resolves host names with.
+# AF_UNIX: database socket and watchdog. AF_NETLINK: glibc name resolution.
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 ReadWritePaths=__APP_DIR__/data
 UMask=0027

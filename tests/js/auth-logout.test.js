@@ -1,12 +1,5 @@
 'use strict';
 
-/**
- * Signing out from the account dialog (auth.js). The server session — and with it the page's
- * CSRF token and whatever was rendered for the account — is gone afterwards, so a public page
- * is loaded again rather than left with a dead token (the next sign-in from the same dialog
- * used to fail CSRF) and a notification bell polling a signed-out account.
- */
-
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -16,6 +9,7 @@ const vm = require('node:vm');
 const { createMiniDocument } = require('./support/mini-dom');
 
 const source = fs.readFileSync(path.join(__dirname, '../../public/assets/js/auth.js'), 'utf8');
+const apiSource = fs.readFileSync(path.join(__dirname, '../../public/assets/js/api.js'), 'utf8');
 
 function loadAuth(pathname, logoutAnswer, uploadSession = null) {
 	const document = createMiniDocument();
@@ -41,10 +35,6 @@ function loadAuth(pathname, logoutAnswer, uploadSession = null) {
 	const context = {
 		window, document, console: { log() {}, error() {}, warn() {} }, URL, URLSearchParams, Promise, JSON,
 		t: key => key,
-		FHApi: {
-			get: async () => ({ success: true }),
-			post: async (action, body) => { posts.push({ action, body }); return logoutAnswer(); }
-		},
 		FHCaptcha: { configure() {}, load() {}, render: () => 1, reset() {}, getResponse: () => '' },
 		setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; },
 		clearTimeout() {},
@@ -52,6 +42,10 @@ function loadAuth(pathname, logoutAnswer, uploadSession = null) {
 		clearInterval() {}
 	};
 	vm.createContext(context);
+	vm.runInContext(apiSource, context, { filename: 'api.js' });
+	window.FHApi.get = async () => ({ success: true });
+	window.FHApi.post = async (action, body) => { posts.push({ action, body }); return logoutAnswer(); };
+	context.FHApi = window.FHApi;
 	vm.runInContext(source, context, { filename: 'auth.js' });
 	return { context, window, location, posts, timers, document };
 }
@@ -67,8 +61,22 @@ test('signing out on a public page loads the page again, once the message was sh
 	assert.equal(location.reloaded, 1);
 });
 
-test('a failed sign-out request still leaves no stale signed-in page behind', async () => {
-	const { context, location, timers } = loadAuth('/', async () => { throw new Error('offline'); });
+test('a sign-out that did not happen is an error, not "signed out"', async () => {
+	for (const [answer, message] of [
+		[async () => { throw new Error('offline'); }, 'common.connection_error'],
+		[async () => ({ success: false, error: 'refused' }), 'refused']
+	]) {
+		const { context, window, location, timers, document } = loadAuth('/', answer);
+		await context.handleLogout();
+		timers.forEach(timer => timer.fn());
+		assert.equal(location.reloaded, 0);
+		assert.equal(document.getElementById('authMessage').textContent, message);
+		assert.equal(window.cleared, undefined, 'the upload session stays with the account');
+	}
+});
+
+test('a session that already ended counts as signed out', async () => {
+	const { context, location, timers } = loadAuth('/', async () => ({ success: false, code: 'signed_out' }));
 	await context.handleLogout();
 	timers.forEach(timer => timer.fn());
 	assert.equal(location.reloaded, 1);
@@ -82,11 +90,6 @@ test('signing out in the panel still goes to the home page', async () => {
 	assert.notEqual(location.href, 'https://files.example/panel.php');
 });
 
-/**
- * Signing in hands this tab's upload token to the account (or, when it belonged to someone
- * else, replaces it). Either way the upload page has to read the session again: the account's
- * files-per-session cap is not the guest's, and the line used to show "5/5" until the next upload.
- */
 test('signing in tells the upload page to read its session again, whether or not the token changed', async () => {
 	const signIn = async answer => {
 		const session = {

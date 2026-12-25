@@ -18,6 +18,7 @@ parameters:
             - src/includes/error_page.php
             - src/includes/panel_reauth_page.php
             - src/includes/header_ui.php
-            - src/includes/panel/*
+            - src/includes/panel/views*.php
+            - src/includes/panel/modals*.php
     tmpDir: data/phpstan-cache
     treatPhpDocTypesAsCertain: false

@@ -57,11 +57,6 @@ final class TransferQuotaRepositoryTest extends RepoTestCase
 		return ['used' => (int) ($row['used_bytes'] ?? -1), 'reserved' => (int) ($row['reserved_bytes'] ?? -1)];
 	}
 
-	/**
-	 * Bytes PHP serves itself are reserved before they are sent and charged after: whatever a
-	 * reservation leaves unsent goes back, and a reservation the allowance cannot cover is
-	 * refused instead of letting parallel streams overshoot.
-	 */
 	public function testReservationsAreCheckedGrownAndSettledAgainstTheAllowance(): void
 	{
 		$group = ['transfer_quota_bytes' => 1000, 'transfer_quota_period' => 'week'];
@@ -84,7 +79,6 @@ final class TransferQuotaRepositoryTest extends RepoTestCase
 		$this->assertFalse(TransferQuotaRepository::wouldExceed(null, '198.51.100.20', $group, 300));
 	}
 
-	/** Guests are one subject per IPv6 /64, as the upload server counts them. */
 	public function testAddressesOfOneIpv6NetworkShareOneGuestAllowance(): void
 	{
 		$group = ['transfer_quota_bytes' => 1000, 'transfer_quota_period' => 'day'];

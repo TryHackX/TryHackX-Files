@@ -1,13 +1,7 @@
 <?php
 
-require_once PROJECT_ROOT . '/src/includes/api/PremiumController.php';
+require_once PROJECT_ROOT . '/src/includes/PlanCard.php';
 
-/**
- * F-F3: "files per session" was three different numbers — "unlimited" on the plans page for a
- * group left at 0, the flat setting in the session line whatever the group, and what the
- * upload server applies: the group's cap, or the flat per-session setting where the group
- * leaves it at 0. All of them now ask GroupRepository::filesPerSession().
- */
 final class FilesPerSessionTest extends RepoTestCase
 {
 	private int $cappedGroup = 0;
@@ -95,7 +89,7 @@ final class FilesPerSessionTest extends RepoTestCase
 	public function testThePlansPageShowsTheCapTheUploadServerApplies(): void
 	{
 		$files = static function (int $groupId): ?string {
-			foreach (PremiumController::groupLimits($groupId) as $item) {
+			foreach (PlanCard::limits($groupId) as $item) {
 				if ($item['label'] === 'premium.limit_files') {
 					return $item['value'];
 				}

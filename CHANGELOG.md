@@ -4,1181 +4,766 @@ Notable TryHackX Files changes are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses
 [Semantic Versioning](https://semver.org/).
 
-Detailed pre-2.69 development notes were condensed when all public documentation was standardized
-in English for the first GitHub release.
+Only the newest release is supported, so only its changes are listed. An upgrade from any older release follows
+[docs/MIGRATION.md](docs/MIGRATION.md).
 
-## [2.81.6] - 2026-12-24
-
-### Security
-
-- pydantic 2.14.4 for the upload server; 2.14.2 closed two advisories, GHSA-qpmf-fgh3-ff25 and
-  GHSA-3r8g-cqwr-jr29.
-
-### Changed
-
-- FastAPI 0.168.3, Starlette 1.11.2, Uvicorn 0.58.0, uvloop 0.24.0, cryptography 51.0.1, bcrypt 5.1.0
-  and PyMySQL 1.2.4 for the upload server, and imageio-ffmpeg 0.8.2, which brings ffmpeg 9.0.2 instead
-  of 7.0.2. Thumbnails of MP4, MKV, WebM, AVI, WMV, FLV and MOV files come out in the same sizes.
-- The tests also run on PHP 8.6, with MySQL 8.4 and MariaDB 11.8. Test tools PHPStan 2.4.1,
-  pytest 9.2.0, Ruff 0.17.8 and uv 0.14.0, the CI action setup-php 2.41.0, and newer builds of the
-  PHP 8.5 and MySQL 8.4 images.
-
-### Upgrade notes
-
-- No schema change. Install the new hash-locked requirements into the virtual environment and
-  restart `filehost-upload` and `filehost-mail-worker`. The bundled ffmpeg takes about 90 MB more.
-
-## [2.81.5] - 2026-10-28
-
-### Changed
-
-- A group of uploads is no longer interrupted by the verification. With less than 15 minutes of the
-  upload session left (a quarter of a shorter one), picking files asks for the CAPTCHA first, so a new
-  group starts on a fresh session. A session that runs out meanwhile no longer opens the dialog by
-  itself: files already uploading finish, a file the server refused waits, and the dialog opens once
-  nothing is uploading any more — or at once when new files are picked.
-
-### Upgrade notes
-
-- No schema change and no new requirements. Restart `filehost-upload` so `/ready` reports the version.
-
-## [2.81.4] - 2026-10-28
-
-### Changed
-
-- The upload page no longer opens behind the verification dialog. The CAPTCHA is asked for when the
-  first files are picked or dropped: they are listed at once and go by themselves as soon as it is
-  solved, and the dialog's new Cancel drops them. The CAPTCHA script is fetched only then.
-
-### Upgrade notes
-
-- No schema change and no new requirements. Restart `filehost-upload` so `/ready` reports the version.
-
-## [2.81.3] - 2026-10-28
-
-### Changed
-
-- FastAPI 0.161.1 and pycparser 3.12 for the upload server; test tools Ruff 0.17.2 and uv 0.13.5;
-  the CI action setup-python 7.1.0 and the development MySQL 8.4 image.
-
-### Upgrade notes
-
-- No schema change. Install the new hash-locked requirements into the virtual environment and
-  restart `filehost-upload` and `filehost-mail-worker`.
-
-## [2.81.2] - 2026-10-24
-
-### Changed
-
-- FastAPI 0.156.3, Starlette 1.9.0 and Pillow 13.0.0 for the upload server; test tool uv 0.13.4.
-
-### Upgrade notes
-
-- No schema change. Install the new hash-locked requirements into the virtual environment and
-  restart `filehost-upload` and `filehost-mail-worker`.
-
-## [2.81.1] - 2026-10-21
-
-### Fixed
-
-- The account dialog on the panel pages shows the files, size and downloads counters in one row
-  again, as on the other pages. Since 2.76.4 the panel stacked them in a narrow column.
-
-## [2.81.0] - 2026-10-21
-
-A second full review of the application — upload server, request pipeline, domain logic, front
-end, repository and a live pass on phones and desktop — and the fixes it led to. The database
-schema stays at 64.
+## [2.82.0] - 2026-12-25
 
 ### Security
 
-- Upload names can no longer smuggle a blocked extension (`.exe`, `.php`, `.html`, …) past the
-  check. A last extension longer than 100 bytes made the name be cut after the check, which could
-  expose an inner `.exe`; trailing dots and spaces did the same. Such files are stored as
-  `….blocked`.
-- Strangers can no longer lock an account out of signing in. Wrong passwords are counted per
-  account and per network, so only the network that used up its guesses waits out the window
-  while the owner signs in from anywhere else; with a captcha configured, every sign-in limit asks
-  for the captcha instead of refusing.
-- The panel's settings forms (General, Storage, Security, E-mail, System/cron) need a password
-  typed in the last 10 minutes, like the API's sensitive actions — including switching the panel's
-  own password gate off. Rerouting outgoing mail used to be enough to take over the owner account
-  from a panel tab left open.
-- Wrong passwords typed inside a signed-in session — panel gate, re-confirmation prompt, 2FA
-  setup/disable/recovery codes, signing out other devices, e-mail, password and account deletion,
-  "delete all my files" — share one budget per account: 10 per 15 minutes, then 429 until the
-  window ends. A stolen session can no longer test about 40 passwords per 5 minutes.
-- The site name is plain text everywhere: Settings → General and the installer store it without
-  markup, control or bidirectional characters (at most 50), and every page head and header escape
-  it, so it can no longer inject a meta refresh into every page.
-- IPv6 clients are counted, capped and banned per /64 network on both sides — PHP and the upload
-  server (IPv4 per address): concurrent downloads, connections per file, the guest transfer
-  allowance, the accounts-per-address sign-up cap, report and delete-token budgets. IP bans are
-  stored as the /64 and still match bans stored for an exact address.
-- Every upload needs the upload token the site hands out; the upload server no longer opens an
-  implicit per-address guest session, which rotating addresses turned into an unlimited one.
-- File and collection passwords: a correct password (for example for one's own upload) no longer
-  resets the guessing budget. Each network has 20 wrong guesses per security window over all
-  targets, and one file accepts at most 100 wrong guesses from all networks together.
-- Anonymous abuse reports are limited to 20 per network per security window even without a
-  captcha, a repeated report of the same file is not stored again, and the text is capped at 5000
-  characters.
-- Every answer PHP serves itself (previews, embeds, ad banners) takes a stream slot — small
-  answers in a pool of their own (`php_small_stream_max_global` 8, `php_small_stream_max_per_ip`
-  6) — so slow readers can no longer hold every PHP worker. Previews and embeds use up the
-  downloader's transfer allowance like downloads, and one-time or capped links can no longer be
-  embedded.
-- Creating an API key or a webhook needs a recent password and sends the owner a notice; a
-  password change (own, by reset link or by an administrator) also removes the account's webhooks.
-- QR codes are drawn off the upload server's event loop and capped at 512 bytes, so anonymous
-  requests can no longer stall every upload and download.
-- A crafted collection link can no longer keep one-time or capped collections unavailable for
-  everyone, and one account's unresponsive webhook receiver can no longer delay everybody's
-  deliveries for hours.
-- The language links and the live language switch no longer put a password-reset token back into
-  the address bar and the browser history.
-- Accounts created by an administrator are recorded in the audit log (`user_created`, with the
-  role).
+- A translation found on the net can no longer bring code or buttons into the panel. Every text is compared
+  with the English one, and markup or a link that English does not have there is left out, with a list of
+  what was skipped. Adding, copying and switching languages asks for the password.
+- The data behind the panel now asks for the password under the same rule as the panel itself. A session
+  restored by "stay signed in" could read account e-mails, addresses, the file list, payments and the audit
+  log from the API without a password. After the idle time set in Settings > Security one password dialog
+  appears and the lists load again by themselves; refreshes in the background no longer keep the panel open.
+- The password gate counts wrong passwords per account, so deleting the session cookie no longer avoids its
+  CAPTCHA, and refused attempts leave one audit line per time window. Accounts the gate does not apply to
+  are sent on to the panel.
+- "Sign out" reports success only when the server confirmed it. In a tab left open longer than the session,
+  the click was refused, the page said "signed out" and the account stayed open.
+- When a "stay signed in" cookie is found to be copied, the owner is told: a notification and an e-mail with
+  the time and address, and one sentence at the next sign-in saying why every device was signed out.
+- Thumbnails can no longer hold up the whole site. A crafted film and a hundred requests for its
+  thumbnail used to occupy every Apache worker for half a minute. Now at most 4 requests wait for one
+  thumbnail and 16 for all of them, the rest get an icon at once, and a file that could not be read is
+  not tried again for a week. A new `<Proxy>` block for the virtual host keeps thumbnails to a few
+  Apache workers (`docs/DEBIAN.md`).
+- A crafted `.mp4` can no longer show a frame of somebody else's film, even one behind a password.
+  Thumbnails are made by a separate small program that opens only ordinary picture and film formats,
+  gets no secrets from the service, and has a memory, time and frame-size limit.
+- A one-time picture has no thumbnail any more, because the thumbnail already showed it. Its owner sees
+  an icon in the lists as well.
+- A file name made of thousands of dots no longer stops every transfer for a third of a second.
+- The marks that turn text around are removed from names of files and collections, so `gpj.scr` cannot
+  be shown as `rcs.jpg`. Names in Arabic, Hebrew or with emoji are not changed.
+- The blocked extensions now include `scr`, `com`, `pif`, `msi`, `lnk`, `hta`, `vbs`, `ps1` and `svgz`.
+  The upgrade adds them once to the list saved in **Settings → Storage**; remove the ones you do not want
+  blocked (`svgz` stays, like `svg`).
+- Nobody can lock an account out of signing in any more. After ten wrong passwords the server asked
+  everybody for a CAPTCHA, but the sign-in window did not show it, so the right password was refused too.
+  The window now shows the CAPTCHA whenever the server asks for it.
+- Moving an account to another e-mail address needs a press of a button on the page behind each link, so
+  programs that open links in mail no longer agree for the owner. "No, this was not me" cancels the change,
+  and so does any new password, a reset or a change of two-factor sign-in.
+- Warnings about a new password, two-factor sign-in, the e-mail address, API keys and webhooks can no longer
+  be switched off by the account itself, and saving the defaults for everyone asks for the password. A
+  password set through a mailed link and every change of two-factor sign-in are announced as well, and all
+  of them are written to the audit log.
+- A password set by an administrator is announced as such, without the administrator's IP address.
+- Only the owner of the installation can take the administrator role away from another administrator or
+  delete the owner's files. Older password hashes are renewed at the next sign-in.
+- A blocked account stays blocked. An activation link from before the block, or a new one asked for at
+  sign-in, could switch it on again.
+- A delete link saved by an old version in plain text works again, once, like the newer hashed ones.
+- 5 GiB of the disk always stays free (a tenth of a smaller disk). Below that new uploads are refused with
+  "no space", while downloads, the panel and the database keep working. A guest may upload 2 GiB per day
+  from one network. Both limits are in **Settings → Storage**; 0 switches a limit off.
+- Guessing a file's password no longer closes the file for everybody. After 100 wrong passwords from all
+  networks together the right one was refused too, for an hour, to anyone. Now such a file asks for a
+  CAPTCHA, or gives each network three tries an hour, and its owner is told that somebody is guessing.
+- One request could make the server check 200 passwords and occupy the processor for half a minute. A
+  request now checks at most 30, and one network 60 a minute (**Settings > Security > Passwords checked per
+  minute**); the page sends the rest by itself.
+- The name of a password-protected file is hidden until the password is given, on its page, in the report
+  window and in the API. **Settings > Security > Password-protected files** switches this off. Such pages
+  also stay out of search results.
+- A password put on a file after it joined a collection now protects it there as well, in every mode. Files
+  added before this release are asked for once, because nothing recorded how they got in.
+- The upload token and file passwords are no longer accepted in the address, where the web server's log kept
+  them.
+- A link that expired or was used up no longer tells the file's name through the API.
+- The CAPTCHA before a download now covers the ZIP of a collection as well, and "every Nth download" is
+  counted per network, so a client without cookies no longer starts from one each time. People behind one
+  address may see it more often. **Settings > Security > Embedded pictures without a verification** (on)
+  keeps pictures placed on other sites visible.
+- The page of a file, a collection or the plans no longer connects every visitor with the CAPTCHA provider.
+  Its script is fetched only when a verification is really shown.
+- A checkout in test mode is open to administrators only. The environment was a text field where any word
+  except `production` meant the sandbox, and a visitor could get a real plan for play money.
+- Payment keys never reach the browser. The form shows whether a key is saved, an empty field keeps it, and
+  a key can be deleted.
+- A moderator who manages ads can no longer turn an HTML or AdSense ad into a picture.
+- Payment notifications to a provider that is not set up answer 404, bodies over 64 KB are refused, and
+  refusals leave one audit line per time window.
+- The list of blocked extensions may be written with commas, spaces, semicolons or in separate lines, and
+  also as `*.exe`. Only commas worked before: anything else blocked nothing while the panel said "saved".
+  Entries that can never match, such as `tar.gz`, are named and left out.
+- A captcha without both keys of its provider can no longer be switched on. The panel showed it as on while
+  the forms were open. Where that is already so, the dashboard and **Settings > Security** say it.
+- The encryption of SMTP starts at TLS. On a new installation the field stood on "None", so the mailbox
+  password crossed the network as plain text. "None" together with a user name now shows a warning.
+- When `APP_SECRET_KEY` has changed, a red bar in the panel names the stored passwords that can no longer be
+  read. Mail, payments and the captcha used to stop without a word.
+- Without a configured sender the address is made from the address of the site, not from the `Host` header a
+  visitor sends.
+- A deleted account takes its data with it: messages sent and waiting, the name and e-mail in orders that
+  were never paid, addresses held after an e-mail change and, when the owner deletes the account, the copies
+  of files deleted earlier. Only paid orders keep the buyer, for 6 years (**Settings > Premium** or
+  **Ads**).
+- The text of a message is erased once it is sent, because it holds links with tokens. The log of the mail
+  worker no longer names addresses.
+- Addresses of guests in transfer allowances are kept for days, not for two years. Finished webhook
+  deliveries go after 30 days, and addresses held after an e-mail change when their time is up; their owner
+  may take such an address back earlier.
+- While registration is closed, nobody can find out through the live checks of the sign-up form whether an
+  address or a name has an account. Asking for a new password answers the same when the letter could not be
+  sent.
+- A moderator with the right to delete reported files can only delete a file that has an open report.
+  Before, any file could be deleted that way, the owner's included, without a trace.
+- The network address of a reporter is shown only to those who may see addresses, and the list of reports no
+  longer carries data it does not show.
 
-### Fixed
+### Added
 
-- Buying a plan or an ad works in Chrome and Edge: checkout hands the buyer to PayU or
-  Przelewy24 through a short "Continue to payment" page instead of a redirect the browser's
-  form-action policy blocked (the button did nothing while an order was created).
-- Ads: an edit sends back to review only what was bought, a rejection with a refund is final, and
-  approval checks that a completed order paid for each placement — unpaid or refunded placements
-  could go live. A renewal charges for and renews only the placements renewed with the ad.
-- A paid order that cannot be delivered (a second order for a paid draft, an ad or account deleted
-  meanwhile, a short payment) is parked once with one "Paid order not delivered" notice to the
-  administrators instead of being retried every 15 minutes; its failure details now stay in the
-  audit log. A second checkout for an ad with an open order is refused.
-- Granting days to a lifetime member keeps the membership lifetime, the bulk "+N days" extends
-  only the chosen plan's subscribers, and "active subscribers" counts paid plans only.
-- Accounts created from the panel's "Add user" form no longer get a hidden 500 MiB storage cap
-  that overrode their group and paid plan.
-- Maintenance mode: the notice links to an administrator sign-in whose dialog offers only signing
-  in (sign-up, recovery and statistics answered 503 there), the file, collection and plan pages and
-  the panel show it to everyone else (the panel used to stay on "Loading…"), `/api/v1` answers only
-  an administrator's key, and payment notifications keep being processed.
-- Array-shaped fields (`name[]=x`) are treated as missing instead of causing a 500 and a PHP fatal
-  error in the log.
-- Dead file and collection links answer 404 (missing or malformed id) or 410 (expired, used
-  one-time, at the download cap) with the reason, `noindex` and no download button, instead of a
-  200 page whose button could only fail; the message says whether a file or a collection expired,
-  was used or reached its limit.
-- A failed migration step is no longer re-run by every request: for 5 minutes requests get a short
-  503, then it is tried again; `php scripts/migrate.php` retries at once.
-- The integrity report and the mail worker honour `DATA_PATH` (the worker sees mail settings
-  changed in the panel without a restart); while the database is down a page dials it once instead
-  of 10–20 times; a refused checkout no longer burns its idempotency key.
-- Behind a front proxy listed in `TRUSTED_PROXIES` (or with `TRUSTED_PROXY_HEADER`) downloads,
-  collection ZIPs and uploads no longer fail with 403: the upload server resolves the client
-  address exactly as PHP does.
-- Files deleted after their last allowed download, and the files of an account an administrator
-  deletes, stay in the quarantine when it is on (deleting one's own account stays an erasure);
-  with the quarantine on, bulk deletes no longer copy and hash every file inside the request.
-- Every removal path — retention, storage policy, moderation, administrator delete or clean-up,
-  "delete all my files", delete after the last download — sends the owner's `delete` webhook.
-- A download whose file was deleted or whose cap changed meanwhile is still finalized and charged;
-  one bad reservation no longer stops the cleanup of the others; an abandoned collection ZIP
-  closes its member files at once.
-- Text and JSON downloads keep their size and progress (Apache no longer gzips proxied
-  downloads), and scripts and fonts get their long cache lifetime when mod_expires is enabled.
-- Files per session: the plans page, "My plan", the upload card and the session line show the cap
-  the upload server applies — the group's own cap, or the flat setting where the group leaves 0.
-- "Not downloaded for N days" goes back at most `traffic_detail_days` (the detailed log) and says
-  so, instead of listing files that are still downloaded.
-- Ad reviewers with only "approve ads" see the creatives; a guest's page with several pictures
-  from this site keeps them all; a used promo code can only be disabled and the panel says so; an
-  administrator's grant or revocation prints no receipt; a broadcast resent within seconds is not
-  sent twice; a banner PHP refuses for its size is reported as too large.
-- Upload page: refusals are explained in the page's language (size with the real limit, empty
-  file, quota, inactive account, ban) instead of the upload server's English JSON; Retry is
-  offered only where it can help; a refused token is renewed once instead of an empty
-  "Verification" dialog that locked the page; a failed delete keeps the row; right after signing in
-  the session line shows the account's cap instead of the guest's.
-- Signing out on a public page reloads it, so signing in again from the same dialog works (it
-  failed on a stale security token) and the bell disappears.
-- The live language switch translates the whole page — dialog titles, text-area hints and the
-  upload page's rows, cards and session line included — also after a toast or dialog was added.
-- Panel: a wrong password at the settings check keeps the administrator on it with the error (it
-  showed the settings as if the password had been accepted and dropped the change); the password
-  re-check prompt settles however it is closed and no longer closes the form underneath; dashboard upload rows keep their running time and a single kill button; messages in
-  the ads, moderation, groups, languages and account-tools dialogs are visible; lists the server
-  refuses show the reason instead of "Loading…"; "My files" keeps its page on refresh; the Users
-  search works; bans accept IPv6 and the `<network>::/64` form; writes are sent once per click; ad
-  and promo dates no longer move a day on servers outside UTC.
-- Hidden elements stay hidden (a locked collection showed "Download all", which led to a raw 403
-  page), errors are no longer drawn behind the collection password dialog, "Link copied" appears
-  only when copying worked, and the report form marks all the fields the server requires.
-- Phones: ticking rows no longer pushes the table down, the Tracking filter, notification
-  preferences, banner cropper and a long uploads path no longer widen the page, the download
-  button is on the first screen, the signed-in header fits one row, small controls are
-  finger-sized, an upload row's remove button stays beside a long status, and selects and text
-  areas no longer make iOS zoom in.
-- Debian: running `scripts/install-debian.sh` again keeps the installation's service account, its
-  PHP-FPM setup and the absence of a local MariaDB, and leaves existing runtime directories alone;
-  the documented dedicated-account / PHP-FPM procedure works as written; after the uploads
-  directory is changed the panel tells you how to open it to the upload service.
-- Docker: `FILEHOST_DB_POOL_MAX`, `FILEHOST_DB_ACQUIRE_TIMEOUT`, `FILEHOST_IO_THREADS` and
-  `APP_ENV` from `.env` reach the container, and PHP accepts banners up to the 5 MiB allowance.
+- **Large uploads go in parts and can be resumed.** After a broken connection the upload goes on by itself from where it
+  stopped; after closing the tab it is enough to choose the same file again within a day. The size of a part and the
+  time are in **Settings → Storage**. ShareX and the API work as before.
+- **Films no longer stop at four viewers.** The upload server sends films and large previews; until now each one held a
+  PHP process, four at most. A switch in **Settings → Storage** gives them back to PHP.
+- **Blocked files.** Deleting a reported file can also refuse the same content for the future, under any name, and
+  delete its other copies. Moderation → Blocked files lists them with the attempts to send them again; the staff is
+  told about each. The file page and the API show the SHA-256 of a file.
+- **Trash.** Moderation → Trash lists every deleted file with its owner, who deleted it and why, and restores it or
+  deletes it for good. My files → Trash gives accounts back what they deleted themselves; **Settings → Storage** can
+  switch that off. After deleting files in the panel, "Undo" stays on the screen for fifteen seconds.
+- **Settings → General** has the time zone of the site. Hours on pages and in e-mails now carry its name
+  (`22:40 CET`), receipts get the date the buyer saw, and the days of all statistics begin at local midnight.
+  Before, PHP counted in UTC unless php.ini said otherwise. A new installation takes the zone of the browser.
+- **Settings → System** sets how long the transfer log with IP addresses (30 days) and the daily sums of traffic
+  (730) are kept.
+- `scripts/set-setting.php` lists and changes the technical settings that have no field in the panel
+  (`docs/DEBIAN.md`).
+- **Settings > Site**: a new tab for the options of the public pages, starting with how many files one
+  visitor uploads at once (3) and whether finished uploads come back after a reload (on).
+- The upload page has "Retry all", "Copy with tokens" (names, links and delete tokens of all files),
+  "Clear the list", and a delete button on every uploaded file.
+- The folder for uploads cannot be placed inside `public/` or `data/`, or around them, neither in the panel nor
+  in the installer. From `public/` everybody could fetch the files without their passwords and limits.
+- `docs/API.md` describes the API for programs: the addresses, uploading, limits and errors, with examples
+  for `curl`. The window of a new API key shows it with the address of the site and says what a key may do.
+- With **Activation: approval by an administrator**, administrators get a notification about accounts that
+  wait (one line for all of them; a letter can be switched on in **Settings > Notifications**), and the
+  owner of the account gets a letter once it is enabled.
+- The password window in front of the panel has "Forgot your password?". A reset link opened in a browser
+  that is still signed in now shows its form instead of the account.
+- Deleting ticked files or collections takes one request for every 200 of them, with a counter on the
+  button, instead of one request per file that stopped at the limit of 60 a minute. The question names the
+  first files, and the result says which ones stayed and why.
+- "Select all" in the four lists of files and collections ticks everything that matches the search and the
+  filters, on every page. The box in the heading ticks the page on screen.
+- The list of subscribers has pages and a search box; it used to end at 200 people without a word.
+- Reports are kept as proof: when a file goes, whether its owner deletes it, its time is up or its account
+  goes, the report stays with the name of the file. A decision is stored with the person, the date and the
+  reason, listed under **Moderation > Closed** and written to the audit log. The reporter's data is removed
+  12 months after the decision (**Settings > General > Logs**).
+- Deleting a reported file answers everybody who reported it, not only one of them. A report whose file is
+  already gone is closed with one click, and the reporter is told.
+- Before an announcement goes out, the panel shows how many accounts get it in the app and how many by
+  e-mail.
+- E-mails with notifications have a button that opens what they are about and a link to the notification
+  settings.
+- "Ad settings" in the footer of pages that ask for consent to Google ads: the answer can be changed at any
+  time, and the question comes back after a year.
+- **Rules, privacy and contact pages** (**Settings > Site**). You write them in the panel, one text per language,
+  starting from a ready template; the days data are kept come from your settings, so they are always true. The
+  footer links to the pages that have a text, the upload field and the sign-up form point to the rules, and the
+  date of acceptance is stored with the account. Without texts nothing is shown. The template does not replace
+  a lawyer: read it and make it yours.
+- A wrong address shows a page of the site instead of the plain one of the web server. `/robots.txt` asks search
+  engines to stay out of the panel and the API; `/.well-known/security.txt` names the contact address from
+  **Settings > Site** and exists only when there is one.
+- **Drop boxes**: a link through which somebody without an account puts files straight on yours. **My files > Drop
+  boxes** makes one with a title, an end, a space limit and, if you like, a password. The files go to a collection of the
+  box, count towards the space of its owner, and the owner gets a notification; whoever sends sees no files of others.
+  Administrators can use them at once, groups get the new right **Drop boxes for files from people without an account**.
+  **Settings > Site** limits their number, time and size, and 0 boxes per account turns them off. After the upgrade the
+  upload server has to be restarted.
+- **Options of many files at once**: ticked files get a **Change options** button for the end, the download limit, a
+  one-time link, the password and an existing collection. Fields left empty change nothing. An administrator can do the
+  same with files of others; that is written to the log.
+- **Recently uploaded in this browser**: a guest who agrees finds the links to the last 100 files on the home page for
+  30 days and can delete them there. The list stays in the browser. **Settings > Site** sets the days, 0 turns it off.
+- **Folders and the clipboard**: a dropped or chosen folder is sent file by file, and the page then offers a
+  collection named after it. Ctrl+V sends a picture or a file from the clipboard. **Settings > Site** limits how many
+  files can be added at once (500) and can switch both off.
+- **Options before the upload**: a password, an end, a download limit or a one-time link for the files that are
+  about to be sent, also for guests. They hold from the first second; until now a file was open until its options
+  were set afterwards. The choice, without the password, is remembered in the browser. **Settings > Site** can
+  switch it off.
+- **Short links**: `/f/ID` for files and `/c/ID` for collections, also in e-mails, ShareX, QR codes and the API. The
+  old addresses work for ever. **Settings > Site > Links to files** brings the long ones back for a web server
+  that does not read `.htaccess`.
+- A link pasted into a messenger or a forum shows a card with the name of the file, its size and thumbnail. For a
+  file with a password, an expiry date, a limit or a one-time link it says only that something is shared here.
+  The card uses up no download and can be switched off in the same place.
+- The page of a text file or of code shows its beginning (200 KiB, **Settings > Site > Links to files**) with a copy
+  button, in UTF-8 or the older Windows encodings. HTML and SVG are still not shown. Recordings from phones
+  (m4a, opus) have a player.
+- The theme can follow the device. That is what a new visitor gets now; the button in the header goes through
+  light, dark and "as on this device". **Settings > Site > Look** sets what visitors start with: choose
+  "dark" there to have it as before.
+- A magnifier in the header of the panel, also on a phone, opens the search of pages and commands that only
+  Ctrl+K opened before. It now knows every page the account may open, with the parts of Moderation and
+  Settings, and finds them without Polish letters too.
+- The charts of traffic, sales and ads tell their values under the chart: the sums at first, one day after
+  touching it, pointing at it or moving there with the arrow keys. A screen reader gets a table.
+- **Settings > E-mail** shows the mail queue: how many messages wait, how many went today, which failed and
+  why. A button sends a test message to your own address and says how it went, another one sends the failed
+  messages again (`scripts/mail-worker.php --requeue-dead` does the same).
+- **The dashboard shows the state of the service**: the file server, mail, housekeeping, free space,
+  webhooks, reports and maintenance mode, each with what to do when it is down. When the file server or mail
+  has been down for 15 minutes or space has run out, administrators get one message, and another one once it
+  works again (**Settings > System**, 0 = never).
+- With a free Google Safe Browsing key (**Settings > Security**) the program asks Google once a day whether
+  browsers warn about the site, tells administrators when they start to and when it is over, and shows it on
+  the dashboard. Nothing is asked without a key, and Google only learns the address of the site.
+- **A history of the settings with an undo** (**Settings > System**): the last 50 saves with who changed
+  which field, what it was and what it became. **Undo** brings the former values back the way an ordinary
+  save would, and asks first when files would be deleted. Passwords, keys and the folder of the files are
+  listed without their values and cannot be taken back there.
+- **A letter about a sign-in from a new device**: when somebody signs in from a browser or a network the
+  account has not used for 90 days, its owner is told, by e-mail at most once a day. The **It was not me**
+  button in the letter signs everybody out, removes API keys and webhooks, stops the old password and leads
+  to a new one.
+- **Account > Signed-in devices** lists every browser the account is signed in with, not only the remembered
+  ones, by a readable name, and each can be signed out alone.
+- **API keys with rights and an end date**: a new key may upload, browse or delete, as ticked, forever or
+  for 30, 90 or 365 days. The settings file for ShareX is offered for a key that may only upload. Keys made
+  before keep full access and are marked so on the list. The API answers 403 with `needs` when a key lacks a
+  right, and `whoami` lists the rights.
+- **The API changes options and makes collections**: `PATCH /api/v1/files/{id}` sets a password, an end
+  date, a download limit or a one-time link, `/api/v1/collections` lists, makes and fills collections, and
+  `/api/sharex` takes `X-Expiry-Days`, `X-Max-Downloads`, `X-On-Limit-Action` and `X-One-Time` with the
+  file. It needs a key with the new right to edit; the rights of the group apply as in the panel. Errors of
+  `/api/v1` are always in English, and scripts of other pages can read the rate-limit headers. Everything is
+  described with examples in `docs/API.md`.
+- **An administrator can move an account to another e-mail address** (**Users > Manage**), for somebody who
+  lost the old mailbox. The new address confirms it with a link valid for 24 hours, the old one gets a
+  notice, and once confirmed every session, API key and remembered device of the account ends. Only the
+  owner of the installation may do this to another administrator.
 
 ### Changed
 
-- The maintenance scripts (`cleanup.php`, `file-quarantine.php`, `mail-worker.php`, `migrate.php`,
-  `check-storage-integrity.php --repair-missing`) refuse to run as root (exit 77) and print the
-  `sudo -u <service account>` command; `--allow-root` lets a deliberate root run through.
-- `scripts/install-debian.sh` has a `FILEHOST_UNITS_ONLY=1` mode that only re-renders the units
-  and the storage drop-in and restarts the services.
-- `public/.htaccess` sets `LimitRequestBody 0` for `/api/upload` and `/api/sharex`: file size
-  limits belong to the upload server alone.
-- `/ready` names the failing path, the error and the usual fix when upload storage is not
-  writable; webhooks that failed every delivery for 24 hours are switched off with a status saying
-  so; the upload server reads `TRUSTED_PROXIES` / `TRUSTED_PROXY_HEADER` from `config.local.php`;
-  the administrator-kill check is a read instead of a write per second and transfer.
-- The `delete` webhook payload carries `reason` (retention, storage_policy, admin_delete,
-  admin_cleanup, owner_delete_all) when one of those paths removed the file.
-- Old security-event rows are pruned by the scheduled cleanup; an unmountable storage directory
-  no longer prints its path on the public error page; `check-storage-integrity.php` prints a short
-  summary and the full report with `--json`.
-- FastAPI 0.143.2 for the upload server; test tools Ruff 0.17.1, uv 0.13.1.
-- Polish wording reviewed (about a hundred strings), counts read correctly for 1, 2–4 and 5+,
-  Spanish uses "tú" and Chinese 您 and 套餐 consistently; messages are announced to screen
-  readers, every field has a name, the light theme's error colour meets 4.5:1, and every keyboard
-  stop shows the focus ring.
-- PHP test runs fail on any deprecation or notice; the repository policy check also verifies that
-  the locks satisfy every version range; a shell test covers the Debian installer's re-run rules.
-- SECURITY.md names contact@tryhackx.org for reports when GitHub's private form is not available;
-  the docs describe Docker as tested end to end in CI and the release procedure as practised.
+- Browsers keep thumbnails and only ask whether they have changed, so lists of files open faster and use less
+  data. A file that gets a password still loses its thumbnail at once.
+- Pages of files and collections ask search engines not to list them, because a file is for those who got its
+  link. **Settings > Site > Search engines** allows it again.
+- The installer is a page of 316 lines instead of 1553: who may use it, the steps and the style have files of
+  their own, the steps are tested without a browser and the page allows no inline styles.
+- The right to an API action is checked in one place, the route table. About 60 repeated checks and 30 functions
+  nothing used are gone, among them the reverting of an upload by an address of its own and
+  `api.php?action=download`, which only passed old links on to the file server.
+- The structure of the database is compared with the code once a day by the housekeeping, in three queries,
+  instead of every five minutes by whichever visitor came along, who waited for about 300 queries.
+- The code that upgrades the database left `Database.php` (5985 lines, now 830) for `src/includes/schema/`.
+  Every version is a method of its own, indexes and foreign keys are listed in one place, and a normal page
+  view no longer loads any of it. A new installation creates its database in half the time.
+- The guides for upgrading and going back, moving uploads to another disk and joining several disks were
+  rewritten and every command was tried on a clean Debian 13. Cron entries now read `/etc/default/filehost`, a
+  proxy that ends HTTPS is explained, and everything about tests is in `tests/README.md`.
+- Two downloads started at the same moment no longer end with an error for one of the visitors on MariaDB 11.6 and
+  newer, and on older servers and MySQL a download cap, a one-time link and the limit of simultaneous downloads
+  can no longer be exceeded that way. The upload server uses the READ COMMITTED isolation level; with a binary
+  log, `binlog_format` has to be MIXED (the default) or ROW.
+- One expired, used or spent file no longer blocks the download of a whole collection. The archive leaves it out,
+  and the page marks such files before the download.
+- A download cap set on a file counts when the file leaves in a ZIP of a collection, whatever the setting says.
+  Existing collections start to use the caps of their files.
+- Docker: the mail worker starts again by itself when the database was not ready after a restart of the machine or
+  an upgrade; it used to give up after a few seconds and stay stopped. [docs/DOCKER.md](docs/DOCKER.md) describes
+  a copy, restoring it and upgrading.
+- Debian 12 (PHP 8.2 with MariaDB 10.11) is tested in CI.
+- Maintenance mode holds the upload server too. New uploads, from the page and from ShareX, and new downloads get
+  HTTP 503 with the text of the notice, the running ones finish, and the housekeeping removes no files meanwhile.
+  Administrators work as usual and see a bar on every page while the mode is on.
+- `api.php?action=health` answers `HEAD` too, which many monitors send, and with `&all=1` it also reports e-mails, free
+  space and the housekeeping. [docs/DEBIAN.md](docs/DEBIAN.md#health) says how to set up an alarm from outside.
+- `api.php?action=health` answers 503 when the database or the upload server does not work, and says which one.
+  Until now it always answered 200, so a monitor that looks at the code starts to work and may begin to report.
+- When the database does not answer, pages say that the site is temporarily unavailable (HTTP 503) and no longer
+  that the file does not exist. The APIs answer 503 instead of "invalid key", a list the database refused is an
+  error and not an empty list, and "delete all my files" no longer reports success when nothing was deleted.
+- Pictures embedded on other pages no longer count towards the limit of simultaneous downloads, so a forum post with
+  two photos shows both, also while the reader is downloading a file. Browsers keep an embedded picture for 10
+  minutes (Settings → Storage), and seeing it again in that time is not another download; view counts will drop.
+  A password or an expired link takes effect for such a reader after that time.
+- When every place for previews is taken, a request waits up to 3 seconds for one instead of failing at once. The
+  player on the file page tries again by itself from the same place, and says why when it gives up. A film no longer
+  stops half-way in a group with a transfer allowance.
+- The upload page shows the size limit that really applies. A group with 0 takes the limit of the site; until now
+  the page showed "Max. 0 MiB" and refused every file, and members of a paid group left at 0 were held to the limit
+  of the ordinary group. Plan cards show the same number.
+- The upload page asks the server about a file of 8 MB and more before sending it, so a full account, a session at
+  its limit or a file that is too large is told at once and not after an hour. When the server refuses an upload
+  that has begun, the reason now reaches the browser and ShareX through Apache.
+- A banned address and a switched off account are told so when they upload. A correct API key is no longer called
+  wrong while the database is busy.
+- A moderator gets the larger number of files per upload session of the two groups, also when one of them is left
+  at 0 (the general setting).
+- An interrupted download can be resumed. The same download link works for 24 hours in the network it was issued
+  to, also for programs that fetch a file in several parts. A file with a download cap or a one-time link can only
+  be finished, within an hour of the break. Both times can be changed or switched off in Settings → Storage. The
+  upgrade adds an index to the table of downloads.
+- A download counts once, when the whole file has been sent; a part of a file alone is not a download. A download
+  that broke off just before the end takes up a place in the download cap, so breaking the connection no longer
+  gets around it. Files that left in a broken ZIP of a collection count as well.
+- Upload and download tokens work in the whole network they were issued to. A phone that changes the end of its
+  IPv6 address no longer loses an upload that has begun.
+- Languages added in the panel are plain data in `data/lang`, no longer PHP files in `src/lang`. Adding one
+  now also works where PHP cannot write to the program (Debian, Docker), and an update leaves them alone. The
+  upgrade copies existing ones; the old files stay for a return to the previous version.
+- A text missing from a language is shown in English, not in Polish. **Settings → Languages** counts only
+  texts that this version really uses, offers the missing ones as a file, and an upload can be added to the
+  texts a language already has. Your own version of Spanish or Chinese can be taken back to the original.
+- When the disk with the files is not mounted, a file page answers 503 "not available right now, not deleted"
+  instead of 404 "deleted", uploads are refused and nothing is removed by the housekeeping. The dashboard says
+  so. A small file `.filehost-storage` in the uploads folder marks the right disk; the program makes it by itself.
+- **Settings → Storage** shows whether the upload server can write to the folder, and why not.
+- Deleted files are kept for 14 days, so a mistake can be undone. The upgrade turns this on when it was off
+  and the housekeeping works; set **Settings → Storage → Trash** to 0 to delete at once.
+  The files are moved to `uploads/.quarantine/` instead of being copied to `data/file-quarantine/`, which
+  costs no time and no space whatever their size, and together they take at most 10 GiB. Older copies stay
+  usable. `FILE_QUARANTINE_PATH` on another volume still copies, and now compares the copy with the original.
+- Downloading your own file or collection no longer uses up a one-time link or a download cap, and works after the
+  link has expired. The download counter does not grow from the owner's downloads; the transfer allowance of the
+  group still applies.
+- The options of a file and of a collection change only what was edited. Saving a new password or name used to
+  reopen an expired or used link without a word and to move its end date. A closed link now says why it is closed,
+  with **Extend** and **Activate again** next to it, and the lists mark expired links and used-up caps.
+  `user_set_file_options` and `user_update_collection` treat a field that is not sent as "leave it".
+- A download cap not above the number of downloads so far is refused, with that number in the message.
+- Automatic removal no longer works backwards. A shorter period, set in **Settings → Storage**, in a group or by
+  making another group the default, counts from the moment it is saved, so files already on the server stay
+  for the full new period. Before, a year-old file could go within 15 minutes and nobody was warned.
+- A smaller file size limit, in a group or for the whole system, applies to new uploads only. It used to delete
+  larger files already stored after 15 days. The new switch **Also remove files larger than the allowed size**
+  brings that back; it is off after the upgrade.
+- Before a change of a group, of an account's group or of **Settings → Storage** that would delete files, the panel
+  shows how many files and accounts it reaches and asks.
+- Owners are told what an account limit removed, by bell and e-mail, and a warning about files over the size limit
+  says so instead of speaking about the quota. Warnings about files at the end of their period come in one letter
+  with a list of dates; **Settings → Notifications** sets how many days it takes in.
+- The settings for accounts over their limits and both collection settings moved from **Security** to **Storage**.
+  The button for removing old and large files by hand is always there for administrators.
+- The list of files without downloads counts pictures shown on other sites and files taken in a ZIP, and may go
+  back further than 30 days.
+- The housekeeping runs every step on its own: a broken quarantine folder no longer stops retention, warnings
+  and payments. `scripts/cleanup.php` exits with 1 when a step failed. The dashboard and **Settings → System**
+  show what failed and when it last worked. A failed run is repeated after 1, 2, 4... minutes instead of
+  every minute. On a new installation the upload server runs it without cron.
+- Links in warning e-mails sent by the housekeeping have the address of the site, and the e-mails carry its
+  name. They used to say `/panel.php?tab=myfiles` and "TryHackX Files".
+- The upload server compares the folder with the database once a day and shows the result in
+  **Settings → Storage**. `scripts/check-storage-integrity.php` lists folders that belong to no file, and
+  `--remove-orphans` deletes them.
+- A second upload server with the same data directory refuses to start.
+- An ordinary sign-in now lasts 8 hours without a click instead of about 24 minutes. Settings > Security >
+  "Sign out after inactivity" changes it. The panel password window is limited to 480 minutes and never
+  outlives the sign-in.
+- A page left open renews its security token by itself and repeats the action once, for the same account
+  only. A remembered device whose last answer got lost on the way has 10 minutes, not one, to ask again.
+- The thumbnail of a new picture appears about a second sooner. A failure leaves one line in the
+  service log with the file id and the reason, at most once a minute.
+- After a change of the thumbnail size every picture is made in the new size, also the ones viewed in
+  the same minute. A thumbnail of a file deleted while it was being made is removed, and orphaned ones
+  are swept once a day.
+- `FILEHOST_THUMB_MAX_MEMORY_MB` (1024) limits the memory of one thumbnail process.
+- A compressed file such as `photo.jpg.gz` or `film.mp4.gz` is stored as an archive, not as a picture or a
+  film, so its page no longer shows a broken preview. The upgrade corrects files already stored.
+- Picking many files at once no longer drops the ones over the session limit. All of them are listed, three
+  go at a time and the rest wait. Without a CAPTCHA the next session opens by itself; with one the queue
+  stops and asks once per batch. The number of files is gone from the upload card, since it limits no single
+  choice any more, and the session line shows only when there is a CAPTCHA.
+- The links and delete tokens of finished uploads come back after a reload of the page and go with the tab.
+- Files can be dropped anywhere on the upload page, and pulling the page down on a phone no longer reloads it.
+- A file lost with the network goes again by itself when the network is back, three times at most. Stopping
+  a big or a long upload takes a second click. The time left is written as "12 min" or "1 h 5 min".
+- Messages look the same on every page: errors are red with a cross, long ones stay longer, and they wait
+  while the pointer or the focus is on them.
+- The link for changing the e-mail address lives 60 minutes instead of 15, both messages say so, and the
+  panel names the mailbox to open. Settings > Security > "E-mail change link valid for" changes the time.
+- The user list tells blocked accounts from those that wait for an e-mail confirmation or an administrator's
+  approval.
+- The audit log keeps the name of a deleted account or group, the value of a removed ban, and the reason,
+  length and addresses of a block.
+- All pages share one verification window. The panel shows it for its own downloads too, so "Download" in
+  the lists works with a CAPTCHA before every download.
+- A collection with a password shows its files, thumbnails and pages after the password, for an hour and in
+  this browser only. A file opened from that list has its own address, which works without the password of
+  the collection, as before.
+- A refund takes back exactly what the order paid for: the unused part of an extended plan, or the whole
+  plan, with the earlier one restored when it is still valid. The panel says which before anything is sent.
+- Orders that were paid but cannot be delivered have their own filter, **Needs attention**, with the reason
+  in words, a **Try again** button and a refund. The buyer hears that the money arrived and not to pay twice.
+- Buying another plan while one is running needs a ticked box saying which plan is lost. A plan held without
+  an end date cannot be bought again.
+- Plan and package prices are typed as money (`19.99`), the currency is chosen from a list, and the plan
+  list shows what the checkout charges. A plan or package in another currency than the checkout is not sold.
+- After a payment the page asks for the result by itself for a minute and then says what happened.
+- Extra ad placements for a running ad cost only the days that are left. A stronger boost turns the time of
+  the weaker one into its own; a weaker one waits until the stronger ends.
+- An ad paused by an administrator gets its time back, with the reason in a message to the buyer. Ads of a
+  deleted account that are paid for run to their end.
+- An account may keep 5 unpaid ad drafts, and a draft untouched for 14 days is removed. Both are in
+  **Settings → Ads**; 0 switches a limit off.
+- Bulk grants leave out people on another paid plan unless you say otherwise.
+- Lists in the panel are drawn again only when something in them has changed, and the keyboard stays on the
+  button it was on. Behind Apache's compression the check for "nothing new" never worked, so every open
+  panel fetched and redrew its whole list every 20 seconds.
+- A list that cannot be loaded says why and has a "Try again" button; a failed refresh in the background
+  leaves the rows alone. Before, a lost connection could look like an empty list of collections or ads.
+- `%` and `_` in the search boxes are ordinary characters: "report_2026" no longer finds "reportX2026".
+- Columns of lists cut into pages (reports, audit log, payments) are no longer sorted by a click, which
+  touched only the page on screen. Both lists of collections are sorted as a whole.
+- Settings are saved whole or not at all, and the panel says when the database refused. A number left empty
+  keeps its old value and is named in the message: it used to become 0, and 0 switches the panel password
+  off or removes files without the grace period. To switch something off, enter 0. Numbers outside their
+  limits are named too, with the value that was saved.
+- A form in **Settings** filled in for longer than ten minutes asks for the password in a window and is then
+  saved. It used to be thrown away. Unsaved changes are marked next to the Save button, and leaving the page
+  asks first.
+- When the same tab of **Settings** was changed elsewhere in the meantime, the older form is not saved over
+  it. The panel says so and shows what was typed; saving again replaces the other change.
+- Files of a collection can be sent to the top or to the end with one click. The new order is saved once,
+  half a second after the last move, instead of one request per step that stopped at the limit.
+- Helpers see only the buttons of the collection lists that work for them. With the right to delete all
+  collections the bin works on a single row too.
+- An account nobody confirmed is removed 7 days after its activation link expired, so its name and address
+  are free again. **Settings > Security** changes the number of days; 0 keeps such accounts. Banned
+  accounts, accounts waiting for an administrator and accounts with files stay.
+- A click beside a dialog no longer throws away what was typed into it, and Escape or the cross ask first.
+  A new API key, a webhook secret and the backup codes stay on the screen until their dialog is closed
+  with a button.
+- Refunds, deleting a reported file, rejecting a report and approving an ad say what they are about: the
+  buyer and the plan, the file and the reason, the ad and its places.
+- "Take the plan away" asks first, with the plan and its end date, and shows only for people who have one.
+- **Visitors who have not picked a language see the site in the language of their browser**, when the site
+  has it. The panel promised that, but once the general settings had been saved everybody got the default
+  language. **Settings > General > Follow the language of the browser** turns it off.
+- Dates name the month and sizes use the decimal sign of the language of the page (`10 paź 2026`, `Oct 10,
+  2026`, `2,40 GiB`), the same in pages, tables, notifications and messages. A language added in the panel
+  can set both (`common.date_format`, `common.months`, `common.decimal_separator`).
+- Panel pages are a quarter of their former size (the Account tab: 39 KB instead of 284 KB). A page carries
+  only the scripts its tab uses, their texts and the dialogs they can open, so ordinary accounts no longer
+  receive the administrator's.
+- The moving background stands still in the panel and on phones. Settings > Site > Appearance stops it on
+  the public pages too.
+- The panel loads the scripts of plans, payments and advertising only on the screens that use them, up to 140 KB
+  less for everybody else. The unused public action `premium_plans` is gone.
+- Lists in the panel never have to be scrolled sideways: one that does not fit its box, on a phone or in a
+  narrow window, becomes a column of cards with the whole name, the values and the buttons.
+- On phones the tabs of Settings and Moderation stand in one row that scrolls, and the buttons of a long
+  dialog (filters, groups, plans) stay at its bottom edge.
+- Violet texts and links are a little lighter in the dark theme and darker in the light one, and so are the
+  grey hints and the green, amber and red labels in the light theme: every small text now has the contrast
+  the accessibility rules ask for. A style sheet of your own that colours text with `--accent` should use
+  `--accent-text`; `--accent` is for fills and borders.
+- Buttons use the font of the page; until now they were set in the default font of the browser.
+- The guide for a shared server closes a gap: the PHP pool it described could be used by every other site on the
+  machine to run code as the account of this one. The socket now opens only for Apache
+  (`docs/DEBIAN.md`, "Service account"); an existing pool needs the same three steps.
+- Every page has one main heading, a main part and a "Skip to content" link, and the tab of the browser names
+  the tab of the panel. A theme of your own that styles `.settings-section h3`, `.stat h3` or
+  `.delete-section h3` has to follow the new levels (`h2`, `strong`, `h2`).
+- Unused texts, styles and scripts of the panel are gone. The old address for cleaning files by a plain form,
+  which only ever answered with an error, and the setting `email_verification_required`, which nothing read, went
+  with them.
+- The script of the home page is split into parts, and what makes collections is loaded only for signed-in people. A
+  cache or a proxy that lists the scripts by name has to know the new ones (`upload-*.js`).
+- The script of the file lists in the panel is split as well: all files, own files, filters, collections and options.
+  Somebody without the right to all files no longer downloads the part of the administrator.
+- The styles of the price list have their own sheet, `premium.css`, loaded by that page only, and lists in the contact
+  text for advertisers are indented as on the page of plans.
 
-### Removed
+### Fixed
 
-- The implicit per-address guest upload session (see Security), the robots.txt/security.txt
-  allow-list in `public/.htaccess` (those files never shipped), unused token and recovery helpers,
-  duplicate captcha script tags and dead CSS/JS.
+- A database moved from MariaDB to MySQL passes the check of its structure: the two servers name the default rule of
+  a foreign key differently.
+- On a phone the buttons of a row stay at the right edge in every table of the panel. In reports, plans, codes,
+  subscribers, keys, webhooks, bans and transfers they were off the screen until the table was moved sideways.
+- The installer counts the free space to keep on the disk that was chosen for the files, not on the one the
+  program is on, and Firefox no longer reports an error in the pattern of the user name.
+- A file deleted in the panel leaves the disk at once even when older deletions wait for another try.
+- A repair of the database no longer resets what an administrator chose. One moderator without the
+  Moderator group was enough to delete the limits of that group and give back the permissions taken from it.
+- An upgrade from schema 53 or older no longer stops at webhooks or collections of deleted accounts, and an
+  index a foreign key needs can be repaired. A missing basic table is reported by name.
+- Two indexes were added for the housekeeping and five that repeated other indexes were removed.
+- An installation moved to an account of its own could not read `/etc/default/filehost`, so a cron entry did nothing.
+- One long file name among the most downloaded no longer squeezes the traffic chart into a strip.
+- The traffic chart no longer shows zeros for hours it does not know: hours are drawn for up to 7 days within
+  the log of single transfers, days otherwise, with a note. Swapped dates are put in order, a wrong date is
+  refused, and on an hourly chart you can see which day a bar belongs to.
+- Every part of the dashboard loads on its own and says what went wrong in its place instead of staying on
+  "Loading…". The dot of the live tables goes grey after three refreshes without an answer. A slow answer to
+  an older choice no longer replaces a newer chart.
+- Charts put every transfer and payment under its own day whatever the time zone of the database, also across
+  a change to summer time. Tiles, tables and charts of ads and sales cover the same days.
+- **Moderation → Tracking**: the number of hours works without a threshold too, stays within the log, and the
+  tile called "today" says that it means 24 hours. A low threshold lists 200 addresses and says how many there
+  are; it used to print every address on one page. IPv6 addresses are shown whole.
+- The audit log tells moderators the real time entries are kept, not always 30 days, and Tracking no longer
+  offers them a link to a list only administrators can open.
+- **Change group** saved without a change no longer turns paid time into a plan without an end. The window
+  shows until when access is paid, warns that another group ends it, and has a box for "without an end".
+- A short loss of the connection can no longer take a paid group away: without the list of groups the window
+  does not open.
+- A group sold by an enabled plan cannot be deleted. When people have paid access to a group, their number is
+  shown first, and afterwards each of them is told.
+- An emptied storage limit of an account is really removed.
+- Speed limits are labelled KiB/s, MiB/s and GiB/s, which is what they always were. "10 Mb" meant 10 MiB/s,
+  over 80 megabits. **Look through the limits of your groups**, in case they were typed as megabits.
+- The group form follows the same rules as the server, so a permission that would be dropped cannot be ticked,
+  and a box ticked by mistake no longer clears the ones below it for good. The preview of a group lists every
+  kind of permission.
+- **Grant a plan** starts with nothing chosen and offers only plans that can be granted, the free one last. The
+  bulk grant forgets its preview when anything in the window changes, and finds ordinary accounts when the
+  default group is chosen.
+- A language with a three-letter code (such as `fil`) works in e-mails and is chosen by the browser setting.
+- A language that could not be saved no longer switches off the languages of future versions.
+- The installer finishes with any table prefix. With a prefix other than `fh_` it created the tables and
+  then stopped at the settings. It also has no time limit while it creates the tables.
+- Installing again over a database that survived keeps its settings: only the missing ones are added. Before,
+  registration, limits, CAPTCHA and mail silently went back to the defaults.
+- A new installation really gives every account 500 MiB, as the installer always promised (it was unlimited),
+  and the last screen says so, together with the uploads directory and the state of e-mail.
+- An administrator that already exists is accepted only with the right password. A different one used to be
+  skipped with a green tick, and signing in was then impossible.
+- A changed uploads directory asks for the connection test again, so the typed path is the one that is saved.
+- The error log says why the installer answers "Not found": a used secret or an address that is not allowed.
+- Mail goes through the mail server of the machine when one answers during the installation.
+- An upload cut off by a restart, a lost connection or a full disk leaves nothing behind. Its folder and the
+  space reserved for it used to stay for up to a day, and a stop of the service waited for it without end.
+- A file set to disappear after its last download is deleted even when the server was restarted in the
+  second between the two.
+- Uploads from ShareX appear on the list of active uploads and can be stopped there.
+- The site keeps working when `data/` cannot be written to, for example on a full disk. Every page used to
+  answer "is being upgraded".
+- Changing the uploads folder in the panel can no longer break a `config/config.local.php` edited by hand: an
+  entry written in an unusual way is left alone and the panel asks to change it by hand. A relative path is
+  checked and created in the project, not in `public/`.
+- The upload server reads the database password from the same line as PHP, not from a commented one above it, and
+  accepts it in double quotes.
+- The Debian installer opens storage folders with a space or a percent sign in their path to the services.
+- Opening the options of a file from the list of all files and saving no longer switches off "delete after the last
+  download".
+- The warning in the window that removes files by hand has a frame and colour again.
+- A file restored from the quarantine is no longer deleted again at the next housekeeping because of its age.
+- Turning the removal for accounts over their quota off and on again starts a new grace period with a new
+  warning. Files used to go at once.
+- The system file size limit is compared with the limits of all groups, not only Guest and User.
+- Deleting a file whose address was typed in the wrong letter case no longer leaves its data on the disk.
+- The panel gate accepts passwords longer than the current maximum length, like the sign-in form does.
+  Lowering the limit could lock an administrator out of the panel.
+- Signing in while another request of the same page was still on its way could sign you out at once: the
+  late answer replaced the new session cookie, and the "stay signed in" one as well. The old session number
+  now stays valid for 30 seconds as an empty session that changes no cookie.
+- Opening the upload page no longer uses up an upload session. The eleventh tab opened from one network
+  within five minutes could not upload anything. The page now asks for a session with the first file, waits
+  as long as the server says and goes on by itself.
+- The link of an uploaded file appears at once instead of after one more request, which could hang while
+  other files were still going.
+- A file that could not be uploaded can be picked again. The words "click to retry" are a button.
+- After signing in on the upload page the "Create collection" button and the notification bell appear without
+  a reload.
+- The new address got two messages about the same e-mail change.
+- A ban from **Users > Bans** lasts as long as chosen. It lasted 60 times longer: one hour became 60 hours,
+  30 days almost five years. Check the timed bans added there before this release, their end dates are still
+  wrong.
+- Blocking an account for an hour or a day switched it off for good. It now comes back by itself, the person
+  sees the reason and the end date at sign-in, and enabling the account earlier also takes off the bans of
+  its e-mail address, name and IP address. An account switched off with "Deactivate" still waits for an
+  administrator.
+- The list of bans showed only the 20 newest. It has pages and a search box.
+- An administrator can no longer block the address they are using, and one who is already signed in keeps
+  the panel even from a blocked address.
+- A blocked address sees the reason and the end date on every page, not only on the home page, and at
+  sign-in.
+- The panel says exactly what was blocked together with an account, and warns when its IP address is not
+  known. The address is now also taken from remembered devices and the sign-up.
+- Searching accounts by an IPv6 address finds every account from the same network, by files and by sign-up.
+- Ban reasons longer than 255 characters are cut instead of failing, malformed addresses are refused, and
+  names as short as the site allows can be banned.
+- In a database that started before 2.76.4, signing up could end with "Database error" when accounts did not
+  need confirming by e-mail.
+- A mistyped password of one file gave a shorter ZIP without a word and spent a one-time link. Nothing is
+  downloaded now: the wrong fields are marked, and "Download without these files" is a choice. One field
+  fills the password for all files.
+- "Apply to all uploaded files" could leave some files without a password and still report success. It is
+  one request now, and the window names the files that were left out.
+- A protected film stopped an hour after the password was typed. The permit now lasts as long as somebody is
+  watching, and ends at once when the password changes.
+- After a wrong password the Download button sent the same password again and used up another try.
+- A refused download keeps the visitor on the page of the file or the collection, with a sentence in their
+  language, instead of a white page with `{"detail": ...}`. The page checks the limit of downloads at once
+  and the transfer allowance before it leaves, with the same rules as the upload server; the server itself
+  sends a browser back to the page with the reason. Programs still get the status code and JSON.
+- "Buy" pressed without signing in, twice, after a long pause or during maintenance returns to the plans or
+  the ads with the reason. A link from an e-mail opened during maintenance shows the maintenance page.
+- A collection unlocked more than 15 minutes ago asks for its password again, a double click on "Download
+  all" starts one download, and a broken connection is no longer described in English technical words.
+- The API says "not found" for a missing file instead of "malformed JSON", and mistakes of the client no
+  longer fill the error log. A page number beyond any list returns an empty list instead of an error.
+- When an ad blocker stops the CAPTCHA, the window says so and offers to try again, instead of leaving an
+  empty place. The same goes for sign-in, sign-up and the panel password.
+- A second try to sign up after a refusal gets a new CAPTCHA; the old answer could never work twice.
+- After a wrong file password the page asks for the password again instead of spending the verification on
+  the same wrong one. Enter works in the field for the delete token. A deletion confirmed too late asks
+  again instead of calling a good link wrong.
+- Przelewy24: a payment waiting for verification was treated as unpaid, and a returned one as paid.
+- A refund whose answer got lost on the way was reported as failed and could be sent twice. It is now
+  checked with the provider until it is clear, also when it was made in the provider's own panel.
+- An ad could be paid for in a place that was full or switched off, and approved without a picture or a
+  valid payment.
+- Buyers had no way to delete a draft, remove an unpaid placement, return to a payment they had closed or
+  buy a rejected ad again. All four are now on **My ads**, also while sales are paused.
+- A banner upload that failed did not stop the payment, and trying again made a second draft.
+- PNG and WebP banners keep their transparency, and a new banner replaces the old one everywhere at once.
+- Reminders about an ending plan or ad no longer come on the day it was bought.
+- Emphasis in descriptions no longer breaks links and code that contain an asterisk.
+- An administrator who had kept the list of files open for half an hour could not delete anything
+  ("Connection error"). Deleting now asks for the password in place and goes on.
+- Files that search, a filter or a deletion took off the list are no longer still ticked for deletion.
+- After the last row of the last page is gone the list shows the page before it instead of "No files". The
+  same goes for collections, reports, notifications, bans and users.
+- "My files" says when it shows only the newest 5000 files, and how to reach the older ones.
+- Coming back to the list of files with the browser's "Back" button searches for what the search box says.
+- **Settings > Premium** and **Ads** arrive with their values. Pressing Save before a script had filled them
+  in switched the sales off and erased the texts. Switching a plan on or off keeps a text that is being
+  written.
+- Saving notification choices from a list that did not load is refused; it used to clear them. A choice
+  about a kind that an administrator switched off for a while is kept.
+- Opening **Settings > E-mail** no longer replaces a sender whose domain differs from the address of the
+  site. An empty or wrong sender, and SMTP without a server, are refused, because no mail could go out.
+- After changing the folder for uploads the form shows the new folder. It showed the old one, and the next
+  save changed it back. Reloading the page after saving no longer asks to send the form again.
+- The `.sxcu` file for ShareX gave links ending in `$json:id$`, because it mixed the old and the new syntax.
+  Download it again with a new key, or in ShareX change the four fields from `$json:id$` to `{json:id}`.
+- A list of API keys, webhooks or languages that could not be read says so instead of looking empty, and an
+  unreadable state of two-factor sign-in is no longer shown as switched off.
+- Switching two-factor sign-in on or off and new recovery codes say beforehand that the other devices are
+  signed out and the API keys deleted, and afterwards how many keys there were.
+- A webhook address that is refused comes with the reason: the port, a home or server address, an unknown
+  domain, or an incomplete address.
+- Embedded pictures, previews and `/api/v1` answer `HEAD`, so forums and link checkers no longer take them
+  for broken. It counts no download.
+- `/metrics` also counts webhook deliveries that are being sent (`processing`).
+- Signing up on a phone or a laptop showed nothing after the button was pressed, because the message was out
+  of sight at the top of the window. It is now brought into view, and after a success the form is gone.
+- After a first mistake in the sign-up form every further try was refused, because the same CAPTCHA answer
+  was sent again. The invisible reCAPTCHA v3 is asked for an answer at the moment of sending, so filling the
+  form in slowly no longer fails.
+- Two different passwords are no longer accepted when signing up.
+- The second activation letter arrived as unreadable code without a button.
+- A user name with a wrong character is no longer called "taken"; the form says which characters are
+  allowed.
+- Asking for a new password again within five minutes no longer uses up the attempts, which used to close
+  the recovery for two days. A refusal says in how many hours the next request is possible. After setting a
+  new password signing in works at once, also after ten mistakes, and three mistakes while changing the
+  password no longer block it for four hours.
+- Opening a tab of the panel without being signed in leads back to that tab after signing in.
+- The plans page and links to the sign-up form say that registration is closed instead of offering a form
+  that is refused.
+- Pages for visitors no longer ask the server for the settings of the account window until it is opened. The
+  unused address `api.php?action=captcha_config` is gone.
+- "Add to collection" no longer disappears from every row after it was used once.
+- "Edit" after making a collection opens it even when search, a filter or another page hides it.
+- "Copy" next to a new collection and a new Premium key says that it copied.
+- Without the right to see owners the collections no longer all read "account deleted".
+- In "My collections" the filter "only empty" works together with the other ones, and a limit of zero
+  shows among the active filters.
+- A group with filters for its own collections but not for its files gets the "Filters" button. A group
+  without collections no longer sees an empty section for them.
+- An error inside a dialog stays until the next attempt; it used to vanish after three seconds.
+- Closing a dialog opened from another one puts the keyboard back on the button it came from.
+- Long file names wrap in the questions, so the end of the name can be read before it is deleted.
+- Refusals while a picture or a file is shown in a page are plain text instead of text announced as JSON,
+  and the remaining fixed English messages follow the language of the page.
+- A language picked in the header stays: it is saved with the account of whoever is signed in. It used to
+  last until the next click.
+- The panel is loaded again in the new language as a whole. Before, half of its tables stayed in the old one
+  and the numbers of the statistics turned into dashes. Unsaved settings are asked about first.
+- The first page after coming back with "stay signed in" is in the language of the account.
+- Tables sort dates and long numbers by their value also when they are written the American way.
+- A warning that somebody removed from their notifications was announced and e-mailed again with every
+  housekeeping, every few minutes. It is now sent once.
+- On a phone the button that deletes a notification was invisible but worked, so touching the right end of a
+  row deleted it instead of opening it.
+- An announcement by e-mail that no account would get reported success and emptied the form. It now says so
+  and keeps the text. A message in HTML that has no text left after cleaning is refused.
+- Mails to an account made on the English page, and the reset of its password, are in English. The footer of
+  an announcement is in the language of whoever reads it.
+- Moderators hear about advertisements and reports only when they may open them.
+- Reading the notifications in the panel puts the bell out, **Clear** removes only what was read, and a
+  deletion that was refused says why.
+- A notification that could not be stored, and an invalid sender address, leave a line in the server log.
+- **An hour without the mail server no longer loses every waiting message.** Messages are tried for 48 hours
+  (a setting), a link that has expired in the meantime is not sent, and a server that refuses an address for
+  good ends the tries at once.
+- A mail server that confirms slowly no longer delivers the same message up to eight times, and neither do
+  two workers started from cron.
+- A message that kills the mail worker is given up on after its last try instead of holding up the queue.
+  Stopping the service lets the message on its way finish and gives the rest back to the queue.
+- A long subject in Chinese was not sent at all; long subjects are now written the way every mail program
+  reads.
+- Plans, packages and promotion codes that are off say "Inactive" again instead of the raw name of the text.
+- The names of files in a shared collection show in full on a phone; files that differ only at the end of
+  the name used to look the same.
+- With a phone held sideways the button of the collection password dialog was outside the screen.
+- In Settings > Storage the result of checking the folder is visible on a phone.
+- The account button no longer drops to a row of its own on the smallest phones.
+- Moving through the panel with the Tab key always shows where you are, also on switches and boxes to tick,
+  and a screen reader says which switch it is.
+- In the light theme the scroll bars are grey instead of nearly black.
+- A screen reader hears what is new in the bell, why a form of the account does not go through, a wrong
+  password at the password gate, and the name of an advertisement without a description.
+- A banner no longer pushes the page down when it arrives, so nobody taps it instead of "Download".
+- Repeating a password no longer says "the passwords differ" while the repeat is still being typed.
+- Enter sends every dialog of the panel and the three forms of two-factor authentication. In a search field
+  inside a dialog it does nothing, in a field with several lines it starts a new line.
+- Every field, list of units and slider in the panel has a name for a screen reader, and a chosen range,
+  filter or tag is announced, not only coloured.
+- An advertiser without a mouse can place a banner in its frame with the arrow keys.
+- On a phone the names of ad places in Settings > Ads were covered by the size fields.
+- One thing has one name in every text: two-factor authentication, upload server, e-mail, sign in and sign
+  out. Labels no longer Capitalise Every Word, one day is "1 day", and the Polish texts lost their jargon and
+  long dashes.
+- A refused name or password gives the number that is really set in Settings > Security. A long password with
+  accented letters used to be refused with "at most 1024 characters", although the limit is 72 bytes.
+- Messages about the "I am not a robot" check no longer name reCAPTCHA when another provider is used.
+- The description of the activation address in Settings > Premium says that `reference` is required, as it always
+  was, and no longer advises changing the security policy in `.htaccess`, which never helped.
+- A document opened in the panel keeps a point with several lines whole and the numbers of its lists.
+- The example path of PHP in Settings > System is that of the program, not of PHP-FPM, and saving a path of
+  PHP-FPM or CGI says that the housekeeping cannot use it.
+- An unknown sub-tab in the address of the settings opens the first one instead of an empty form that "saved".
+- A window without a message no longer has a gap above its first field.
+- A password that is too short for a collection or a file on the home page is refused in the language of the page,
+  not in that of the browser.
 
 ### Upgrade notes
 
-- No schema change. Install the new hash-locked requirements into the virtual environment
-  (FastAPI 0.143.2) and restart `filehost-upload` and `filehost-mail-worker`.
-- Uploads without the site's upload token are refused (403); integrations should use API keys
-  with `/api/sharex`.
-- Run maintenance scripts as the service account; a root cron line for `cleanup.php` now exits 77.
-- The cache rules need `a2enmod expires`. For a dedicated PHP-FPM pool set
-  `request_terminate_timeout = 360s` and keep `php_stream_max_global` +
-  `php_small_stream_max_global` below `pm.max_children` (see docs/DEBIAN.md).
-- Accounts created by an administrator before this release keep their 500 MiB override;
-  `SELECT id, username FROM <prefix>users WHERE storage_limit = 524288000` lists them.
-- A password change now removes the account's webhooks; add them again afterwards.
-
-## [2.80.1] - 2026-10-14
-
-### Fixed
-
-- Finished downloads are counted again, and download caps hold. Behind Apache's proxy rules the
-  connection to the upload server is not kept alive: once Apache has every byte the response
-  promised, it closes the socket. The upload server cancelled the stream at that moment, and its
-  accounting only marked a transfer complete after one more, final message that a cancelled
-  stream never sends, so nearly every full download was filed as "released". Download counters
-  stayed at zero, `max_downloads` never refused a second download, "delete after the last
-  download" never deleted, and owners got no download notifications or webhooks. One-time links
-  and transfer quotas were not affected. A response with a known length now counts as complete
-  once every promised byte has been handed over; a transfer that ends short, or one an
-  administrator stops, is still released without counting. This had been the case since before
-  2.80.0; the Docker smoke test, which now runs end to end, is what caught it.
-
-### Upgrade notes
-
-- Files that already received more downloads than their cap allowed start refusing further
-  downloads after the update, because the counter starts moving again. No schema change.
-
-## [2.80.0] - 2026-10-14
-
-### Security
-
-- Actions that hand out privileges or rewire money (creating administrators, changing roles or
-  passwords, editing groups and plans, payment, ad and CSP settings, broadcasts) now ask for a
-  password entered in the last 10 minutes in the API itself, not only on the panel page; a session
-  restored from a cookie, or a tab left open, could previously call them directly. Only the
-  install owner can set another administrator's password, and nobody can set the owner's.
-- Sign-in is harder to brute-force. Failures and wrong 2FA codes are also counted per account
-  (a captcha, or a 15-minute wait where none is configured), five wrong codes end a pending 2FA
-  sign-in, an authenticator code cannot be reused, and a 2FA account whose secret cannot be read is
-  no longer let in with the password alone. "Sign out other devices" ends their live sessions, and
-  a replayed (stolen) device cookie ends every session of the account.
-- Behind a reverse proxy the client address is read from the right of `X-Forwarded-For`, past your
-  own proxies, so a client can no longer pick its own address to dodge limits and bans.
-  `CF-Connecting-IP` and `X-Real-IP` are believed only when named in the new `TRUSTED_PROXY_HEADER`.
-- Sessions use strict mode and cookie-only ids, HTTPS responses carry HSTS, every page runs under
-  the strict script policy, and signing out is POST-only. The users list no longer sends password
-  hashes or encrypted 2FA secrets to the browser.
-- Text stored by users can no longer inject attributes into admin screens: a collection name or ad
-  alt text containing a quote used to add a handler that the panel ran with the administrator's
-  session. Output is escaped, and those characters are replaced when such a name is saved.
-- File and collection passwords can no longer be guessed through the preview unlock, the collection
-  form or a ZIP's member passwords; they share the Download button's budget (a captcha where one
-  can be shown, and after 20 wrong passwords per address a pause).
-- Previews are no longer free downloads. They streamed the whole file without counting, so a
-  one-time link could be read without burning it and a capped file or a transfer allowance was
-  bypassed; they are now withheld in those cases. Streams PHP serves itself take a slot under a
-  site-wide and a per-address cap, follow the group speed limit and stop after 5 minutes, so slow
-  viewers cannot pin every PHP-FPM worker.
-- Raw HTML and AdSense ad creatives can be saved by administrators only.
-- The upload server can no longer be stopped by a handful of visitors. A signed-in download held a
-  database connection while asking for a second, so twenty at once froze everything; waits now end
-  after 10 s with a 503. A slow webhook receiver gets 15 s in total, `POST /api/qr` refuses bodies
-  over 8 KiB, and a timed-out thumbnail no longer leaves ffmpeg running. It also sends no CORS
-  headers, answers `/reload` and token-less `/metrics` only to local callers, and hides server paths.
-  The public `api.php?action=health` reports only up or down, not paths, config state or PHP version.
-- The upload service runs in a much tighter systemd sandbox (read-only file system except
-  `uploads/` and `data/`, no capabilities, filtered system calls), so a runaway thumbnail or ffmpeg
-  process cannot modify the code or `config/`. The Docker image starts from PHP's production
-  settings and pins its base images by digest.
-
-### Added
-
-- The panel answers a refused sensitive action with an inline password prompt and repeats it. New
-  optional settings, all with working defaults, are listed under Upgrade notes.
-- `scripts/install-debian.sh` can skip MariaDB (`FILEHOST_INSTALL_DB=0`), use PHP-FPM
-  (`FILEHOST_PHP_SAPI=fpm`) and opens storage kept outside the application directory for the
-  sandboxed service. CI also covers PHP 8.5, MariaDB 11.8 and Python 3.13.
-
-### Changed
-
-- The upload service runs on `uvloop` on Linux and every Python dependency is at its newest
-  compatible release (fastapi 0.143, uvicorn 0.54, starlette 1.8, pydantic 2.14, cryptography
-  50.0.2). One universal lock compiled with `uv` installs on Debian and Windows; `websockets`,
-  `watchfiles`, `python-dotenv` and PyYAML, which nothing used, are no longer installed.
-- One shared stylesheet, `assets/css/base.css`, carries the tokens, header, buttons, account modal
-  and toasts for every page (the copies had drifted), and muted text and light-theme status colours
-  meet WCAG AA contrast. Public pages ship only the translations their scripts use (about 9 KB
-  instead of 130 KB), and the panel skips admin-only scripts for accounts that cannot use them.
-- The five-minute schema re-check no longer marks the schema "not ready", so uploads are not
-  answered with 503 while it runs. The REST API, `ads.txt`, payment webhooks and the health probe
-  open no session, and the upload server writes no access log of its own (Apache already does).
-- Announcements to all accounts are written in a few statements and a repeat within ten minutes is
-  a retry; old traffic is folded with an index range instead of a table scan; "top downloaded"
-  offers only the periods the detailed log still covers; e-mail footers are translated.
-- The installer refuses MySQL older than 8.0.1 or MariaDB older than 10.6 (the e-mail outbox needs
-  `SKIP LOCKED`; the documented minimum said 10.4). The Docker image is PHP 8.5 on Debian 13.
-
-### Fixed
-
-- "Stay signed in" works on every page and API call, not only the panel, and uploads made on a
-  remembered device belong to the account. Several tabs opening at once no longer look like a
-  stolen cookie, and a brief database outage signs nobody out. Maintenance mode keeps the 2FA step
-  reachable, and changing the password keeps this browser signed in.
-- Uploads made after signing out, or after another account signs in in the same tab, no longer
-  belong to the previous account: signing out ends the tab's upload session and signing in hands
-  the new account its own. Changing the password or the 2FA settings keeps this browser
-  remembered, not only signed in.
-- One-time and download-capped images no longer offer embed codes: every embedded view counts as a
-  download, so the first page showing one burned the link. The "File removed by moderation"
-  notification has a description instead of a raw key, and empty API-key and webhook tables no
-  longer cut their message off on phones.
-- Saving the uploads path no longer corrupts `config/config.local.php` when it contains `$0`.
-  Removing html, svg, xml and similar types from the blocked extensions is no longer silently
-  undone; they stay blocked and saving says so.
-- Collection ZIPs containing a file over 2 GiB are complete, files with long non-Latin names can be
-  uploaded, and a slow download is no longer cut off as if an administrator had stopped it.
-- Ad add-ons added after checkout no longer go live on the cheaper payment, rejecting an ad
-  refunds the payment that bought it, and `collection_bottom` shows on every collection page. A
-  promo order cancelled after 72 hours and then paid is delivered, and a paid order that can never
-  be delivered is parked in the audit log instead of re-notifying the buyer every 15 minutes.
-- Deleting files always removes their bytes ("Clean files", reverting an upload by delete token,
-  files already missing with quarantine on). Collections stop at 200 files, and a refused save no
-  longer renames the collection. Moderators can use the collection list and bulk delete.
-- Notification e-mails from the cleanup job (expiry warnings, quota notices, payment results) were
-  silently dropped and are sent now. The mail worker no longer stays `failed` after a minute of
-  database downtime, and captcha verification no longer calls `curl_close()` (deprecated in PHP 8.5).
-- Files picked on the upload page before the session was ready are no longer uploaded
-  anonymously. Smaller page bugs are gone: the password strength meter, "belonging to 12ame",
-  collection-page errors, notice-page icons, dark mode set in the panel, double submits and
-  hard-coded Polish and English text.
-- Phones: the header no longer makes pages wider than the screen, so the account button and dialogs
-  are reachable; the notification list opens under the header; fields are 16px so iOS does not
-  zoom; the dashboard chart and the panel tab bar fit; the panel password page can be autofilled.
-
-### Removed
-
-- API actions with no caller left (`verify_token`, `increment_token`, `user_rename_collection`,
-  `user_check`, `stats`, `get_user_stats`), the helpers behind them, dead code in the upload
-  server, 43 unused translation keys and `.htaccess` guards for directories outside `public/`;
-  `php-intl` from the Debian installer, `mysqli`, `zip` and `python3-pip` from the Docker image.
-
-### Upgrade notes
-
-- No schema change: the database stays at schema 64. Restart the upload server and the mail
-  worker after updating, or rebuild the Docker image.
-- Rebuild the Python environment from the new `requirements-lock.txt` (Python 3.11+): install into
-  `venv.new` with `--require-hashes`, stop the services, swap it into `venv`, start them. On Linux
-  `venv/bin/python -c "import uvloop, httptools"` must succeed.
-- Re-render the systemd units from `scripts/filehost-upload.service` and
-  `scripts/filehost-mail-worker.service` (`scripts/install-debian.sh` does it), then run
-  `systemctl daemon-reload`. The upload service can now write only `uploads/` and `data/`; storage
-  elsewhere (`UPLOADS_PATH`, `DATA_PATH`, `FILE_QUARANTINE_PATH`) needs the drop-in
-  `filehost-upload.service.d/10-storage.conf`, which the installer writes. Re-run it after moving them.
-- MySQL 8.0.1+ or MariaDB 10.6+ is required and checked by the installer.
-- Monitoring that parses `api.php?action=health` must read the new answer,
-  `{success, php: {database_connected}, python: {status, database_connected} | null, python_running}`;
-  `php.version` is gone. A call to `/reload` through a proxy now gets 403.
-- Optional, all with working defaults: settings `php_stream_max_global` (4; keep it below the
-  PHP-FPM pool's `pm.max_children`), `php_stream_max_per_ip` (2) and `php_stream_max_seconds` (300)
-  without a panel field; environment `FILEHOST_DB_ACQUIRE_TIMEOUT` (10 s) and `FILEHOST_IO_THREADS`
-  (64); and, behind a proxy that sets `CF-Connecting-IP` or `X-Real-IP`,
-  `define('TRUSTED_PROXY_HEADER', 'CF-Connecting-IP');` in `config/config.local.php`.
-- Nobody is signed out by the upgrade itself. Everyone signs in once more only if the PHP session
-  store moves, for example to the dedicated PHP-FPM pool that docs/DEBIAN.md recommends.
-
-## [2.79.2] - 2026-08-26
-
-### Added
-
-- The panel gate now resists being guessed at. It had CSRF and an audit line and nothing else:
-  a wrong password could be retried without limit, which matters because the gate is reached
-  *with* a valid session — a machine left signed in, or a stolen session cookie. Attempts are
-  now counted per account and address through the existing `auth` limiter (ten in five
-  minutes), and once that is spent the form is withdrawn rather than merely rejecting, so
-  there is nothing left to submit against.
-- A captcha appears on the gate from the third wrong password, using whichever provider is
-  configured. By then it is not a typo. It is skipped entirely when the captcha feature is
-  off, and the counter lives in the session — clearing that costs the attacker the session
-  that got them to the gate in the first place, and the sign-in form they land on is already
-  throttled and captcha'd.
-
-### Changed
-
-- The drifting-orb background is one stylesheet now, `assets/css/background.css`, and the
-  panel finally shows it. The rules had been copied into `index.css` and `download.css` and the
-  copies had already diverged — the download one was missing the third orb — while the panel
-  carried the markup with no styles at all, so the elements rendered and did nothing. The panel
-  matching the rest of the site was the point; removing a duplicate that was already wrong came
-  with it.
-- `download.php` and `collection.php` stop rendering their own background layer. They emitted
-  one and then included the site header, which emits another, so both pages had been stacking
-  two sets of orbs at double opacity. The shared partial carries the ids the download page
-  parallaxes, so that still works.
-
-## [2.79.1] - 2026-08-25
-
-### Changed
-
-- The panel's re-authentication gate now looks like the rest of the product. It was a
-  standalone page carrying its own private copy of the palette — hand-picked hex values, a
-  different font stack, a card perfectly centred in the viewport — so the one screen that asks
-  for a password was the one screen that did not look like the site. It now loads the site's
-  own stylesheet and reuses the sign-in modal's card, input and button classes, renders the
-  same drifting-orb background as the public pages, and follows the same placement rule the
-  modal documents: raised toward the top on desktop, centred on phones.
-- The gate also honours the `theme` cookie the panel already sets, so someone working in the
-  light theme is no longer thrown onto a dark page halfway through.
-- The background layer moved into `src/includes/bg_decoration.php`. It was markup duplicated
-  between the site header and nothing else; now the gate renders the identical element instead
-  of an approximation that would drift the first time the palette changed.
-
-## [2.79.0] - 2026-08-25
-
-### Added
-
-- The captcha is no longer hard-wired to reCAPTCHA v2. **Settings → Security → Captcha
-  provider** picks one of four — Cloudflare Turnstile, reCAPTCHA v3, reCAPTCHA v2 or hCaptcha —
-  and the whole stack follows: the verification endpoint, the widget the browser renders, and
-  the Content-Security-Policy origins the page admits.
-- Keys are kept **per provider**, so evaluating one does not cost you another. Switching the
-  selector away from reCAPTCHA v2 and back leaves its site key and secret exactly where they
-  were; every provider has its own pair, each secret encrypted at rest through
-  `Database::setSecretSetting()` and never prefilled back into the form.
-- reCAPTCHA v3 brings its score threshold into the panel (**Minimum score**, default 0.5). It
-  is the only provider judged that way on purpose: hCaptcha's enterprise answer also carries a
-  `score`, but there higher means *more* risk, so applying v3's rule to it would reject the
-  humans and pass the bots.
-- `public/assets/js/captcha.js`: one front-end adapter (`FHCaptcha`) that the upload page, the
-  download page and the auth modal all share, instead of three hand-rolled copies of the
-  grecaptcha dance. reCAPTCHA v3 has no widget to click, so it is folded in behind the same
-  render/getResponse/reset API — the caller gets its token from the same callback as everyone
-  else, and `reset()` fetches a fresh one because v3 tokens expire after two minutes.
-
-### Changed
-
-- The Content-Security-Policy now admits **only the selected provider's** origins, and only
-  while the captcha is switched on. Choosing Turnstile no longer leaves Google's script hosts
-  whitelisted, and switching the captcha off leaves nobody's.
-
-### Fixed
-
-- Every PHP page was being served **two** Content-Security-Policy headers — PHP's, and the
-  `Header setifempty` fallback from `public/.htaccess` — and a browser handed two of them
-  enforces both, so the effective policy was their intersection. `setifempty` was meant to
-  prevent exactly this and cannot: behind `mod_proxy_fcgi`, mod_headers runs its fixup before
-  the backend's headers are merged, so it inspects an empty table and adds its policy anyway.
-  Nothing had noticed because both policies happened to allow the same things; the moment the
-  captcha provider became selectable it would have blocked Turnstile and hCaptcha outright,
-  and it was already silently blocking the AdSense relaxation for anyone who enabled ads. The
-  fallback is now scoped with `<FilesMatch>` to the extensions Apache serves from disk itself,
-  so documents get exactly one policy — PHP's — and static assets still get one.
-- Captcha verification retries once. A single request was enough to lose a solved challenge to
-  a timeout whenever the uplink was saturated, and the visitor was told the captcha had failed
-  on a challenge they had just completed. Two attempts at 5 s connect / 8 s total.
-- A captcha that is switched **on** but whose selected provider has no secret now rejects
-  responses instead of waving them through. With the feature off, verification stays the
-  historical no-op so a fresh install still works out of the box.
-- No schema change: 2.79.0 stays on schema 64 and adds settings keys only. An upgrade needs no
-  migration and no keys re-entered — reCAPTCHA v2 stays selected, reading the same
-  `recaptcha_site_key` / `recaptcha_secret_key` it always did.
-
-## [2.78.0] - 2026-08-25
-
-### Added
-
-- Changing the address on an account is now confirmed from both ends. The old flow asked only
-  the new address, which meant a session someone else was holding — with the password, which it
-  already required — could move an account away and the real owner would never hear about it.
-  Now the address on file has to approve first, and that message doubles as the warning: it
-  says what was asked, that nothing has changed yet, and that whoever asked knows the password.
-  Only after that does the new address get its own link, proving the mailbox exists and is
-  readable. When it lands, both addresses are told what changed and that every session and API
-  key was signed out with it.
-- The account page finally renders the result of those links. `msg=` and `err=` were being put
-  in the URL and read by nothing, so confirming an e-mail change looked like it had done
-  nothing at all — and the halfway point of a two-step flow is exactly when a person needs to
-  be told where to look next.
-
-### Fixed
-
-- Transactional e-mails carrying a link arrive as HTML instead of as their own source code.
-  `Database::sendEmail()` escapes its body, which is right for anything that might contain text
-  a person typed and wrong for the templates this project writes itself: activation, password
-  recovery and e-mail change all built markup and had it escaped on the way out, so recipients
-  saw `<a href='...'>` as words and had no link to click. Those three now go through
-  `sendTemplate()`, which renders application-authored HTML as-is; every value interpolated
-  into them is escaped where it is interpolated. Plain-text mail is untouched, and
-  administrator-authored broadcasts keep their sanitizer.
-
-### Changed
-
-- Database schema 64: `users.email_change_stage`. Any e-mail change still in flight at upgrade
-  time is dropped — it was issued under the one-sided rule and finishing it would skip the
-  confirmation the new rule exists to require. The Python sidecar moves to 64 with it.
-
-## [2.77.2] - 2026-08-25
-
-### Fixed
-
-- The "signed out N devices" toast said `{n}`. The browser-side translator substitutes `:name`,
-  not `{name}`, which every other string in the file already knew; this one was written to the
-  PHP convention and shipped straight past the tests, because nothing asserts on a toast.
-- Signing in on a browser that already held a device token left the old row behind instead of
-  replacing it. One browser could therefore own several entries in its own device list, all but
-  one of them credentials nobody could match to anything. A sign-in is a statement about the
-  device making it, so the previous token for that browser is dropped first — and choosing
-  "this browser session only" now stops it being remembered at all rather than quietly leaving
-  the last token alive.
-
-## [2.77.1] - 2026-08-25
-
-### Changed
-
-- The remembered-devices list marks the browser reading it instead of leaving it
-  indistinguishable, and "sign out other devices" now spares that one. Both follow from what
-  the button is for: someone has lost a device and is pressing it from a device that is
-  definitely not the problem, so signing themselves out too only costs a password prompt on the
-  wrong machine. A session-only sign-in has no current token, so there is nothing to spare and
-  everything still goes.
-
-## [2.77.0] - 2026-08-25
-
-### Added
-
-- Persistent sign-in. The sign-in form can offer a duration — this browser session, 30 minutes,
-  1 hour, 3 hours, 1 day, 7 days, 30 days, or as long as the administrator allows — and anything
-  beyond the session is backed by a credential of its own, because a PHP session cannot outlive
-  the browser. Each device gets a *series* and a *secret*; only their hashes are stored, so a
-  leaked database yields nothing that can be presented back, and the secret is replaced on every
-  single use. A valid series arriving with a stale secret means two parties hold the same
-  cookie: which one is the owner is unknowable, so every token for that account is destroyed and
-  an audit line is written. A silent theft becomes a visible logout.
-  There is no "forever" option — an unbounded credential cannot be issued safely, so "as long as
-  allowed" resolves to the configured ceiling.
-- **Account → Remembered devices** lists what can currently sign the account in without a
-  password — browser, address, when it was trusted, when it was last used, when it stops working
-  — and revokes all of them behind a password check. A credential the owner cannot see is one
-  they cannot manage.
-- A second gate in front of the panel. Being signed in says a browser authenticated once; it
-  does not say the account owner is at the keyboard now, which is exactly the gap a shared
-  machine, an abandoned tab or a month-old device cookie opens. Administrators and moderators
-  are asked for their password again after an idle period, configurable in
-  **Settings → Security → Sessions and sign-in** along with the scope and the persistent
-  sign-in ceiling. Working in the panel keeps the window open; walking away closes it. Setting
-  the window to 0 turns the gate off entirely.
-
-### Changed
-
-- Database schema 63: new table `remember_tokens`, with a `CASCADE` foreign key so a deleted
-  account cannot leave a live credential behind. The Python sidecar refuses readiness on any
-  other schema, so both halves must be deployed together — see [MIGRATION.md](docs/MIGRATION.md).
-- Restoring a session from a cookie is deliberately not a credential check. `recent_auth_at`
-  stays unset, so the panel and every destructive account action still ask for the password,
-  exactly as they would after the session had simply expired.
-- `revokeAuthenticationArtifacts()` now includes `remember_tokens`, so a password change, a 2FA
-  change or a deactivated account takes every device's copy with it. Turning persistent sign-in
-  off in the panel revokes the outstanding ones too, rather than only stopping new ones.
-
-## [2.76.12] - 2026-08-25
-
-### Added
-
-- `scripts/mail-worker-hardening.sh` switches the mail worker's sandbox between the shipped
-  `NoNewPrivileges=true` and a relaxed unit that lets `PHP mail()` reach a setgid helper. The
-  restriction is this project's own choice, so changing it should be one command rather than a
-  hand-written drop-in — but it cannot be a button in the panel. `no_new_privs` is one-way for
-  the life of a process, so nothing already running can clear it; only systemd can decide it,
-  at exec time, from a unit file root owns. Letting the web user rewrite that file and restart
-  the service would turn a panel compromise into control of a root-owned unit, which is the
-  precise thing the flag exists to prevent. Root presses the button; the panel says which one
-  to press.
-- **Settings -> E-mail** shows what the worker actually reports: when it last ran, its PHP
-  version, whether its sandbox is strict or relaxed, and the command that changes it. The panel
-  cannot read any of that from its own process — the kernel flag belongs to one process tree
-  and PHP-FPM is not that tree, so it always answers "no" regardless of how the worker runs.
-  The worker therefore publishes a snapshot into the data directory it already owns, rewritten
-  only when something changes, and a worker that stopped reads as stale rather than as good
-  news.
-
-## [2.76.11] - 2026-08-25
-
-### Added
-
-- **Settings -> E-mail** gains a safeguard for `PHP mail()`, because that method cannot be made
-  to work everywhere and cannot simply be forbidden either. `mail()` hands the message to
-  whatever `sendmail_path` points at; with Postfix that is a setgid `postdrop`, which
-  `NoNewPrivileges` disarms, after which the helper retries an unwritable maildrop every ten
-  seconds and `mail()` never returns. Other agents - msmtp, ssmtp, an exim that needs no
-  privilege transition - are perfectly happy under the same flag. The administrator therefore
-  chooses what happens in that one combination: report an error instead of sending (the
-  default, so a queue can never be swallowed by a blocking call), divert to the local mail
-  server, or call `mail()` anyway. It has no effect on any other host or transport, and none at
-  all outside a hardened service, where the flag is not set.
-- The worker warns once an hour, and only for the combination nothing can rescue: `mail()`
-  under `NoNewPrivileges` with the safeguard switched off. The other cases either work or fail
-  with their own message, so they no longer produce a second, redundant line.
-
-## [2.76.10] - 2026-08-25
-
-### Fixed
-
-- The Docker transfer smoke test throttles downloads again, and therefore runs at all. It has
-  failed in every recorded run of this repository, always on the same assertion: no download
-  reservation was ever observed in the `started` state. The script slowed transfers to
-  128 KiB/s by writing `limit_download_guest` into the settings table — a key that stopped
-  driving anything when limits moved into groups. The migration copied it into the guest
-  group's `limit_download` once, at install time, and the upload server has read the group row
-  ever since; the panel writes the flat key back only for legacy readers. With the throttle
-  left at zero the 512 KiB payload was delivered in a single burst, so the reservation passed
-  through `started` in less time than one `docker compose exec` takes to answer, and every
-  later assertion that interrupts a transfer in flight was equally doomed. The script now sets
-  the column that is read, and two tests pin the rule it got wrong: a guest resolves to the
-  guest group's `limit_download`, a stale flat setting does not override it, and a missing
-  guest group is an error rather than an unthrottled download.
-- The same smoke test now reports its own failures. It asserted with bare `test` under
-  `set -e` inside a CI container nobody can attach to, so a failing run produced one line:
-  "Process completed with exit code 1". Every comparison now names the label, the expected
-  value and the actual one, and an `ERR` trap reports the line and command behind any other
-  non-zero exit.
-
-### Changed
-
-- Every pinned dependency is now at its current release: `cryptography` 50.0.0, `idna` 3.19,
-  `python-dotenv` 1.2.3, `typing-inspection` 0.4.4, `uvicorn` 0.52.4 and `websockets` 17.0.1 at
-  runtime, plus `packaging`, `pip`, `pygments`, `setuptools` and `wheel` for development.
-  `pydantic-core` is the one exception and not a choice: `pydantic` 2.13.4 requires exactly
-  2.46.4, so 2.48.0 cannot be installed until pydantic itself moves.
-
-## [2.76.9] - 2026-08-25
-
-### Added
-
-- A third e-mail sending method. **Settings → E-mail → Sending method** now offers *Local mail
-  server*, which submits to the MTA already running on this host over SMTP — `127.0.0.1:25`
-  unless `FILEHOST_LOCAL_MTA=host:port` says otherwise. It is the transport a hardened service
-  can actually use, and it should be preferred to `PHP mail()` wherever Postfix, Exim or
-  anything similar runs beside the application. `PHP mail()` stays for hosts that offer nothing
-  else, and the external SMTP relay is unchanged.
-- `filehost-mail-worker` reports liveness to systemd between messages, and the unit asks for it
-  with `WatchdogSec=120`. A delivery that blocks despite everything below is now killed and
-  restarted instead of stalling the queue indefinitely, and `systemctl status` shows the live
-  queue depth. The unit also gained `LogRateLimitIntervalSec`/`LogRateLimitBurst`, `ProtectHome`,
-  `ProtectKernelTunables`, `ProtectControlGroups`, `RestrictSUIDSGID`, `RestrictRealtime`,
-  `RestrictAddressFamilies` and a restart rate limit.
-
-### Fixed
-
-- The mail worker can no longer be wedged forever by PHP `mail()`. The unit sets
-  `NoNewPrivileges=true`, which strips the setgid bit from `/usr/sbin/postdrop` on exec. The
-  helper then cannot create its file in `/var/spool/postfix/maildrop`, and Postfix's answer to
-  that condition is to log a warning, sleep ten seconds and try the same thing again, with no
-  attempt limit. `mail()` therefore never returns: the worker stopped inside its very first
-  delivery, held that message under an unexpiring claim, delivered nothing for four days and
-  reported `active (running)` the whole time. Nothing in the outbox was lost — every retry,
-  back-off and dead-letter rule was still correct — but none of them ran, because the process
-  never got back to them. The socket transports have no privilege transition to lose, and every
-  step of one is bounded, so the same broken MTA now costs one message one attempt.
-- A database connection dropped between handing a message to the transport and recording the
-  outcome no longer sends that message twice. The worker keeps one connection open across
-  batches, so MySQL's `wait_timeout` eventually closes an idle one; the finalising `UPDATE` then
-  failed, the row stayed `sending`, and the next expired lease delivered it again. Claim and
-  finalisation now retry once on a fresh connection.
-- SMTP submission is bounded and explains itself. The connect, every read, every write and the
-  conversation as a whole have deadlines; a short socket write is completed rather than silently
-  truncating the message; and a refusal is stored as the server's own reply
-  (`SMTP RCPT TO rejected: 550 …`) instead of `Mail transport returned failure.`
-- SMTP submission encodes the frozen HTML body as base64. It is 8-bit UTF-8 whose lines can
-  exceed the 998 octets SMTP allows — a local `sendmail` accepted that, a server on a socket is
-  not obliged to.
-- A failing transport is visible again. With `FILEHOST_MINIMAL_LOGS=1` the worker printed
-  nothing at all when delivery failed, which is how an outage lasted four days. It now writes
-  one line per batch that failed — deduplicated for five minutes, because a transport outage
-  affects every queued message at once — and one line for every message that exhausts its retry
-  budget.
-- The worker re-reads settings while it runs. Settings are cached for the lifetime of the
-  process, which is one request on the web side but weeks in a service, so a transport or SMTP
-  host changed in the panel used to require a restart nobody knew to perform. Only the
-  in-process copy is dropped; the shared cache every web request depends on is left alone.
-
-### Changed
-
-- Python dependencies: `cffi` 2.1.0 → 2.1.1 and `starlette` 1.3.1 → 1.6.0, with development
-  tools `ruff` 0.16.0 → 0.16.4 and `pip-tools` 7.6.0 → 7.6.1. `pydantic-core` stays at 2.46.4:
-  `pydantic` 2.13.4 requires exactly that version, so 2.48.0 cannot be installed beside it.
-- The streaming-download contract the sidecar depends on — that Starlette classifies an async
-  generator's built-in `aclose` as a *synchronous* background task, and would therefore drop the
-  coroutine it returns — is now asserted by tests against the installed Starlette rather than
-  only described in a comment.
-
-## [2.76.8] - 2026-08-17
-
-### Fixed
-
-- `action=delete` now deletes through the same durable path as the delete link and the admin
-  list. It used to issue its own `DELETE` and then remove the bytes on a best-effort basis with
-  the result discarded, so a failed removal — a file still held open, a full or read-only volume
-  — orphaned them permanently: the row was already gone, so nothing could ever retry. The bytes
-  are queued in the same transaction that drops the row, and the worker finishes the job. The
-  old path also cleaned up moderation reports but not collection membership, leaving rows in
-  `collection_files` pointing at a file that no longer existed; there is no foreign key there to
-  catch it.
-- The sidecar's advisory locks are scoped to the installation. `GET_LOCK()` names are server-wide,
-  and the upload-capacity, download-concurrency and webhook-claim locks were bare constants, so
-  two installations sharing one MySQL server serialised against each other — the upload lock
-  worst of all, since every upload takes it. They now carry a database-and-prefix hash, matching
-  what the PHP side has always done.
-- The Python sidecar no longer leaks a file descriptor per download. The streaming reader holds
-  the file open while suspended at a yield, and a consumer that stops early left the generator
-  unfinalised, so its `async with` never ran its exit. Descriptors accumulated for the lifetime
-  of the process, deleted files kept occupying disk on Linux, and on Windows the file could not
-  be removed at all — so purging it after a delete failed and the bytes were orphaned. The
-  reader is now closed explicitly once the response completes.
-- `/metrics` degrades instead of failing when the database is unavailable. It refreshed settings
-  unguarded, so the endpoint monitoring reads to detect an outage answered HTTP 500 during one.
-  The refresh is now best-effort and the cached values carry the scrape.
-- Shutting the sidecar down no longer leaves the module-global pool pointing at a closed
-  aiomysql pool, which handed a dead pool to the next lifespan in the same process.
-- The sidecar reads `config.local.php` as UTF-8 rather than the locale code page. On a Windows
-  development box the ANSI page mangled any non-ASCII database password, so the sidecar failed
-  to authenticate while the PHP side — which reads the same file as bytes — worked normally.
-- Removed the remaining PHP 8.5 deprecations: `curl_close()` in six call sites and
-  `imagedestroy()` in the advertisement image cropper. Both have been no-ops since PHP 8.0 and
-  were writing two notices per call into the production error log.
-- `composer analyse` no longer fails on a default Debian install. `register_argc_argv` is Off in
-  Debian's `php.ini`, and static analysis believes the ini rather than the CLI SAPI, so `$argv`
-  was reported as possibly undefined in three CLI scripts. They now take it from `$_SERVER`.
-
-### Changed
-
-- The HTTP test harness picks an unused loopback port instead of a fixed one, and its readiness
-  probe requires the application's own health payload rather than accepting any reply. A fixed
-  port that something else already held made the whole class run against a foreign server and
-  report about twenty unrelated assertion failures; it now reports the busy port once. The
-  `php -S` child is also terminated when startup fails, where it previously survived and stopped
-  the runner from exiting.
-- Dropped `ReflectionMethod::setAccessible()` from two tests: a no-op since PHP 8.1, deprecated in
-  8.5, and `failOnWarning` would have turned the suite red once the matrix reaches 8.5.
-
-## [2.76.7] - 2026-08-17
-
-### Fixed
-
-- The PayU transport no longer makes PHP 8.5 log "The predefined locally scoped
-  `$http_response_header` variable is deprecated" on every request that compiles the file. PHP
-  8.5 raises that notice at compile time for the *implicit* variable, so it appeared whether or
-  not the affected branch ever ran; declaring the variable before the call makes it an ordinary
-  local that the HTTP wrapper still fills in, on every supported PHP version. The same
-  declaration was added to the HTTP test harness, which `failOnWarning` would otherwise fail the
-  moment the CI matrix gains 8.5, and the one P24 already had is now documented as load-bearing.
-
-## [2.76.6] - 2026-08-17
-
-### Fixed
-
-- Deleting one's own upload from the panel's "My files" tab no longer fails with "Invalid delete
-  token". The list shipped the row's `delete_token` column to the browser and the delete button
-  sent it straight back, but that column holds a bcrypt hash rather than the token, so the
-  verification could never succeed. An own-file delete is now authorised by the session that owns
-  the row, and the bulk "delete selected" action in the same tab is fixed by the same change.
-
-### Security
-
-- The "My files" listing no longer exposes any form of a file's delete capability. It previously
-  emitted the stored `delete_token` for every row and rendered it into the page markup: a bcrypt
-  hash on current uploads, but the live plaintext capability on any row predating the switch to
-  hashed tokens.
-- Guest uploads are unaffected and still require the per-upload delete token, with the existing
-  failure counter and CAPTCHA gate. That gate no longer applies to owners deleting their own
-  files, so unrelated failed attempts from a shared address can no longer lock an account out of
-  its own panel.
-
-## [2.76.5] - 2026-08-02
-
-### Fixed
-
-- Fixed the pre-configuration settings-cache fallback so the Debian installer writes to the
-  private project-level `data/` directory instead of attempting to create `src/data/` inside
-  the read-only source tree.
-- Fresh web installations now run and verify the complete schema migration chain before creating
-  the administrator, so Python and mail workers never start against the legacy baseline schema.
-- The Python configuration reader now ignores commented storage-path examples instead of treating
-  the Windows example as an active relative path on Linux.
-
-## [2.76.4] - 2026-08-02
-
-### Changed
-
-- Simplified the shared footer into two lightweight, translated lines, removed its boxed styling
-  and hard-coded theme colours, and reserved monospace typography for the version badge only.
-- Replaced per-column, six-row table skeletons with one compact loading indicator so small result
-  sets no longer shrink from a wide 366-pixel placeholder after loading.
-
-## [2.76.3] - 2026-08-02
-
-### Changed
-
-- Adopted **TryHackX Files** as the public product name and published canonical project and author
-  links for the first GitHub release.
-- Added a consistent, higher-contrast site footer with automatic `2026` to current-year display,
-  project/profile links and a JavaScript-assembled licensing contact action.
-- Preserved existing `FILEHOST_*`, service, path, database, storage-manifest and HTTP integration
-  identifiers so existing installations and deployment automation remain compatible.
-
-## [2.76.2] - 2026-08-02
-
-### Added
-
-- Added a stable first-load table skeleton which covers auto-layout until real rows have settled,
-  preventing long names, e-mail addresses, badges and actions from visibly shifting during load.
-- Added an English, safety-allowlisted GitHub release procedure for PowerShell and Debian.
-- Added source-available dual-licensing documentation, third-party notices and a contribution
-  policy for commercial sublicensing.
-
-### Changed
-
-- Replaced the MIT project license with PolyForm Noncommercial 1.0.0. Commercial use now requires
-  a separate written agreement; bundled third-party components retain their own licenses.
-- Hardened Git and Docker exclusions for credentials, runtime data, dumps, caches, local tools and
-  generated build output while retaining public storage-protection files and test sources.
-
-### Fixed
-
-- Explicit file-list loads no longer send a background ETag that could return `304 Not Modified`
-  and leave an empty table behind its loader.
-- Table loaders now always reveal an error or empty state, use `aria-busy`, respect reduced-motion
-  preferences and leave existing rows visible during background refreshes.
-
-## [2.76.1] - 2026-08-02
-
-### Fixed
-
-- Restored natural, semantic table column widths after the fixed-layout regression; data-heavy
-  views now reserve space for names, dates and action controls without clipping rounded edges.
-- Tightened sorting indicators, centred compact table values and made system/default group badges
-  wrap consistently below the group name.
-- Made protected-file password fields in collection ZIP dialogs full-size and aligned the public
-  collection dialog with the shared raised modal behaviour, including Escape, backdrop and focus.
-- Registered all bulk Premium and plan-limit declarative actions and guarded bulk-plan opening
-  against options that have not finished loading.
-- Centred the housekeeping save action on Settings -> System.
-
-## [2.76.0] - 2026-08-01
-
-- Fixed file-options notifications and the account password-strength handler.
-- Added configurable protected-file policies for collection ZIP downloads.
-- Added safe preview-and-execute bulk Premium grants with delegated permission support.
-- Expanded reCAPTCHA controls to repeated protected-file password failures.
-- Normalized Premium quota units, refined ad-zone assignment, and stabilized sortable tables.
-
-## [2.75.0] - 2026-08-01
-
-### Added
-
-- Schema 62 adds an upload-IP index for server-side file sorting and upgrades the role-bound
-  Moderator group into a complete limit profile.
-- Access Control now exposes bounded username, e-mail and new-password length settings. Existing
-  credentials keep wider compatibility bounds on sign-in and verification paths, so tightening a
-  policy does not lock out accounts created under the previous policy.
-- Every ordinary panel table now has tri-state client sorting. Shift-click adds secondary keys
-  with numbered priorities when the account has `tables.multi_sort`; Files, My files and Users
-  retain their data-aware sorters and now use the same three-state cycle.
-- The all-files browser can sort by uploader IP when `files.see_ip` and `files.sort_all` are both
-  available.
-
-### Changed
-
-- The Moderator system group exposes file, storage, speed, concurrency, transfer and retention
-  limits in the same editor as other groups. For moderators, the enforced result combines the
-  role group with the account's default/Premium group and selects the more favourable allowance.
-- Active upload/download tables expose numeric progress, byte and duration values to the generic
-  sorter instead of comparing their formatted labels.
-
-### Fixed
-
-- Upload and download kill checks no longer treat an unchanged MySQL heartbeat timestamp as a
-  missing transfer row. Fast polling therefore cannot leave a completed transfer stuck or turn a
-  successful download into a generic connection error.
-- The third click on a sorted column now removes that criterion instead of restarting the cycle.
-
-### Security
-
-- Configurable identity limits are clamped to protocol and storage-safe hard ceilings. Password
-  creation remains capped at bcrypt's 72-byte boundary, while login and current-password checks
-  keep bounded legacy compatibility.
-- Moderator limit lookup is bound to the canonical `staff_group_id` assigned by the role rather
-  than accepting a substitutable plan group.
-
-## [2.74.0] - 2026-07-29
-
-### Added
-
-- Schema 61 introduces renewable per-group download-transfer allowances for day, week, month or
-  year periods. Authenticated usage is accounted per account and guest usage per IP, with an
-  atomic reservation before any response body is sent.
-- Each Premium plan can independently select which live group limits appear on its public card,
-  including the transfer allowance.
-- Files, My files and Users support Shift-click multi-column sorting with numbered priorities.
-  The advanced mode is controlled by the new `tables.multi_sort` group permission.
-- Canonical server-side identity and request-size bounds: usernames are 3–32 safe characters,
-  e-mail addresses 254 characters, passwords at most 1024 characters and browser API bodies at
-  most 16 MiB.
-
-### Changed
-
-- Unlimited downloads now use a large-chunk asynchronous stream instead of an uninterruptible
-  kernel path, preserving bounded memory while making the administration kill action effective.
-- Live transfer polling refreshes once per second.
-- Minimal-log mode now also suppresses routine cancellation, cleanup and automatic
-  post-limit-deletion messages while retaining warnings and errors.
-- The Polish home-page advertising-zone name is shortened to “Góra strony (nad hero)”.
-
-### Fixed
-
-- Cancelling an upload now persists an opaque cancellation state long enough for the browser to
-  abort its XHR, discard the partial file and show “Interrupted by an administrator”; the server
-  no longer drains the remaining request body.
-- Interrupted downloads settle only the bytes actually sent and never trigger completion-only
-  counters, notifications or one-time-link effects.
-- Password length bounds now cover every password-bearing form and verification path, including
-  file/collection locks, 2FA, SMTP, reCAPTCHA and the installer.
-
-### Security
-
-- Transfer limits use transactional `used + reserved + requested` enforcement, preventing
-  concurrent downloads from overselling the remaining allowance.
-- Sort columns and directions are allowlisted at both controller and repository boundaries.
-
-## [2.73.1] - 2026-07-29
-
-### Changed
-
-- Removed redundant moderator icons from the group and user lists.
-- Plan and Moderator badges in the user list now use a consistently spaced vertical layout.
-
-## [2.73.0] - 2026-07-29
-
-### Added
-
-- Schema 60 creates one non-deletable, permissions-only Moderator system group and assigns it
-  automatically to every account whose role is `moderator`.
-- Existing moderator permission profiles are merged during migration so delegated access is not
-  silently lost when moving to the shared role group.
-
-### Changed
-
-- Moderator permissions are now configured once in **Settings → Groups**. User management only
-  selects the role; plan/limits and Premium remain an independent group assignment, and both
-  groups are shown in the user list.
-- The Moderator group cannot be selected as a plan, account limit group or default group, and
-  quota/retention fields do not appear in its editor.
-- Payment-provider card traits now use a wrapping layout, preventing PayU's active and built-in
-  badges from overlapping on narrow cards.
-
-## [2.72.0] - 2026-07-29
-
-### Added
-
-- Schema 59 separates the account's plan/limits group from an optional moderator permission
-  profile. Existing moderator assignments are preserved during migration.
-- Promo codes can target every paid plan or one specific paid plan; scope is revalidated inside
-  the transactional checkout reservation.
-- An ignored `scripts/filehost-env.bat` convention, with a tracked example, configures both
-  Windows service launchers without editing application source.
-
-### Changed
-
-- Buying, granting, expiring or revoking Premium changes only the plan group and no longer alters
-  a moderator's delegated capabilities.
-- The duplicate Moderation → Permissions view was removed. Groups remain managed in
-  Settings → Groups, while the independent profile is assigned in Manage user.
-- The promo-code form uses a wider aligned layout, a clear scope/plan selector and a dedicated
-  enabled-state field.
-- Deployment documentation now states exactly where `FILEHOST_MINIMAL_LOGS` belongs and explains
-  why the durable mail worker is still required with Postfix.
-
-## [2.71.0] - 2026-07-29
-
-### Added
-
-- Granular staff permissions for abuse-report visibility/resolution/file deletion, traffic,
-  audit, Premium metrics/payments/subscribers/refunds and advertising refunds.
-- Role boundary: administrators always hold every capability; only moderators can receive
-  staff-only group grants; ordinary users can never receive them through a group.
-- The installer-created owner account is permanently protected from demotion, deactivation and
-  deletion, even when another administrator exists.
-- Built-in Przelewy24 REST v1 integration for Premium and Advertising: Basic Auth, exact SHA-384
-  signatures, transaction registration, signed callbacks, mandatory verification, status
-  polling and asynchronous signed refunds.
-- P24 protocol tests using an in-memory transport, including tampered callback rejection.
-- `REFUNDING` payment state and durable refund correlation for asynchronous providers.
-- Native Debian 12/13 setup script, systemd units and deployment guide without Docker.
-- `FILEHOST_MINIMAL_LOGS=1` for uvicorn and the mail worker.
-
-### Changed
-
-- Premium and Advertising now render and update one shared receipt/invoice configuration.
-- The administration UI explains the shared sales-document settings in both locations.
-- Moderation, Premium and Advertising navigation/actions are rendered from exact capabilities
-  instead of broad role checks; controllers and route policy enforce the same permissions.
-- The Moderation area now includes an administrator-only Permissions tab backed by the same
-  group configuration shown under Settings.
-- Advertising refunds depend on advertising approval access, and Premium refunds depend on
-  payment-ledger visibility.
-- P24 refund acceptance leaves the payment pending until the authenticated result callback;
-  entitlement revocation happens only after successful finalization.
-- The web installer and all public documentation are in English.
-- README, migration, storage, testing, Docker, P24, roadmap and Debian documentation were aligned
-  with version 2.71.0 and schema 58.
-- `.gitignore` now excludes the entire private runtime state except the intentional denial
-  sentinels, along with staged configuration, environment variants and private keys.
-
-### Fixed
-
-- Atomic quarantine publication now retries short-lived Windows sharing violations without
-  weakening collision checks or leaving a valid deletion job failed.
-
-### Security
-
-- Payment callbacks validate signatures before mutations, then correlate provider, session,
-  order, amount and currency.
-- Provider events and fulfillment/refunds are idempotent and use durable leases.
-- Delegated moderation endpoints are default-deny and re-check exact permissions server-side.
-- The obsolete `src/data` settings cache was removed and both Git and Docker now exclude that
-  legacy runtime path, preventing encrypted local state from being published accidentally.
-
-### Verified
-
-- Targeted route, permission, payment, owner-protection and P24 suites passed locally.
-- The full release validation result is recorded in the release handoff and CI output rather
-  than hard-coded here.
-- Live P24 sandbox verification remains externally blocked until merchant credentials exist.
-- Docker remains intentionally uninstalled locally; its first green CI/host smoke run remains
-  an open roadmap item.
-
-## [2.70.0] - 2026-07-29
-
-### Added
-
-- Administrative in-app/e-mail broadcasts with standard or sanitized custom HTML.
-- Public collection pagination and whole-row links opening files in a new tab.
-- Advertising invoices using the Premium sales-document rules.
-- Initial GitHub metadata: `.gitattributes`, `SECURITY.md` and expanded runtime ignores.
-
-### Changed
-
-- Responsive manual-refund actions, advertising image thumbnails and clearer fallback-retention
-  text.
-- Configuration-dependent container processes wait for installation.
-- Przelewy24 design was compared to official OpenAPI 1.0.17.
-
-### Fixed
-
-- File-filter size bounds no longer reference a missing `writeSizeBound`.
-- Group management no longer fails through missing pagination/validation symbols.
-- “Select all” is scoped independently to files and collections.
-- Invalid 2FA passwords no longer open an empty QR modal.
-- Docker smoke termination targets the real upload process.
-
-## [2.69.1] - 2026-07-29
-
-- Added schema 58 recoverable file quarantine, atomic capture/restore/purge and operator tooling.
-- Added historical migration contracts, forward-repair, snapshots and failure-injection tests.
-- Added PHPStan, Ruff, pinned development dependencies and repository-policy checks.
-- Split panel JavaScript/CSS/PHP into responsibility-focused modules and removed inline event
-  execution under strict CSP.
-- Added safe DOM renderers, protocol allowlists and extensive upload/payment/storage regressions.
-
-## Condensed development history
-
-### 2.57.0–2.67.0 (2026-07-22 to 2026-07-27)
-
-- Built the advertising platform: public zones, AdSense/custom creatives, paid placements,
-  packages, add-ons, review queue, cropper, rotation priorities, metrics and buyer management.
-- Added granular advertising permissions and integrated ad purchases with the payment ledger.
-- Expanded notification, audit, performance, concurrency, migration and deployment hardening.
-- Performed repeated full-code audits and live PayU purchase tests.
-
-### 2.47.0–2.56.0 (2026-07-20 to 2026-07-21)
-
-- Converted PayU from a template into a native OAuth/order/callback/status integration.
-- Added Premium plans, discounts, sales metrics, subscribers, purchase history and refunds.
-- Added durable in-app/e-mail notifications and user/admin notification preferences.
-- Moved retention into groups, expanded filtering/collections and fixed payment fulfillment,
-  charts, MIME handling, interrupted uploads and multiple UI regressions.
-
-### 2.39.0–2.46.0 (2026-07-19 to 2026-07-20)
-
-- Added configurable storage paths and documented operating-system disk pooling.
-- Introduced system/default groups with capability grants and group-controlled limits.
-- Secured collection password, expiry, one-time and download-limit enforcement in Python.
-- Completed administration-panel UX, language management and modal/accessibility fixes.
-
-### 2.31.0–2.38.0 (2026-07-18 to 2026-07-19)
-
-- Added PHPUnit/pytest suites and CI.
-- Split the monolithic database and API code into repositories, controllers and declarative
-  routes while retaining compatibility delegates.
-- Completed panel and collection UX reviews, including nested-modal behavior and 2FA QR sizing.
-
-### 2.20.0–2.30.0 (2026-07-17 to 2026-07-18)
-
-- Implemented full PL/EN internationalization infrastructure and converted public pages, e-mail
-  and the administration panel.
-- Added shared front-end API/UI utilities and repository layers for settings, files, users,
-  recovery, groups, metrics and moderation.
-- Hardened secrets, CSRF, installer/public layout and scheduled cleanup.
-
-### 2.7.0–2.19.0 (2026-07-15 to 2026-07-17)
-
-- Added the web installer, account/file controls, groups and live panel updates.
-- Added collections, one-time links, thumbnails, ShareX/API keys, REST API v1, webhooks, 2FA,
-  rate limiting, Prometheus metrics and the initial Docker Compose configuration.
-- Introduced configurable `public/` document root and extensive file-access protections.
-
-### 2.6.0 (2026-01)
-
-- Baseline application before the structured audit and refactoring series.
+- Schema 68. An extra ad placement that ran without an end date gets the date of its ad.
+- Check **Settings → Premium → Payment plugins** if you sell plans or ads: anything but `production` in the
+  old environment field meant test mode, and test mode now sells to administrators only.
+- If PHP keeps its sessions in a directory cleaned by the system (Debian's default
+  /var/lib/php/sessions), raise session.gc_maxlifetime in php.ini to the inactivity time as well; a pool
+  with its own session.save_path needs nothing (docs/DEBIAN.md).
+- The unit `filehost-upload.service` changed (`OOMPolicy=continue`, lower memory limits): run
+  `sudo FILEHOST_UNITS_ONLY=1 bash scripts/install-debian.sh` after copying the files. Add the `<Proxy>`
+  block from `docs/DEBIAN.md` to the virtual host and reload Apache. Then open a list with a new
+  picture and a new film: icons instead of thumbnails mean the memory limit is too low, and the
+  service log says so.
+- Check **Settings → Storage** after the upgrade: the space kept free, the daily limit for guests, the days
+  deleted files are kept and the space for them. In Docker the container now gets 40 seconds to stop.
+- Films need the new proxy rule for `api/preview`. It is in `public/.htaccess`; if you copied these rules into
+  the virtual host, add it there too, or switch the option for films off in **Settings → Storage**.
+- Load the settings again in a panel that was open during the upgrade. A form from before it saves nothing and
+  says so.
+- The upload server is now `upload_server.py` together with the folder `sidecar/`. If you copy single files, copy
+  both; the service, its name and its settings stay as they were.
+- The Python package `bcrypt` is no longer needed. Delete tokens of new files are stored as SHA-256 digests;
+  older ones keep working. After going back to an older version, guests cannot delete files uploaded in the
+  meantime with their token.

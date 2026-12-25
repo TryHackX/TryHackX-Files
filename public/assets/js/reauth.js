@@ -1,14 +1,3 @@
-/**
- * Panel: answer "recent_auth_required" with a password prompt instead of a dead error.
- *
- * Actions that grant privileges or rewire payments are refused by the API when the last
- * password check is more than a few minutes old (src/includes/api/bootstrap.php). This file
- * wraps FHApi so that such a refusal opens a small password dialog, confirms the password
- * through `user_reauth`, and then repeats the original request once. Cancelling hands the
- * original refusal back to the caller, which shows it as before.
- *
- * Load after api.js and before the panel scripts that use FHApi.
- */
 (function () {
 	'use strict';
 
@@ -19,8 +8,24 @@
 	var tr = function (key, params) {
 		return typeof window.t === 'function' ? window.t(key, params) : key;
 	};
-	var original = { get: api.get, post: api.post, postForm: api.postForm };
-	var pending = null; // one prompt at a time; parallel refusals wait for the same answer
+	var original = { get: api.get, poll: api.poll, post: api.post, postForm: api.postForm };
+	var pending = null;
+	var declined = false;
+	var MARGIN = 30000;
+	var left = readLeft();
+	var recentUntil = Date.now() + left.recent;
+	var panelUntil = Date.now() + left.panel;
+
+	function readLeft() {
+		var config = window.FHUtil.readConfig('panelBootstrap');
+		var span = function (value) { return typeof value === 'number' ? value * 1000 : Infinity; };
+		return { recent: span(config.recentAuthLeft), panel: span(config.panelAuthLeft) };
+	}
+
+	function ensure(needsRecentPassword) {
+		var until = needsRecentPassword ? Math.min(recentUntil, panelUntil) : panelUntil;
+		return Date.now() < until - MARGIN ? Promise.resolve(true) : confirm();
+	}
 
 	function el(tag, attrs, text) {
 		var node = document.createElement(tag);
@@ -34,21 +39,20 @@
 	}
 
 	function buildDialog() {
-		// `data-fh-runtime`: built here, never part of a server page (see the live language
-		// switch in ui.js, which lines the two up).
 		var bg = el('div', {
 			class: 'modal-bg',
 			id: 'reauthModal',
 			role: 'dialog',
 			'aria-modal': 'true',
+			'aria-labelledby': 'reauthModalTitle',
 			'data-fh-runtime': ''
 		});
 		var modal = el('div', { class: 'modal' });
 		var header = el('div', { class: 'modal-header' });
-		header.appendChild(el('h3', {}, tr('panel.reauth.title')));
+		header.appendChild(el('h3', { id: 'reauthModalTitle' }, tr('panel.reauth.title')));
 		var body = el('div', { class: 'modal-body' });
 		var intro = el('p', {}, tr('panel.reauth.action_msg'));
-		var message = el('div', { class: 'auth-message', id: 'reauthModalMessage' });
+		var message = el('div', { class: 'auth-message', id: 'reauthModalMessage', role: 'alert' });
 		var form = el('form', { id: 'reauthModalForm', autocomplete: 'off' });
 		var group = el('div', { class: 'form-group' });
 		var label = el('label', { for: 'reauthModalPassword' }, tr('panel.modal.password'));
@@ -58,7 +62,8 @@
 			class: 'auth-input',
 			required: 'required',
 			maxlength: '1024',
-			autocomplete: 'current-password'
+			autocomplete: 'current-password',
+			'aria-describedby': 'reauthModalMessage'
 		});
 		group.appendChild(label);
 		group.appendChild(input);
@@ -97,7 +102,6 @@
 		dialog.bg.remove();
 	}
 
-	/** Resolves true once the password was accepted, false when the user gave up. */
 	function askForPassword() {
 		if (pending) {
 			return pending;
@@ -117,8 +121,6 @@
 			dialog.cancel.addEventListener('click', function () { finish(false); });
 			dialog.bg.addEventListener('keydown', function (event) {
 				if (event.key === 'Escape') {
-					// This Escape is the prompt's. Left to bubble, the panel's own handler took
-					// it as well and closed the form underneath — the one the admin was saving.
 					if (typeof event.preventDefault === 'function') event.preventDefault();
 					if (typeof event.stopPropagation === 'function') event.stopPropagation();
 					finish(false);
@@ -129,9 +131,6 @@
 					finish(false);
 				}
 			});
-			// Closed some other way — the panel's Escape with focus outside the prompt, its
-			// backdrop handling — the answer is "no" as well. Without this the shared promise
-			// never settled and every later privileged action waited on it until a reload.
 			dialog.bg.addEventListener('fh:modal-dismissed', function () { finish(false); });
 			dialog.form.addEventListener('submit', function (event) {
 				event.preventDefault();
@@ -161,21 +160,41 @@
 		return pending;
 	}
 
-	function guard(call) {
+	function confirm(options) {
+		if (declined && options && options.quiet) {
+			return Promise.resolve(false);
+		}
+		return askForPassword().then(function (confirmed) {
+			declined = !confirmed;
+			if (confirmed) {
+				recentUntil = Date.now() + 600000;
+				panelUntil = Date.now() + left.panel;
+			}
+			return confirmed;
+		});
+	}
+
+	function repeatAfterPassword(send, options) {
+		return send().then(function (data) {
+			if (!data || data.code !== 'recent_auth_required') {
+				return data;
+			}
+			return confirm(options).then(function (confirmed) {
+				return confirmed ? send() : data;
+			});
+		});
+	}
+
+	function guard(call, options) {
 		return function () {
 			var args = arguments;
-			return call.apply(api, args).then(function (data) {
-				if (!data || data.code !== 'recent_auth_required') {
-					return data;
-				}
-				return askForPassword().then(function (confirmed) {
-					return confirmed ? call.apply(api, args) : data;
-				});
-			});
+			return repeatAfterPassword(function () { return call.apply(api, args); }, options);
 		};
 	}
 
 	api.get = guard(original.get);
+	api.poll = guard(original.poll, { quiet: true });
 	api.post = guard(original.post);
 	api.postForm = guard(original.postForm);
+	window.FHReauth = Object.freeze({ confirm: confirm, ensure: ensure });
 }());

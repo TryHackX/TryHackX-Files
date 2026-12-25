@@ -1,37 +1,11 @@
 <?php
-/**
- * PlanRepository (Faza 7 · pt 9) — paid access plans.
- *
- * A plan is "buy this, get that group". Everything about *how* it is bought is left to the
- * operator, because payment is the one part of this that cannot be generalised: a plan carries
- * either a checkout URL to send the buyer to, or a block of HTML to render in place (a Stripe
- * Payment Link, a PayPal button, a Gumroad embed, a bank-transfer note — whatever the operator
- * already uses). The app never touches money.
- *
- * What the app does own is fulfilment: PlanRepository::grant() puts a user into the plan's
- * group for the plan's duration. It is reachable three ways — from the admin panel by hand,
- * from a payment provider's webhook via the token-authenticated activation endpoint, and from
- * any script an operator writes against that same endpoint.
- *
- * Expiry is a timestamp on the user (`group_expires_at`); GroupRepository::forUser drops a
- * lapsed assignment back to the default group, so nothing has to run on a schedule for a
- * subscription to end on time.
- */
+
 require_once __DIR__ . '/../CheckoutHtml.php';
 
 final class PlanRepository
 {
-	/**
-	 * What a plan is for.
-	 *
-	 * `paid` is a product. The other two are the page telling the truth about what someone
-	 * already has: `free` is the tier every registered account sits on, `guest` is what an
-	 * anonymous visitor gets. Neither is purchasable — that is enforced on save (checkout is
-	 * forced to `none`) and again at checkout, not merely left off the card.
-	 */
 	public const KINDS = ['paid', 'free', 'guest'];
 
-	/** Columns a plan row carries, with the defaults used when a field is absent. */
 	private const FIELDS = [
 		'name' => '',
 		'kind' => 'paid',
@@ -41,8 +15,6 @@ final class PlanRepository
 		'group_id' => null,
 		'price' => '',
 		'period' => '',
-		// pt 10: `price` is display copy ("19 zł / mies."); these two are what a provider is
-		// actually asked to charge. Minor units (grosze / cents) — never a float.
 		'amount_minor' => 0,
 		'currency' => 'PLN',
 		'duration_days' => 0,
@@ -59,7 +31,6 @@ final class PlanRepository
 		'sort_order' => 0,
 	];
 
-	/** Every plan, in display order — the admin list. */
 	public static function all(): array
 	{
 		$pdo = Database::getInstance();
@@ -79,7 +50,18 @@ final class PlanRepository
 		}
 	}
 
-	/** The plans a visitor may see. */
+	/** @return list<array{id: int, name: string, duration_days: int}> */
+	public static function grantable(): array
+	{
+		$plans = array_filter(self::all(), static fn(array $plan): bool => ($plan['kind'] ?? 'paid') !== 'guest' && !empty($plan['group_id']));
+		usort($plans, static fn(array $a, array $b): int => (($a['kind'] ?? '') === 'free') <=> (($b['kind'] ?? '') === 'free'));
+		return array_map(static fn(array $plan): array => [
+			'id' => (int) $plan['id'],
+			'name' => (string) $plan['name'],
+			'duration_days' => (int) ($plan['duration_days'] ?? 0),
+		], $plans);
+	}
+
 	public static function enabled(): array
 	{
 		return array_values(array_filter(self::all(), fn($p) => !empty($p['enabled'])));
@@ -100,7 +82,6 @@ final class PlanRepository
 		}
 	}
 
-	/** Create ($id = null) or update a plan. Returns ['success'=>bool, 'id'=>int]. */
 	public static function save(?int $id, array $data): array
 	{
 		$pdo = Database::getInstance();
@@ -127,19 +108,14 @@ final class PlanRepository
 			$allowedLimitFields,
 			static fn(string $field): bool => in_array($field, $rawLimitFields, true)
 		)));
-		// Only a showcase card can write itself; there is nothing to derive a price or a sales
-		// pitch from, and a paid plan is exactly the case where the operator has something to say.
 		$row['auto_content'] = ($row['kind'] !== 'paid' && !empty($row['auto_content'])) ? 1 : 0;
 		if ($row['auto_content']) {
-			$row['show_limits'] = 1;   // the generated card is the limits; without them it says nothing
+			$row['show_limits'] = 1;
 		}
 		$row['group_id'] = ((int) $row['group_id']) ?: null;
 		$row['duration_days'] = max(0, (int) $row['duration_days']);
 		$row['amount_minor'] = max(0, (int) $row['amount_minor']);
-		// ISO 4217 or nothing: a bad currency code is rejected by the provider anyway, and a
-		// blank one would be charged in whatever the POS defaults to.
-		$currency = strtoupper(trim((string) $row['currency']));
-		$row['currency'] = preg_match('/^[A-Z]{3}$/', $currency) ? $currency : 'PLN';
+		$row['currency'] = self::currencyCode($row['currency']) ?? 'PLN';
 		$row['sort_order'] = (int) $row['sort_order'];
 		$row['highlighted'] = !empty($row['highlighted']) ? 1 : 0;
 		$row['enabled'] = !empty($row['enabled']) ? 1 : 0;
@@ -160,16 +136,12 @@ final class PlanRepository
 				return ['success' => false, 'error' => __('api.input_too_long')];
 			}
 		}
-		// `builtin` = this project's native payment checkout (pt 10); the button is generated from the
-		// plan id, so no URL is stored.
 		$row['checkout_type'] = in_array($row['checkout_type'], ['link', 'html', 'none', 'builtin'], true)
 			? $row['checkout_type'] : 'link';
 		if ($row['checkout_type'] === 'builtin') {
 			$row['checkout_url'] = '';
 			$row['checkout_html'] = '';
 		}
-		// The plans page runs under a CSP that blocks scripts, forms and frames, so an HTML block
-		// containing them could only ever be a dead button. Refuse it here, with the reason.
 		if ($row['checkout_type'] === 'html') {
 			$blocked = CheckoutHtml::problem($row['checkout_html']);
 			if ($blocked !== null) {
@@ -177,18 +149,12 @@ final class PlanRepository
 			}
 		}
 
-		// A showcase card describes a tier somebody is already on, so there is nothing to sell,
-		// nothing to charge and no subscription to run out. Forced here rather than merely
-		// hidden in the form: `checkout_type` is what every other layer reads to decide whether
-		// a buy button exists, and handleCheckout refuses on `kind` as well.
 		if ($row['kind'] !== 'paid') {
 			$row['checkout_type'] = 'none';
 			$row['checkout_url'] = '';
 			$row['checkout_html'] = '';
 			$row['amount_minor'] = 0;
 			$row['duration_days'] = 0;
-			// The tier each showcase kind describes is a system group, so it does not have to be
-			// picked by hand — and picking the wrong one would put wrong numbers on the page.
 			if (!$row['group_id']) {
 				$slug = $row['kind'] === 'guest' ? 'guest' : 'user';
 				$sys = GroupRepository::getBySlug($slug) ?: ($slug === 'user' ? GroupRepository::getDefault() : null);
@@ -200,12 +166,16 @@ final class PlanRepository
 			if (!$targetGroup || ($targetGroup['slug'] ?? null) === 'moderator') {
 				return ['success' => false, 'error' => __('api.plan_invalid_group')];
 			}
+			if ($row['kind'] === 'paid' && !self::isSellable($targetGroup)) {
+				return ['success' => false, 'error' => __('api.plan_group_free')];
+			}
 		}
 
-		// A plan that points at no group would take money for nothing. Enabling one is the
-		// moment that stops being a draft, so that is where the check belongs.
 		if ($row['enabled'] && !$row['group_id']) {
 			return ['success' => false, 'error' => __('api.plan_needs_group')];
+		}
+		if ($row['enabled'] && $row['checkout_type'] === 'builtin' && $row['amount_minor'] < 1) {
+			return ['success' => false, 'error' => __('api.plan_needs_amount')];
 		}
 
 		$table = Database::table('plans');
@@ -227,21 +197,62 @@ final class PlanRepository
 		}
 	}
 
+	public static function currencyCode(mixed $value): ?string
+	{
+		$currency = strtoupper(trim((string) $value));
+		return preg_match('/\A[A-Z]{3}\z/', $currency) === 1 ? $currency : null;
+	}
+
+	/** @param array<string, mixed> $group */
+	public static function isSellable(array $group): bool
+	{
+		return empty($group['is_default']) && !in_array($group['slug'] ?? null, ['guest', 'user', 'moderator'], true);
+	}
+
+	public static function isSold(int $groupId): bool
+	{
+		foreach (self::all() as $plan) {
+			if (($plan['kind'] ?? 'paid') === 'paid' && (int) $plan['group_id'] === $groupId) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	/**
-	 * Remove a plan. The two seeded showcase cards refuse: they describe tiers the installation
-	 * has whether or not anyone wants to talk about them, so the way to be rid of one is to
-	 * switch it off, not to delete a row that the next migration would put back.
+	 * @param list<int> $userIds
+	 * @return list<int>
 	 */
-	public static function delete(int $id): bool
+	public static function holdersOfOtherPlans(array $userIds, int $groupId): array
 	{
 		$pdo = Database::getInstance();
+		$out = [];
 		if (!$pdo) {
-			return false;
+			return $out;
 		}
-		$plan = self::get($id);
-		if (!$plan || !empty($plan['is_system'])) {
-			return false;
+		foreach (array_chunk($userIds, 500) as $chunk) {
+			$in = implode(',', array_fill(0, count($chunk), '?'));
+			$stmt = $pdo->prepare("SELECT DISTINCT u.`id` FROM `" . Database::table('users') . "` u
+				JOIN `" . Database::table('plans') . "` p ON p.`group_id` = u.`group_id` AND p.`kind` = 'paid'
+				WHERE u.`id` IN ({$in}) AND u.`group_id` <> ?
+				  AND (u.`group_expires_at` IS NULL OR u.`group_expires_at` > ?)");
+			$stmt->execute([...$chunk, $groupId, time()]);
+			array_push($out, ...array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN)));
 		}
+		return $out;
+	}
+
+	public static function delete(int $id): string
+	{
+		$pdo = Database::getInstance();
+		$plan = $pdo ? self::get($id) : null;
+		if (!$pdo || !$plan) {
+			return 'missing';
+		}
+		if (!empty($plan['is_system'])) {
+			return 'blocked';
+		}
+		$plans = Database::table('plans');
 		try {
 			$pending = $pdo->prepare(
 				"SELECT COUNT(*) FROM `" . Database::table('payments') . "`
@@ -255,31 +266,74 @@ final class PlanRepository
 				PaymentRepository::PROCESSING,
 			]);
 			if ((int) $pending->fetchColumn() > 0) {
-				$stmt = $pdo->prepare(
-					"UPDATE `" . Database::table('plans') . "` SET `enabled` = 0 WHERE `id` = ?"
-				);
-				$stmt->execute([$id]);
-				return $stmt->rowCount() > 0;
+				$pdo->prepare("UPDATE `{$plans}` SET `enabled` = 0 WHERE `id` = ?")->execute([$id]);
+				return 'disabled';
 			}
-			$stmt = $pdo->prepare("DELETE FROM `" . Database::table('plans') . "` WHERE `id` = ?");
+			$stmt = $pdo->prepare("DELETE FROM `{$plans}` WHERE `id` = ?");
 			$stmt->execute([$id]);
-			return $stmt->rowCount() > 0;
+			return $stmt->rowCount() > 0 ? 'deleted' : 'missing';
 		} catch (PDOException $e) {
-			return false;
+			return 'blocked';
 		}
 	}
 
-	/**
-	 * The card a showcase plan writes for itself, from the group it is bound to.
-	 *
-	 * Name, price, period, description and the feature list all come from what the server will
-	 * actually do for that tier: the group's limits give the numbers (rendered separately, as
-	 * the limits ledger), its permissions give the capabilities. Nothing here is stored, so a
-	 * permission granted in Settings is a bullet point on the pricing page a moment later, and
-	 * the two can never disagree.
-	 *
-	 * @return array{name: string, price: string, period: string, description: string, features: list<string>}
-	 */
+	/** @return array{plan_id: int, name: string, price: string, period: string}|null */
+	public static function heldBy(int $userId): ?array
+	{
+		$pdo = Database::getInstance();
+		$user = $pdo ? Database::getUserById($userId) : null;
+		$group = $user ? Database::getUserGroup($userId) : null;
+		if (!$pdo || !$user || !$group || !self::isSellable($group)) {
+			return null;
+		}
+		$groupId = (int) $group['id'];
+		$view = static fn(array $plan): array => [
+			'plan_id' => (int) ($plan['id'] ?? 0),
+			'name' => (string) ($plan['name'] ?? ''),
+			'price' => (string) ($plan['price'] ?? ''),
+			'period' => (string) ($plan['period'] ?? ''),
+		];
+
+		$holder = (string) ($user['group_payment_ext_order_id'] ?? '');
+		$payment = $holder !== '' ? PaymentRepository::byExtOrderId($holder) : null;
+		$bought = $payment ? PaymentRepository::product($payment) : null;
+		if ($bought !== null && (int) ($bought['group_id'] ?? 0) === $groupId) {
+			return $view($bought);
+		}
+
+		$sold = array_values(array_filter(
+			self::all(),
+			static fn(array $plan): bool => ($plan['kind'] ?? 'paid') === 'paid' && (int) $plan['group_id'] === $groupId
+		));
+		$last = PaymentRepository::latestGrantedPlanId($userId);
+		foreach ($sold as $plan) {
+			if ((int) $plan['id'] === $last) {
+				return $view($plan);
+			}
+		}
+		$offered = array_values(array_filter($sold, static fn(array $plan): bool => !empty($plan['enabled'])));
+		return $view(count($offered) === 1 ? $offered[0] : ['name' => (string) $group['name']]);
+	}
+
+	/** @return array{forever: bool, loses: ?string, until: ?int} */
+	public static function changeFor(int $userId, int $groupId): array
+	{
+		$user = Database::getUserById($userId) ?: [];
+		$group = Database::getUserGroup($userId);
+		$until = isset($user['group_expires_at']) ? (int) $user['group_expires_at'] : null;
+		$out = ['forever' => false, 'loses' => null, 'until' => $until];
+		if (!$group || !self::isSellable($group)) {
+			return $out;
+		}
+		if ((int) $group['id'] === $groupId) {
+			$out['forever'] = $until === null;
+			return $out;
+		}
+		$out['loses'] = (string) (self::heldBy($userId)['name'] ?? $group['name']);
+		return $out;
+	}
+
+	/** @return array{name: string, price: string, period: string, description: string, features: list<string>} */
 	public static function autoContent(array $plan): array
 	{
 		$kind = (string) ($plan['kind'] ?? 'paid');
@@ -291,8 +345,6 @@ final class PlanRepository
 			$features[] = __($key);
 		};
 
-		// What this tier can do, read from the group's own permission set rather than from the
-		// session: this is a description of a tier, and the reader is usually not on it.
 		$granted = $group !== null ? Permissions::forGroup($group) : [];
 		$can = static fn(string $perm): bool => in_array($perm, $granted, true);
 
@@ -311,8 +363,6 @@ final class PlanRepository
 		if ($can('files.view_all')) {
 			$add('premium.auto_feat_browse_all');
 		}
-		// Retention is the difference people notice first, so it earns a bullet of its own when
-		// this tier is the one that keeps things.
 		if ($group !== null && GroupRepository::retentionDays($group) === 0) {
 			$add('premium.auto_feat_forever');
 		}
@@ -326,20 +376,7 @@ final class PlanRepository
 		];
 	}
 
-	/**
-	 * Put $userId into $plan's group for the plan's duration — the fulfilment step.
-	 *
-	 * Re-buying an active plan extends it rather than restarting the clock, which is what a
-	 * renewal should do; buying a different plan replaces the assignment outright. A plan with
-	 * `duration_days = 0` never expires.
-	 *
-	 * pt 3: `$overrideDays` lets an administrator hand out a different length than the plan
-	 * sells — a week as an apology, a year as a prize. `null` means "use the plan's own
-	 * duration", `0` means "no expiry at all"; both are things an operator asks for, and they
-	 * are not the same thing, which is why the parameter is nullable rather than just 0.
-	 *
-	 * @return array{success: bool, expires_at?: ?int, error?: string}
-	 */
+	/** @return array{success: bool, expires_at?: ?int, interval?: array<string, int|string|null>, error?: string} */
 	public static function grant(
 		int $userId,
 		array $plan,
@@ -362,7 +399,7 @@ final class PlanRepository
 
 		$users = Database::table('users');
 		$days = $overrideDays !== null
-			? max(0, min(3650, $overrideDays))       // ten years is already absurd; beyond it is a typo
+			? max(0, min(3650, $overrideDays))
 			: max(0, (int) ($plan['duration_days'] ?? 0));
 		$paymentReference = $paymentReference !== null
 			? mb_substr(trim($paymentReference), 0, 64)
@@ -377,10 +414,6 @@ final class PlanRepository
 				$pdo->beginTransaction();
 			}
 
-			// Keep the target group alive until the assignment commits. A plan pointing at a
-			// group concurrently deleted by an administrator must fail, never leave a dangling
-			// group_id on the account. Every entitlement path locks group → user in this order,
-			// matching group deletion and avoiding lock-order deadlocks.
 			$groups = Database::table('groups');
 			$groupLock = $pdo->prepare("SELECT `id` FROM `{$groups}` WHERE `id` = ? FOR UPDATE");
 			$groupLock->execute([$groupId]);
@@ -391,10 +424,8 @@ final class PlanRepository
 				return ['success' => false, 'error' => __('api.plan_needs_group')];
 			}
 
-			// Serialize every entitlement mutation for this account. Without the row lock two
-			// paid renewals can both read the same expiry and one purchased period disappears.
 			$stmt = $pdo->prepare(
-				"SELECT `group_id`, `group_expires_at` FROM `{$users}` WHERE `id` = ? FOR UPDATE"
+				"SELECT `group_id`, `group_expires_at`, `group_payment_ext_order_id` FROM `{$users}` WHERE `id` = ? FOR UPDATE"
 			);
 			$stmt->execute([$userId]);
 			$current = $stmt->fetch(PDO::FETCH_ASSOC);
@@ -405,11 +436,15 @@ final class PlanRepository
 				return ['success' => false, 'error' => __('api.user_not_found')];
 			}
 
+			$now = time();
 			$sameGroupNow = (int) ($current['group_id'] ?? 0) === $groupId;
-			// The account already holds this group without an end (a lifetime plan, or a
-			// manual assignment): days on top of "for ever" are still "for ever". Writing
-			// now + days here turned a lifetime membership into a week-long one. The payment
-			// that bought the lifetime stays the one a refund would revoke.
+			$interval = [
+				'from' => $now,
+				'to' => $now,
+				'prev_group' => (int) ($current['group_id'] ?? 0) ?: null,
+				'prev_expires' => $current['group_expires_at'] !== null ? (int) $current['group_expires_at'] : null,
+				'prev_payment' => $current['group_payment_ext_order_id'],
+			];
 			if ($sameGroupNow && $current['group_expires_at'] === null) {
 				Database::logAudit(
 					'plan_granted',
@@ -420,19 +455,17 @@ final class PlanRepository
 				if ($ownsTransaction) {
 					$pdo->commit();
 				}
-				return ['success' => true, 'expires_at' => null];
+				return ['success' => true, 'expires_at' => null, 'interval' => $interval];
 			}
 
 			$expires = null;
 			if ($days > 0) {
 				$remaining = (int) ($current['group_expires_at'] ?? 0);
-				$base = ($sameGroupNow && $remaining > time()) ? $remaining : time();
-				$expires = $base + ($days * 86400);
+				$interval['from'] = ($sameGroupNow && $remaining > $now) ? $remaining : $now;
+				$expires = $interval['from'] + ($days * 86400);
 			}
+			$interval['to'] = $expires;
 
-			// pt 6: a move between groups restarts the retention clock, so the new group's
-			// rules apply from now on rather than retroactively to old uploads. Extending the
-			// same plan is not a move and leaves the stamp alone.
 			if ($sameGroupNow) {
 				$upd = $pdo->prepare(
 					"UPDATE `{$users}` SET `group_id` = ?, `group_expires_at` = ?,
@@ -444,7 +477,7 @@ final class PlanRepository
 					"UPDATE `{$users}` SET `group_id` = ?, `group_expires_at` = ?,
 					 `group_changed_at` = ?, `group_payment_ext_order_id` = ? WHERE `id` = ?"
 				);
-				$upd->execute([$groupId, $expires, time(), $paymentReference, $userId]);
+				$upd->execute([$groupId, $expires, $now, $paymentReference, $userId]);
 			}
 
 			Database::logAudit(
@@ -456,7 +489,7 @@ final class PlanRepository
 			if ($ownsTransaction) {
 				$pdo->commit();
 			}
-			return ['success' => true, 'expires_at' => $expires];
+			return ['success' => true, 'expires_at' => $expires, 'interval' => $interval];
 		} catch (Throwable $e) {
 			if (isset($ownsTransaction) && $ownsTransaction && $pdo->inTransaction()) {
 				$pdo->rollBack();
@@ -465,17 +498,6 @@ final class PlanRepository
 		}
 	}
 
-	/**
-	 * Warn subscribers whose plan runs out soon (cron).
-	 *
-	 * A subscription ending is the one event where a notification has something to *do*: the
-	 * link goes to the plans page, where the same plan can be extended before the limits drop.
-	 * Keyed on the exact expiry timestamp, so extending produces a new deadline and therefore a
-	 * new warning later, while re-running the sweep produces nothing.
-	 *
-	 * @param int $daysAhead how much notice to give
-	 * @return int accounts warned
-	 */
 	public static function warnExpiring(int $daysAhead = 7): int
 	{
 		$pdo = Database::getInstance();
@@ -498,23 +520,28 @@ final class PlanRepository
 			return 0;
 		}
 
+		$warned = 0;
 		foreach ($rows as $row) {
 			$expires = (int) $row['group_expires_at'];
+			$bought = PaymentRepository::latestGrantDays((int) $row['id']);
+			if ($bought > 0 && $expires - $now > $bought * 86400 / 3) {
+				continue;
+			}
+			$warned++;
 			Notifications::send((int) $row['id'], 'plan.expiring', [
 				'subject' => (string) ($row['group_name'] ?? ''),
 				'data' => [
-					'date' => date('d.m.Y', $expires),
+					'date' => ['day' => $expires],
 					'days' => max(1, (int) ceil(($expires - $now) / 86400)),
 				],
 				'group' => 'plan.expiring:' . $expires,
 				'once' => true,
-				'link' => (defined('APP_URL') ? APP_URL : '') . '/premium',
+				'link' => filehostUrl('/premium'),
 			]);
 		}
-		return count($rows);
+		return $warned;
 	}
 
-	/** Revoke a paid assignment early — back to the default group, no expiry. */
 	public static function revoke(int $userId): bool
 	{
 		$pdo = Database::getInstance();
@@ -522,7 +549,6 @@ final class PlanRepository
 			return false;
 		}
 		try {
-			// pt 6: back to the default group means its retention starts counting now.
 			$stmt = $pdo->prepare("UPDATE `" . Database::table('users')
 				. "` SET `group_id` = NULL, `group_expires_at` = NULL, `group_changed_at` = ?,
 				 `group_payment_ext_order_id` = NULL WHERE `id` = ?");

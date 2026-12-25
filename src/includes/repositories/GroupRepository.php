@@ -1,39 +1,15 @@
 <?php
-/**
- * GroupRepository (Faza 5 · #2, extended Faza 6 · #1).
- *
- * User groups — named limit *and permission* profiles. Three groups are structural and cannot
- * be deleted (`is_system`):
- *
- *   - `guest` — everyone without an account. It has no members and no permissions; it exists
- *     so guest limits are edited in the same place as everyone else's (the Settings → Limity
- *     tab it replaced is gone).
- *   - `user`  — the default for registered users. A user with group_id = NULL resolves here.
- *   - `moderator` — a complete permission and limit profile attached automatically to the
- *     moderator role. It is additive to group_id, so a moderator can independently hold a
- *     paid plan; enforcement chooses the more favourable allowance from both profiles.
- *
- * The flat `guest_*` / `user_*` settings are still the values PHP's config constants and the
- * Python upload server read, so saving either system group mirrors its numbers back into them
- * (see syncSystemSettings). Groups are the UI; those settings remain the transport.
- */
+
 final class GroupRepository
 {
-	/** Column names carrying a group's numeric limits (used for sanitising input). */
 	private const LIMIT_FIELDS = [
 		'max_file_size_mb', 'max_files_per_session', 'storage_quota_mb',
 		'limit_upload', 'limit_download', 'concurrent_downloads', 'concurrent_connections_per_file',
 		'transfer_quota_bytes',
 	];
 
-	/** `auto_delete_days` = -1: this group's files are never deleted for age (pt 6). */
 	public const RETENTION_NEVER = -1;
 
-	/**
-	 * Which flat setting each limit column feeds, per system group. Saving the `guest` group
-	 * writes the guest keys, the `user` group the user keys — keeping config.php's constants
-	 * and upload_server.py's cache in step without either having to learn about groups.
-	 */
 	private const SETTING_MIRROR = [
 		'guest' => [
 			'max_file_size_mb'                => 'guest_max_file_size_mb',
@@ -53,7 +29,6 @@ final class GroupRepository
 		],
 	];
 
-	/** All groups with a live member count, system groups first, then default, then alphabetical. */
 	public static function all(): array
 	{
 		$pdo = Database::getInstance();
@@ -63,7 +38,6 @@ final class GroupRepository
 		$g = Database::table('groups');
 		$u = Database::table('users');
 		try {
-			// Role-bound/system groups first, then the operator-created plan groups.
 			$sql = "SELECT g.*,
 					 (SELECT COUNT(*) FROM `{$u}` uu WHERE uu.group_id = g.id) AS members,
 					 (SELECT COUNT(*) FROM `{$u}` su
@@ -93,7 +67,6 @@ final class GroupRepository
 		}
 	}
 
-	/** A system group by its slug ('guest' / 'user' / 'moderator'). */
 	public static function getBySlug(string $slug): ?array
 	{
 		$pdo = Database::getInstance();
@@ -118,7 +91,6 @@ final class GroupRepository
 		}
 		$g = Database::table('groups');
 		try {
-			// Anonymous and role-bound groups are never account-plan fallbacks.
 			$row = $pdo->query("SELECT * FROM `{$g}` WHERE `is_default` = 1 AND (`slug` IS NULL OR `slug` NOT IN ('guest', 'moderator')) ORDER BY `id` ASC LIMIT 1")->fetch(PDO::FETCH_ASSOC);
 			if (!$row) {
 				$row = $pdo->query("SELECT * FROM `{$g}` WHERE (`slug` IS NULL OR `slug` NOT IN ('guest', 'moderator')) ORDER BY `id` ASC LIMIT 1")->fetch(PDO::FETCH_ASSOC);
@@ -129,15 +101,7 @@ final class GroupRepository
 		}
 	}
 
-	/**
-	 * Resolve the effective group for a registered user: their assigned group, or
-	 * the default group when group_id is NULL or points at a deleted group.
-	 *
-	 * pt 9: an assignment bought through a plan carries `group_expires_at`. A lapsed one is
-	 * dropped here, on the next read — so a subscription ends on time without anything having
-	 * to run on a schedule, and a cron that never fires cannot leave paid access standing.
-	 * The row is cleared as well as ignored, so the state on disk matches what is enforced.
-	 */
+	// A plan that has run out is dropped here, on the next read, so nothing has to run on a schedule.
 	public static function forUser(int $userId): ?array
 	{
 		$pdo = Database::getInstance();
@@ -153,13 +117,6 @@ final class GroupRepository
 			$expires = isset($row['group_expires_at']) ? (int) $row['group_expires_at'] : 0;
 
 			if ($gid && $expires > 0 && $expires <= time()) {
-				// pt 6: retention restarts here. The plan ended now, so the default group's
-				// clock starts now — not at the upload date, which for a long-standing account
-				// would mean everything disappearing on the day the subscription lapsed.
-				//
-				// This is a CAS, not a blind UPDATE. A payment may have extended or replaced
-				// the assignment between the SELECT above and this write; clearing by id alone
-				// would then erase access which has just been paid for.
 				$clear = $pdo->prepare(
 					"UPDATE `{$users}`
 					 SET `group_id` = NULL, `group_expires_at` = NULL, `group_changed_at` = ?,
@@ -169,20 +126,15 @@ final class GroupRepository
 				$clear->execute([time(), $userId, (int) $gid, $expires]);
 				if ($clear->rowCount() === 1) {
 					Database::logAudit('plan_expired', 'user #' . $userId . ', group #' . (int) $gid, $userId);
-					// This is the moment the account's limits actually change, so it is the
-					// moment to say so. Keyed on the expiry timestamp: whichever request trips
-					// the CAS first announces it; every other request loses the CAS.
 					$expiredGroup = self::getById((int) $gid);
 					Notifications::send($userId, 'plan.expired', [
 						'subject' => (string) ($expiredGroup['name'] ?? ''),
 						'group' => 'plan.expired:' . $expires,
 						'once' => true,
-						'link' => (defined('APP_URL') ? APP_URL : '') . '/premium',
+						'link' => filehostUrl('/premium'),
 					]);
 					$gid = null;
 				} else {
-					// A concurrent grant won. Resolve the fresh assignment instead of using
-					// the stale expired snapshot read above.
 					$stmt->execute([$userId]);
 					$fresh = $stmt->fetch(PDO::FETCH_ASSOC) ?: [];
 					$gid = $fresh['group_id'] ?? null;
@@ -201,12 +153,6 @@ final class GroupRepository
 		}
 	}
 
-	/**
-	 * Resolve the role-bound Moderator system group.
-	 *
-	 * Unlike forUser(), this group never expires. It is an additive permission and limit source
-	 * for every moderator, independent from the account's plan group.
-	 */
 	public static function staffForUser(int $userId): ?array
 	{
 		$pdo = Database::getInstance();
@@ -232,8 +178,6 @@ final class GroupRepository
 
 	private static function betterUnlimitedLimit(int $primary, int $staff): int
 	{
-		// Zero means unlimited (or the installation-wide maximum for per-file size), so it is
-		// always at least as good as a finite group value.
 		if ($primary <= 0 || $staff <= 0) {
 			return 0;
 		}
@@ -250,12 +194,6 @@ final class GroupRepository
 		][$period] ?? (7 * 86400);
 	}
 
-	/**
-	 * Merge a plan/default group with the role-bound Moderator group.
-	 *
-	 * Finite limits choose the larger allowance. Zero is unlimited. Transfer allowances with
-	 * different periods are compared as bytes/second and keep the winning period verbatim.
-	 */
 	public static function mergeLimits(?array $primary, ?array $staff): ?array
 	{
 		if (!$primary) {
@@ -270,9 +208,10 @@ final class GroupRepository
 			if ($field === 'transfer_quota_bytes') {
 				continue;
 			}
+			$inherited = $field === 'max_files_per_session' ? self::filesPerSessionFor(null, true) : 0;
 			$effective[$field] = self::betterUnlimitedLimit(
-				max(0, (int) ($primary[$field] ?? 0)),
-				max(0, (int) ($staff[$field] ?? 0))
+				max(0, (int) ($primary[$field] ?? 0)) ?: $inherited,
+				max(0, (int) ($staff[$field] ?? 0)) ?: $inherited
 			);
 		}
 
@@ -304,19 +243,11 @@ final class GroupRepository
 		return $effective;
 	}
 
-	/** Effective account limits, preserving forUser() as the raw plan/default identity. */
 	public static function effectiveForUser(int $userId): ?array
 	{
 		return self::mergeLimits(self::forUser($userId), self::staffForUser($userId));
 	}
 
-	/**
-	 * How many files one upload session (one upload token) may take — the cap the upload server
-	 * applies (upload_server.py, reserve_upload_slot): the group's `max_files_per_session`, or,
-	 * where the group leaves it at 0, the flat per-session setting for signed-in accounts or
-	 * for guests. 0 = no cap. The plans page, the upload page and the session line all ask here,
-	 * so none of them promises a number the upload server does not apply.
-	 */
 	public static function filesPerSessionFor(?array $group, bool $signedIn): int
 	{
 		$own = max(0, (int) ($group['max_files_per_session'] ?? 0));
@@ -329,7 +260,13 @@ final class GroupRepository
 		));
 	}
 
-	/** filesPerSessionFor() for one uploader: an account (its effective group) or a guest. */
+	public static function maxFileSizeMb(?array $group): int
+	{
+		$site = max(1, (int) Database::getSetting('system_max_file_size_mb', 5120));
+		$own = max(0, (int) ($group['max_file_size_mb'] ?? 0));
+		return $own > 0 ? min($own, $site) : $site;
+	}
+
 	public static function filesPerSession(?int $userId): int
 	{
 		if ($userId !== null && $userId > 0) {
@@ -338,12 +275,11 @@ final class GroupRepository
 		return self::filesPerSessionFor(self::getBySlug('guest'), false);
 	}
 
-	/** Create (id = null) or update a group. Returns ['success'=>bool, 'id'=>int] or an error. */
 	public static function save(?int $id, array $data): array
 	{
 		$pdo = Database::getInstance();
 		if (!$pdo) {
-			return ['success' => false, 'error' => 'Database error'];
+			return ['success' => false, 'error' => __('api.db_error')];
 		}
 		$g = Database::table('groups');
 
@@ -366,29 +302,21 @@ final class GroupRepository
 			$quotaPeriod = 'week';
 		}
 
-		// pt 6: retention. Not a LIMIT_FIELD because -1 is meaningful here (never delete) and
-		// those are clamped at 0. Capped at 100 years so a typo cannot overflow the date maths.
 		$retention = (int) ($data['auto_delete_days'] ?? 0);
 		$retention = $retention < 0 ? self::RETENTION_NEVER : min($retention, 36500);
 
-		// No group may raise a per-file limit above the system-wide cap — the check the old
-		// Settings → Limity tab used to run, now that groups are where limits are entered.
-		// 0 means "use the system max", so it is always fine.
 		$systemMax = (int) Database::getSetting('system_max_file_size_mb', 5120);
 		if ($v['max_file_size_mb'] > $systemMax) {
 			return ['success' => false, 'error' => __('api.group_over_system', ['system' => $systemMax])];
 		}
 
 		$isDefault = !empty($data['is_default']) ? 1 : 0;
+		$formerDefault = $isDefault ? self::getDefault() : null;
 
-		// Permissions arrive as an array of keys; normalize() drops unknown ones and any whose
-		// parent permission is missing, so what lands in the DB is always self-consistent.
 		$perms = $data['permissions'] ?? [];
 		if (is_string($perms)) {
 			$perms = explode(',', $perms);
 		}
-		// The guest group is for people without an account — permissions would have nothing to
-		// attach to, so it never carries any.
 		$isGuest = ($existing['slug'] ?? null) === 'guest';
 		$isModerator = ($existing['slug'] ?? null) === 'moderator';
 		if ($isModerator) {
@@ -407,11 +335,12 @@ final class GroupRepository
 				$sql = "UPDATE `{$g}` SET `name`=?, `max_file_size_mb`=?, `max_files_per_session`=?, `storage_quota_mb`=?,
 						`limit_upload`=?, `limit_download`=?, `concurrent_downloads`=?, `concurrent_connections_per_file`=?,
 						`transfer_quota_bytes`=?, `transfer_quota_period`=?,
-						`auto_delete_days`=?, `permissions`=? WHERE `id`=?";
+						`auto_delete_days`=?, `retention_since`=?, `permissions`=? WHERE `id`=?";
 				$pdo->prepare($sql)->execute([
 					$name, $v['max_file_size_mb'], $v['max_files_per_session'], $v['storage_quota_mb'],
 					$v['limit_upload'], $v['limit_download'], $v['concurrent_downloads'], $v['concurrent_connections_per_file'],
-					$v['transfer_quota_bytes'], $quotaPeriod, $retention, $permissions, $id,
+					$v['transfer_quota_bytes'], $quotaPeriod, $retention,
+					self::retentionSince($existing, $retention), $permissions, $id,
 				]);
 				$gid = $id;
 			} else {
@@ -426,14 +355,14 @@ final class GroupRepository
 				$gid = (int) $pdo->lastInsertId();
 			}
 
-			// Enforce exactly one default group. Unchecking on the current default is ignored
-			// (something must stay default), so switching happens by marking another group default.
-			// Anonymous and role-bound groups can never become account-plan defaults.
 			if ($isDefault && !$isGuest && !$isModerator) {
 				$pdo->prepare("UPDATE `{$g}` SET `is_default` = IF(`id` = ?, 1, 0) WHERE `slug` IS NULL OR `slug` NOT IN ('guest', 'moderator')")->execute([$gid]);
+				if ((int) ($formerDefault['id'] ?? 0) !== $gid
+					&& Retention::tightened(self::retentionDays($formerDefault), self::retentionDays(['auto_delete_days' => $retention]))) {
+					$pdo->prepare("UPDATE `{$g}` SET `retention_since` = ? WHERE `id` = ?")->execute([time(), $gid]);
+				}
 			}
 
-			// Keep the flat settings that PHP's constants and the Python server read in step.
 			if (!empty($existing['slug'])) {
 				self::syncSystemSettings((string) $existing['slug'], $v);
 			}
@@ -444,10 +373,6 @@ final class GroupRepository
 		}
 	}
 
-	/**
-	 * Mirror a system group's limits into the flat settings keys the rest of the stack reads
-	 * (config.php constants, FileManager's concurrency check, upload_server.py's cache).
-	 */
 	private static function syncSystemSettings(string $slug, array $limits): void
 	{
 		$map = self::SETTING_MIRROR[$slug] ?? null;
@@ -460,11 +385,61 @@ final class GroupRepository
 		Database::invalidateSettingsCache();
 	}
 
+	/** @return list<int> */
+	public static function paidMembers(int $id): array
+	{
+		$pdo = Database::getInstance();
+		if (!$pdo) {
+			return [];
+		}
+		$stmt = $pdo->prepare('SELECT `id` FROM `' . Database::table('users') . '` WHERE `group_id` = ? AND `group_expires_at` > ?');
+		$stmt->execute([$id, time()]);
+		return array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN));
+	}
+
+	public static function deletionRefusal(?array $group): ?string
+	{
+		if (!$group) {
+			return __('api.group_missing');
+		}
+		if ((int) ($group['is_system'] ?? 0) === 1) {
+			return __('api.group_system_locked');
+		}
+		if ((int) $group['is_default'] === 1) {
+			return __('api.group_default_locked');
+		}
+		$pdo = Database::getInstance();
+		$id = (int) $group['id'];
+		$sold = $pdo->prepare('SELECT `name` FROM `' . Database::table('plans') . '` WHERE `group_id` = ? AND `enabled` = 1 ORDER BY `id`');
+		$sold->execute([$id]);
+		$plans = $sold->fetchAll(PDO::FETCH_COLUMN);
+		if ($plans !== []) {
+			return __('api.group_sold', ['plans' => implode(', ', $plans)]);
+		}
+		$inFlight = $pdo->prepare(
+			"SELECT 1 FROM `" . Database::table('payments') . "` pay
+			 LEFT JOIN `" . Database::table('plans') . "` pl ON pl.`id` = pay.`plan_id`
+			 WHERE pay.`granted_at` IS NULL AND pay.`status` IN (?, ?, ?)
+			   AND (pl.`group_id` = ?
+			        OR JSON_UNQUOTE(JSON_EXTRACT(pay.`product_snapshot`, '$.product.group_id')) = ?)
+			 LIMIT 1"
+		);
+		$inFlight->execute([
+			PaymentRepository::NEW,
+			PaymentRepository::PENDING,
+			PaymentRepository::PROCESSING,
+			$id,
+			(string) $id,
+		]);
+		return $inFlight->fetchColumn() ? __('api.group_has_pending_payments') : null;
+	}
+
+	/** @return array{success: bool, error?: string, paid_members?: list<int>} */
 	public static function delete(int $id): array
 	{
 		$pdo = Database::getInstance();
 		if (!$pdo) {
-			return ['success' => false, 'error' => 'Database error'];
+			return ['success' => false, 'error' => __('api.db_error')];
 		}
 		$g = Database::table('groups');
 		$u = Database::table('users');
@@ -475,51 +450,14 @@ final class GroupRepository
 			}
 			$lock = $pdo->prepare("SELECT * FROM `{$g}` WHERE `id` = ? FOR UPDATE");
 			$lock->execute([$id]);
-			$grp = $lock->fetch(PDO::FETCH_ASSOC);
-			if (!$grp) {
+			$refusal = self::deletionRefusal($lock->fetch(PDO::FETCH_ASSOC) ?: null);
+			if ($refusal !== null) {
 				if ($ownsTransaction) {
 					$pdo->rollBack();
 				}
-				return ['success' => false, 'error' => __('api.group_missing')];
+				return ['success' => false, 'error' => $refusal];
 			}
-			// Guest and User are structural: the app resolves guests and unassigned users to
-			// them, so there is no meaningful "deleted" state for either.
-			if ((int) ($grp['is_system'] ?? 0) === 1) {
-				if ($ownsTransaction) {
-					$pdo->rollBack();
-				}
-				return ['success' => false, 'error' => __('api.group_system_locked')];
-			}
-			if ((int) $grp['is_default'] === 1) {
-				if ($ownsTransaction) {
-					$pdo->rollBack();
-				}
-				return ['success' => false, 'error' => __('api.group_default_locked')];
-			}
-			// A paid order still in flight was priced to grant this group. Deleting it now would
-			// leave money taken for something that can no longer be delivered.
-			$inFlight = $pdo->prepare(
-				"SELECT 1 FROM `" . Database::table('payments') . "` pay
-				 LEFT JOIN `" . Database::table('plans') . "` pl ON pl.`id` = pay.`plan_id`
-				 WHERE pay.`granted_at` IS NULL AND pay.`status` IN (?, ?, ?)
-				   AND (pl.`group_id` = ?
-				        OR JSON_UNQUOTE(JSON_EXTRACT(pay.`product_snapshot`, '$.product.group_id')) = ?)
-				 LIMIT 1"
-			);
-			$inFlight->execute([
-				PaymentRepository::NEW,
-				PaymentRepository::PENDING,
-				PaymentRepository::PROCESSING,
-				$id,
-				(string) $id,
-			]);
-			if ($inFlight->fetchColumn()) {
-				if ($ownsTransaction) {
-					$pdo->rollBack();
-				}
-				return ['success' => false, 'error' => __('api.group_has_pending_payments')];
-			}
-			// Reassign members to NULL → they resolve to the default group.
+			$paid = self::paidMembers($id);
 			$pdo->prepare(
 				"UPDATE `{$u}`
 				 SET `group_id` = NULL, `group_expires_at` = NULL, `group_changed_at` = ?,
@@ -533,7 +471,7 @@ final class GroupRepository
 			if ($ownsTransaction) {
 				$pdo->commit();
 			}
-			return ['success' => true];
+			return ['success' => true, 'paid_members' => $paid];
 		} catch (Throwable $e) {
 			if (isset($ownsTransaction) && $ownsTransaction && $pdo->inTransaction()) {
 				$pdo->rollBack();
@@ -542,13 +480,7 @@ final class GroupRepository
 		}
 	}
 
-	/**
-	 * Assign a user to a group (null = clear → resolves to default). Rejects unknown groups.
-	 *
-	 * pt 6: stamps `group_changed_at` when the assignment actually changes, because retention
-	 * counts from that moment. Re-saving the same group is not a change and must not restart
-	 * the clock, or repeatedly pressing Save would keep files alive indefinitely.
-	 */
+	// Only a real change moves group_changed_at, because retention counts from it.
 	public static function assignUser(int $userId, ?int $groupId): bool
 	{
 		$pdo = Database::getInstance();
@@ -565,7 +497,6 @@ final class GroupRepository
 				$groupStmt = $pdo->prepare("SELECT `id`, `slug` FROM `{$groups}` WHERE `id` = ? FOR UPDATE");
 				$groupStmt->execute([$groupId]);
 				$grp = $groupStmt->fetch(PDO::FETCH_ASSOC);
-				// Guest is anonymous-only; Moderator is assigned by role, not as a plan group.
 				if (!$grp || in_array(($grp['slug'] ?? null), ['guest', 'moderator'], true)) {
 					if ($ownsTransaction) {
 						$pdo->rollBack();
@@ -597,8 +528,6 @@ final class GroupRepository
 				return true;
 			}
 			if ($before === $groupId) {
-				// A manual assignment means "until changed by an operator", not "until the
-				// expiry left behind by a previous paid plan".
 				$pdo->prepare(
 					"UPDATE `{$users}` SET `group_expires_at` = NULL,
 					 `group_payment_ext_order_id` = NULL WHERE `id` = ?"
@@ -623,15 +552,14 @@ final class GroupRepository
 		}
 	}
 
-	/**
-	 * How long a group keeps its members' files, in days (pt 6). 0 = forever.
-	 *
-	 * Three states live in one column, so the operator can express all of "same as everyone
-	 * else", "shorter/longer than everyone else" and "never" without a second control:
-	 *   -1 → never delete, whatever the installation default says (what a premium tier sells);
-	 *    0 → follow the installation default in Settings → Storage (`auto_delete_days`);
-	 *    N → this group's own retention.
-	 */
+	private static function retentionSince(array $group, int $newDays): ?int
+	{
+		if (Retention::tightened(self::retentionDays($group), self::retentionDays(['auto_delete_days' => $newDays]))) {
+			return time();
+		}
+		return isset($group['retention_since']) ? (int) $group['retention_since'] : null;
+	}
+
 	public static function retentionDays(?array $group): int
 	{
 		$raw = (int) ($group['auto_delete_days'] ?? 0);
@@ -642,30 +570,5 @@ final class GroupRepository
 			return $raw;
 		}
 		return max(0, (int) Database::getSetting('auto_delete_days', 0));
-	}
-
-	/**
-	 * Retention per group id for the whole install, plus the two fallbacks the sweep needs:
-	 * `guest` (files with no owner) and `default` (accounts whose group_id is NULL).
-	 *
-	 * @return array{groups: array<int,int>, guest: int, default: int, moderator: int} days; 0 = keep forever
-	 */
-	public static function retentionMap(): array
-	{
-		$out = ['groups' => [], 'guest' => 0, 'default' => 0, 'moderator' => 0];
-		foreach (self::all() as $g) {
-			$days = self::retentionDays($g);
-			$out['groups'][(int) $g['id']] = $days;
-			if (($g['slug'] ?? null) === 'guest') {
-				$out['guest'] = $days;
-			}
-			if ((int) ($g['is_default'] ?? 0) === 1 && ($g['slug'] ?? null) !== 'guest') {
-				$out['default'] = $days;
-			}
-			if (($g['slug'] ?? null) === 'moderator') {
-				$out['moderator'] = $days;
-			}
-		}
-		return $out;
 	}
 }

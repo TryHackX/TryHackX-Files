@@ -1,17 +1,13 @@
 #!/usr/bin/env bash
-# GitHub Actions error annotations for the Docker smoke.
-#
-# A job log on GitHub can only be read while signed in, but the annotations a run produces
-# are public: GET /repos/{owner}/{repo}/check-runs/{id}/annotations answers without a token.
-# So every smoke failure is also emitted as an `::error` workflow command - what was checked,
-# what was expected, what came back, and a filtered tail of the container logs.
+# GitHub Actions error annotations for the Docker smoke: a job log can be read only while signed in, the
+# annotations of a run are public.
 #
 # Source it for the functions, or run it:
 #   gh-annotate.sh error "<title>" "<message>" [file] [line]
 #   gh-annotate.sh logs  "<title>" [compose service...]
 #
-# Outside GitHub Actions nothing extra is printed. GitHub keeps at most 10 error
-# annotations per step, so callers emit one per failure plus one log tail.
+# Outside GitHub Actions nothing is printed. GitHub keeps at most 10 error annotations per step, so callers emit
+# one per failure and one with the end of the log.
 
 GH_ANNOTATION_MAX_CHARS=3500
 
@@ -44,7 +40,9 @@ gh_annotate_error() {
       location+="line=${line},"
     fi
   fi
-  message="${message:0:${GH_ANNOTATION_MAX_CHARS}}"
+  if (( ${#message} > GH_ANNOTATION_MAX_CHARS )); then
+    message="…${message: -$((GH_ANNOTATION_MAX_CHARS - 1))}"
+  fi
   printf '::error %stitle=%s::%s\n' \
     "${location}" "$(gh_escape_property "${title}")" "$(gh_escape_data "${message}")"
 }
@@ -63,10 +61,6 @@ gh_annotate_compose_logs() {
     | tail -n 40 || true)"
   if [[ -z "${filtered}" ]]; then
     filtered="$(printf '%s\n' "${logs}" | tail -n 25)"
-  fi
-  # Keep the end of the tail, which is closest to the failure.
-  if (( ${#filtered} > GH_ANNOTATION_MAX_CHARS )); then
-    filtered="…${filtered: -${GH_ANNOTATION_MAX_CHARS}}"
   fi
   gh_annotate_error "${title}" "${filtered}"
 }

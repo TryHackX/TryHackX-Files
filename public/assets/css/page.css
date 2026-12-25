@@ -1,0 +1,105 @@
+.container {
+	position: relative;
+	z-index: 1;
+	max-width: 860px;
+	min-height: 100vh;
+	margin: 0 auto;
+	padding: 40px 20px 20px;
+}
+
+.page-card {
+	margin-bottom: 32px;
+	padding: 32px;
+	border: 1px solid var(--border);
+	border-radius: 16px;
+	background: var(--bg-card);
+}
+
+.page-card h1 {
+	margin-bottom: 20px;
+	padding-bottom: 16px;
+	border-bottom: 1px solid var(--border);
+	font-size: 1.5rem;
+	letter-spacing: -0.02em;
+}
+
+.page-card h1 i {
+	margin-right: 8px;
+	color: var(--accent-text);
+	font-size: 1.2rem;
+}
+
+.page-text {
+	color: var(--text-secondary);
+	line-height: 1.7;
+	overflow-wrap: anywhere;
+}
+
+.page-text :is(h2, h3, h4, h5) {
+	margin: 26px 0 8px;
+	color: var(--text);
+	font-size: 1.1rem;
+	line-height: 1.35;
+}
+
+.page-text :is(h3, h4, h5) {
+	font-size: 1rem;
+}
+
+.page-text > :first-child {
+	margin-top: 0;
+}
+
+.page-text :is(p, ul, ol) {
+	margin: 0 0 12px;
+}
+
+.page-text :is(ul, ol) {
+	padding-left: 22px;
+}
+
+.page-text li {
+	margin-bottom: 5px;
+}
+
+.page-text strong {
+	color: var(--text);
+}
+
+.page-text a {
+	color: var(--accent-text);
+	text-decoration: underline;
+	text-underline-offset: 3px;
+}
+
+.page-text code {
+	padding: 1px 6px;
+	border: 1px solid var(--border);
+	border-radius: 5px;
+	background: var(--bg-secondary);
+	font-size: 0.9em;
+}
+
+.page-text hr {
+	margin: 22px 0;
+	border: 0;
+	border-top: 1px solid var(--border);
+}
+
+.page-date {
+	margin-top: 24px;
+	padding-top: 14px;
+	border-top: 1px solid var(--border);
+	color: var(--text-muted);
+	font-size: 0.82rem;
+}
+
+@media (max-width: 600px) {
+	.container {
+		padding: 20px 16px;
+	}
+
+	.page-card {
+		padding: 22px 18px;
+	}
+}

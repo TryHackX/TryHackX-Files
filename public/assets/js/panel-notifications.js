@@ -2,7 +2,6 @@
     'use strict';
 
     const pageSize = 20;
-    let currentPage = 1;
     let currentFilter = 'all';
 
     const t = (key, params) => window.t(key, params);
@@ -35,13 +34,15 @@
         return icon;
     }
 
-    function toggle(className, checked) {
+    function toggle(className, checked, locked) {
         const label = document.createElement('label');
         label.className = 'lang-toggle';
         const input = document.createElement('input');
         input.type = 'checkbox';
         input.className = className;
         input.checked = Boolean(checked);
+        input.disabled = Boolean(locked);
+        if (locked) label.title = t('notif.locked');
         label.append(input, document.createElement('span'));
         return label;
     }
@@ -55,6 +56,11 @@
         const description = document.createElement('small');
         description.textContent = t(`notif.desc.${record.type}`);
         text.appendChild(description);
+        if (record.locked) {
+            const note = document.createElement('small');
+            note.append(iconElement('fa-lock'), document.createTextNode(` ${t('notif.locked')}`));
+            text.appendChild(note);
+        }
         wrapper.append(iconElement(record.icon), text);
         cell.appendChild(wrapper);
         return cell;
@@ -69,23 +75,20 @@
         return cell;
     }
 
-    function toggleCell(className, checked) {
+    function toggleCell(className, checked, locked = false) {
         const cell = document.createElement('td');
-        cell.appendChild(toggle(className, checked));
+        cell.appendChild(toggle(className, checked, locked));
         return cell;
     }
 
-    function renderPager(total) {
+    function renderPager(total, currentPage) {
         const holder = document.getElementById('notifPagination');
         if (!holder) return;
         const totalPages = Math.max(1, Math.ceil(total / pageSize));
         holder.replaceChildren();
         if (totalPages <= 1) return;
 
-        // "Page 2 of 5 (87 notifications)". The string used to be the bare noun, so the pager
-        // read "< notifications >" and both arrows had that noun as their name.
         const label = document.createElement('span');
-        label.className = 'pager-label';
         label.textContent = t('notif.pager_label', {
             page: currentPage,
             pages: totalPages,
@@ -108,27 +111,25 @@
         holder.append(previous, label, next);
     }
 
-    async function loadNotifications(page = currentPage) {
-        const holder = document.getElementById('notifPageList');
-        if (!holder) return;
-        currentPage = Math.max(1, Number.parseInt(page, 10) || 1);
-        try {
-            const response = await api().get('notifications', {
-                page: currentPage,
-                per_page: pageSize,
-                filter: currentFilter,
-            });
-            if (!response.success) throw new Error('failed');
-
+    const notificationList = window.FHPanelLists.createList({
+        key: 'notifications',
+        perPage: pageSize,
+        places: [['notifPageList']],
+        url: (page) => api().url('notifications', { page, per_page: pageSize, filter: currentFilter }),
+        rows: (data) => data.items,
+        draw(data, page) {
             const badge = document.getElementById('notifUnreadBadge');
             if (badge) {
-                badge.textContent = response.unread;
-                badge.style.display = response.unread ? '' : 'none';
+                badge.textContent = data.unread;
+                badge.style.display = data.unread ? '' : 'none';
             }
-            window.FHNotify?.setBadge(response.unread);
+            if (page === 1 && data.fresh) {
+                api().post('notification_seen', {}).then((seen) => { if (seen.success) window.FHNotify?.setBadge(0); }).catch(() => {});
+            }
 
-            if (response.items.length) {
-                holder.replaceChildren(...response.items.map((item) => {
+            const holder = document.getElementById('notifPageList');
+            if (data.items.length) {
+                holder.replaceChildren(...data.items.map((item) => {
                     const row = window.FHNotify.itemElement(item);
                     const remove = document.createElement('button');
                     remove.type = 'button';
@@ -145,57 +146,46 @@
                 empty.textContent = t('notif.empty');
                 holder.replaceChildren(empty);
             }
-            renderPager(Number(response.total) || 0);
-        } catch (_error) {
-            const error = document.createElement('div');
-            error.className = 'notif-empty';
-            error.textContent = t('common.connection_error');
-            holder.replaceChildren(error);
-        }
-    }
-
-    function goNotifPage(page) {
-        loadNotifications(page);
-    }
+            renderPager(Number(data.total) || 0, page);
+        },
+    });
+    const loadNotifications = (page) => notificationList.load(page);
 
     function setNotifFilter(filter) {
         currentFilter = String(filter || 'all');
         document.querySelectorAll('#notifFilter .range-btn').forEach((button) => {
-            button.classList.toggle('active', button.dataset.filter === currentFilter);
+            window.FHUi.press(button, button.dataset.filter === currentFilter);
         });
         loadNotifications(1);
     }
 
-    async function deleteNotification(event, id) {
+    async function changeList(action, payload) {
+        try {
+            const response = await api().post(action, payload);
+            if (!response.success) notify(response.error || t('common.error'), 'error');
+            loadNotifications();
+            return response;
+        } catch (_error) {
+            notify(t('common.connection_error'), 'error');
+            return { success: false };
+        }
+    }
+
+    function deleteNotification(event, id) {
         event?.preventDefault();
         event?.stopPropagation();
-        try {
-            await api().post('notification_delete', { ids: [id] });
-        } catch (_error) {
-            // Reloading below reconciles the UI with the server.
-        }
-        loadNotifications();
+        return changeList('notification_delete', { ids: [id] });
     }
 
     async function markAllNotificationsRead() {
-        try {
-            const response = await api().post('notification_read', { all: true });
-            if (response.success) window.FHNotify?.setBadge(0);
-        } catch (_error) {
-            notify(t('common.connection_error'), 'error');
-        }
-        loadNotifications();
+        const response = await changeList('notification_read', { all: true });
+        if (response.success) window.FHNotify?.setBadge(0);
     }
 
     function clearNotifications() {
         window.showConfirm(t('notif.clear'), t('notif.clear_confirm'), async () => {
-            try {
-                await api().post('notification_delete', { all: true });
-                window.FHNotify?.setBadge(0);
-            } catch (_error) {
-                notify(t('common.connection_error'), 'error');
-            }
-            loadNotifications(1);
+            const response = await changeList('notification_delete', { all: true, read_only: true });
+            if (response.success && !response.deleted) notify(t('notif.clear_none'), 'info');
         });
     }
 
@@ -203,7 +193,7 @@
         document.getElementById('notifPageList')?.addEventListener('click', (event) => {
             const row = event.target.closest?.('[data-id]');
             if (!row?.classList.contains('is-unread')) return;
-            row.classList.remove('is-unread');
+            window.FHNotify.markUnread(row, false);
             const badge = document.getElementById('notifUnreadBadge');
             if (badge) {
                 const left = Math.max(0, (Number.parseInt(badge.textContent, 10) || 0) - 1);
@@ -274,8 +264,8 @@
                 row.dataset.type = record.type;
                 row.append(
                     typeCell(record),
-                    toggleCell('np-app', record.app),
-                    record.mailable ? toggleCell('np-mail', record.mail) : unavailableCell(),
+                    toggleCell('np-app', record.app, record.locked),
+                    record.mailable ? toggleCell('np-mail', record.mail, record.locked) : unavailableCell(),
                 );
                 return row;
             }));
@@ -284,9 +274,17 @@
         }
     }
 
+    function loadedRows(bodyId, button) {
+        const rows = document.querySelectorAll('#' + bodyId + ' tr[data-type]');
+        if (!rows.length) notify(t('notif.not_loaded'), 'error', button);
+        return rows;
+    }
+
     async function saveNotificationPrefs(button = null) {
         const prefs = {};
-        document.querySelectorAll('#notifPrefsBody tr[data-type]').forEach((row) => {
+        const rows = loadedRows('notifPrefsBody', button);
+        if (!rows.length) return;
+        rows.forEach((row) => {
             const mail = row.querySelector('.np-mail');
             prefs[row.dataset.type] = {
                 app: Boolean(row.querySelector('.np-app')?.checked),
@@ -329,7 +327,9 @@
 
     async function saveNotificationDefaults(button = null) {
         const defaults = {};
-        document.querySelectorAll('#notifDefaultsBody tr[data-type]').forEach((row) => {
+        const rows = loadedRows('notifDefaultsBody', button);
+        if (!rows.length) return;
+        rows.forEach((row) => {
             const mail = row.querySelector('.nd-mail');
             defaults[row.dataset.type] = {
                 enabled: Boolean(row.querySelector('.nd-enabled')?.checked),
@@ -349,20 +349,39 @@
         }
     }
 
-    function sendNotificationBroadcast(button = null) {
-        const input = document.getElementById('notifBroadcastText');
-        const message = (input?.value || '').trim();
-        const channel = document.getElementById('notifBroadcastChannel')?.value || 'app';
-        const format = document.getElementById('notifBroadcastFormat')?.value || 'standard';
-        const subjectInput = document.getElementById('notifBroadcastSubject');
-        const bodyInput = document.getElementById('notifBroadcastEmailBody');
-        const subject = (subjectInput?.value || '').trim();
-        const emailBody = (bodyInput?.value || '').trim();
+    async function sendNotificationBroadcast(button = null) {
+        const value = (id) => (document.getElementById(id)?.value || '').trim();
+        const message = value('notifBroadcastText');
+        const channel = value('notifBroadcastChannel') || 'app';
+        const format = value('notifBroadcastFormat') || 'standard';
+        const subject = value('notifBroadcastSubject');
+        const emailBody = value('notifBroadcastEmailBody');
+        const problem = (key) => notify(t(key), 'error', button);
         if ((channel !== 'email' && !message)
             || (channel !== 'app' && (!subject || !emailBody))) {
-            notify(t('api.notif_bad_message'), 'error', button);
+            problem('api.notif_bad_message');
             return;
         }
+        let audience;
+        try {
+            audience = await api().get('admin_notification_audience');
+        } catch (_error) {
+            problem('common.connection_error');
+            return;
+        }
+        if (!audience.success) {
+            notify(audience.error || t('common.error'), 'error', button);
+            return;
+        }
+        if (channel === 'email' && !audience.mail) {
+            problem('notif.broadcast_nobody');
+            return;
+        }
+        const names = [
+            ...(channel === 'email' ? [] : [t('notif.broadcast_to_app', { n: audience.app })]),
+            ...(channel === 'app' ? [] : [t('notif.broadcast_to_mail', { n: audience.mail })]),
+        ];
+        const empty = (...ids) => ids.forEach((id) => { document.getElementById(id).value = ''; });
         window.showConfirm(t('notif.broadcast_title'), t('notif.broadcast_confirm'), async () => {
             try {
                 const response = await api().post('admin_notification_broadcast', {
@@ -372,39 +391,22 @@
                     subject,
                     email_body: emailBody,
                 });
-                if (response.success) {
-                    if (input) input.value = '';
-                    if (subjectInput) subjectInput.value = '';
-                    if (bodyInput) bodyInput.value = '';
-                    notify(t('notif.broadcast_done_channels', {
-                        app: response.appSent || 0,
-                        mail: response.emailQueued || 0,
-                    }), 'success', button);
-                    window.FHNotify?.refreshCount();
-                } else {
+                if (!response.success) {
                     notify(response.error || t('common.error'), 'error', button);
+                    return;
                 }
+                if (response.appSent) empty('notifBroadcastText');
+                if (response.emailQueued) empty('notifBroadcastSubject', 'notifBroadcastEmailBody');
+                notify(t('notif.broadcast_done_channels', {
+                    app: response.appSent || 0,
+                    mail: response.emailQueued || 0,
+                }), 'success', button);
+                window.FHNotify?.refreshCount();
             } catch (_error) {
-                notify(t('common.connection_error'), 'error', button);
+                problem('common.connection_error');
             }
-        });
+        }, { names, danger: false, icon: 'fa-paper-plane', confirmLabel: t('notif.broadcast_send') });
     }
 
-    const publicApi = {
-        loadNotifications,
-        goNotifPage,
-        setNotifFilter,
-        deleteNotification,
-        markAllNotificationsRead,
-        clearNotifications,
-        bindActions,
-        bindHistoryRead,
-        loadNotificationPrefs,
-        saveNotificationPrefs,
-        loadNotificationDefaults,
-        saveNotificationDefaults,
-        sendNotificationBroadcast,
-    };
-    window.FHPanelNotifications = publicApi;
-    Object.assign(window, publicApi);
+    window.FHPanelNotifications = Object.freeze({ bindActions, loadNotifications, loadNotificationPrefs, loadNotificationDefaults });
 }());

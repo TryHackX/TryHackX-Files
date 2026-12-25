@@ -1,12 +1,5 @@
 <?php
 
-/**
- * FileManager::browse() — the single listing path behind the all-files browser.
- *
- * Covers the advanced filter set (pt 9) and the owner join (pt 10). Authorisation is *not*
- * exercised here: browse() trusts its caller, and FileController is what strips filters the
- * session may not use (see PermissionsTest for those rules).
- */
 final class FileBrowseTest extends RepoTestCase
 {
 	private int $aliceId;
@@ -40,29 +33,27 @@ final class FileBrowseTest extends RepoTestCase
 			'original_name' => 'photo.jpg', 'mime_type' => 'image/jpeg',
 			'size' => 2 * 1024 * 1024, 'downloads' => 5, 'uploaded_at' => $now - $day, 'uploaded_ip' => '10.0.0.2',
 		]);
-		// A guest upload — no owner account behind it.
 		$this->insertFile('fguest', null, [
 			'original_name' => 'anon.pdf', 'mime_type' => 'application/pdf',
 			'size' => 4096, 'downloads' => 0, 'uploaded_at' => $now - (30 * $day), 'uploaded_ip' => '10.0.0.3',
 		]);
 	}
 
-	/** Ids returned for a given filter set, for terse assertions. */
 	private function ids(array $filters, array $opts = []): array
 	{
-		$res = FileManager::browse(array_merge(['per_page' => 100, 'filters' => $filters], $opts));
+		$res = FileBrowser::browse(array_merge(['per_page' => 100, 'filters' => $filters], $opts));
 		return array_map(fn($f) => $f['id'], $res['files']);
 	}
 
 	public function testUnfilteredListsEverything(): void
 	{
-		$res = FileManager::browse(['per_page' => 100]);
+		$res = FileBrowser::browse(['per_page' => 100]);
 		$this->assertSame(4, $res['total']);
 	}
 
 	public function testOwnerIsJoinedAndGuestsHaveNone(): void
 	{
-		$res = FileManager::browse(['per_page' => 100]);
+		$res = FileBrowser::browse(['per_page' => 100]);
 		$byId = [];
 		foreach ($res['files'] as $f) {
 			$byId[$f['id']] = $f;
@@ -98,7 +89,6 @@ final class FileBrowseTest extends RepoTestCase
 	public function testOwnerFilterIncludingGuests(): void
 	{
 		$this->assertEqualsCanonicalizing(['fsmall', 'fbig'], $this->ids(['users' => [$this->aliceId]]));
-		// 0 stands for "uploaded by a guest".
 		$this->assertSame(['fguest'], $this->ids(['users' => [0]]));
 		$this->assertEqualsCanonicalizing(
 			['fbob', 'fguest'],
@@ -125,11 +115,6 @@ final class FileBrowseTest extends RepoTestCase
 		$this->assertSame(['fbig'], $this->ids([], ['search' => 'fbig']));
 	}
 
-	/**
-	 * The owner and the IP are other people's data, so the term only reaches them when the
-	 * caller says the session may see them. Without the flags, a group denied the owner column
-	 * could still confirm who uploaded what by searching for a name and watching rows appear.
-	 */
 	public function testSearchReachesOwnerAndIpOnlyWhenAllowed(): void
 	{
 		$this->assertSame([], $this->ids([], ['search' => 'alice']));
@@ -144,7 +129,6 @@ final class FileBrowseTest extends RepoTestCase
 
 	public function testFiltersCombineWithAnd(): void
 	{
-		// alice's files that are also over 10 MiB — only the video qualifies.
 		$this->assertSame(
 			['fbig'],
 			$this->ids(['users' => [$this->aliceId], 'size_min' => 10 * 1024 * 1024])
@@ -153,7 +137,7 @@ final class FileBrowseTest extends RepoTestCase
 
 	public function testSortByOwner(): void
 	{
-		$res = FileManager::browse(['per_page' => 100, 'sort' => 'owner', 'order' => 'ASC']);
+		$res = FileBrowser::browse(['per_page' => 100, 'sort' => 'owner', 'order' => 'ASC']);
 		$owners = array_values(array_filter(array_map(fn($f) => $f['owner'], $res['files'])));
 		$sorted = $owners;
 		sort($sorted);
@@ -162,7 +146,7 @@ final class FileBrowseTest extends RepoTestCase
 
 	public function testSortByUploadIp(): void
 	{
-		$res = FileManager::browse(['per_page' => 100, 'sort' => 'uploaded_ip', 'order' => 'ASC']);
+		$res = FileBrowser::browse(['per_page' => 100, 'sort' => 'uploaded_ip', 'order' => 'ASC']);
 		$ips = array_map(static fn(array $file): string => (string) $file['uploadedIP'], $res['files']);
 		$sorted = $ips;
 		sort($sorted, SORT_STRING);
@@ -174,7 +158,7 @@ final class FileBrowseTest extends RepoTestCase
 		$pdo = Database::getInstance();
 		$table = Database::table('files');
 		$pdo->exec("UPDATE `{$table}` SET `downloads` = 7 WHERE `id` IN ('fsmall', 'fbob')");
-		$res = FileManager::browse([
+		$res = FileBrowser::browse([
 			'per_page' => 100,
 			'sorts' => ['downloads' => 'DESC', 'size' => 'ASC'],
 		]);
@@ -185,8 +169,7 @@ final class FileBrowseTest extends RepoTestCase
 
 	public function testUnknownSortFallsBackInsteadOfReachingSql(): void
 	{
-		// A sort key that isn't whitelisted must not blow up or be interpolated.
-		$res = FileManager::browse(['per_page' => 100, 'sort' => 'size`; DROP TABLE x; --']);
+		$res = FileBrowser::browse(['per_page' => 100, 'sort' => 'size`; DROP TABLE x; --']);
 		$this->assertSame(4, $res['total']);
 	}
 
@@ -202,52 +185,45 @@ final class FileBrowseTest extends RepoTestCase
 		$this->assertSame(['fbob'], $this->ids(['sharing' => ['onetime']]));
 		$this->assertSame(['fbig'], $this->ids(['sharing' => ['expired']]));
 		$this->assertSame(['fguest'], $this->ids(['sharing' => ['public']]));
-		// Several states are OR-ed together within the sharing filter.
 		$this->assertEqualsCanonicalizing(['fsmall', 'fbob'], $this->ids(['sharing' => ['password', 'onetime']]));
 	}
 
 	public function testInactiveFilterCountsNeverDownloadedFromUpload(): void
 	{
-		// A recent download keeps a file out of the "inactive for 5 days" set.
-		$this->insertTraffic('10.0.0.1', 100, 'download', 'fbig', $this->aliceId);
+		$day = 86400;
+		$this->insertFile('embedded', null, ['uploaded_at' => time() - 100 * $day]);
+		$this->insertFile('zipped', null, ['uploaded_at' => time() - 100 * $day, 'last_download_at' => time() - 2 * $day]);
+		$this->insertFile('forgotten', null, ['uploaded_at' => time() - 100 * $day, 'last_download_at' => time() - 60 * $day]);
+		FileStreamer::countEmbed('embedded');
 
 		$inactive = $this->ids(['inactive_days' => 5]);
-		$this->assertNotContains('fbig', $inactive, 'a just-downloaded file is active');
+		$this->assertNotContains('embedded', $inactive, 'a picture shown a moment ago on another site');
+		$this->assertNotContains('zipped', $inactive);
+		$this->assertContains('forgotten', $inactive);
 		$this->assertContains('fguest', $inactive, 'never downloaded, uploaded 30 days ago');
 		$this->assertNotContains('fbob', $inactive, 'uploaded yesterday');
+		$this->assertSame(['forgotten'], $this->ids(['inactive_days' => 50]), 'further back than the detailed log');
 	}
 
-	/**
-	 * C-F12: the filter reads the per-download log, which the cleanup job folds into daily
-	 * totals without file ids after traffic_detail_days. Within that window its answer is the
-	 * same before and after the fold; beyond it a file downloaded since would look never
-	 * downloaded, which is why the list API refuses longer periods (DomainHttpTest).
-	 */
-	public function testInactiveFilterWithinTheDetailWindowSurvivesTheFold(): void
+	public function testBothListsDescribeTheLinkTheSameWay(): void
 	{
-		$this->truncate('traffic_daily');
-		$day = 86400;
-		$this->insertFile('fold20', null, ['uploaded_at' => time() - 100 * $day]);
-		$this->insertFile('fold40', null, ['uploaded_at' => time() - 100 * $day]);
-		$this->insertTraffic('198.51.100.9', 123, 'download', 'fold20', null, time() - 20 * $day);
-		$this->insertTraffic('198.51.100.9', 123, 'download', 'fold40', null, time() - 40 * $day);
-
-		$before = $this->ids(['inactive_days' => 30]);
-		TrafficRepository::aggregateAndPrune(30, 730);
-		$after = $this->ids(['inactive_days' => 30]);
-		$this->assertSame($before, $after);
-		$this->assertNotContains('fold20', $after, 'downloaded 20 days ago');
-		$this->assertContains('fold40', $after, 'last downloaded 40 days ago');
+		$this->insertFile('capped', $this->aliceId, ['max_downloads' => 5, 'on_limit_action' => 'delete', 'expires_at' => 99]);
+		$all = array_column(FileBrowser::browse(['per_page' => 100])['files'], null, 'id')['capped'];
+		$own = array_column(FileBrowser::browse(['owner_id' => $this->aliceId, 'owner_fields' => true, 'per_page' => 100])['files'], null, 'id')['capped'];
+		foreach (['downloads', 'expiresAt', 'maxDownloads', 'hasPassword', 'oneTime', 'consumed', 'onLimitAction'] as $field) {
+			$this->assertSame($own[$field], $all[$field], $field);
+		}
+		$this->assertSame('delete', $all['onLimitAction']);
 	}
 
 	public function testPagingReportsFullTotal(): void
 	{
-		$res = FileManager::browse(['per_page' => 5, 'page' => 1]);
+		$res = FileBrowser::browse(['per_page' => 5, 'page' => 1]);
 		$this->assertSame(4, $res['total']);
 		$this->assertCount(4, $res['files']);
 
-		$page1 = FileManager::browse(['per_page' => 2, 'page' => 1]);
-		$page2 = FileManager::browse(['per_page' => 2, 'page' => 2]);
+		$page1 = FileBrowser::browse(['per_page' => 2, 'page' => 1]);
+		$page2 = FileBrowser::browse(['per_page' => 2, 'page' => 2]);
 		$this->assertSame(4, $page1['total']);
 		$this->assertCount(2, $page1['files']);
 		$this->assertCount(2, $page2['files']);
@@ -259,14 +235,22 @@ final class FileBrowseTest extends RepoTestCase
 
 	public function testDeadFilterFindsRowsWithNoBytesOnDisk(): void
 	{
-		// None of these fixtures have an upload directory, so every row is "dead".
-		$res = FileManager::browse(['per_page' => 100, 'filters' => ['dead' => 1]]);
-		$this->assertSame(4, $res['total']);
+		$this->insertFile('falive', $this->aliceId, ['original_name' => 'alive.bin', 'size' => 5]);
+		mkdir(UPLOADS_DIR . '/falive', 0700, true);
+		file_put_contents(UPLOADS_DIR . '/falive/alive.bin', 'bytes');
+		try {
+			$res = FileBrowser::browse(['per_page' => 100, 'filters' => ['dead' => 1]]);
+			$this->assertSame(4, $res['total']);
+			$this->assertNotContains('falive', array_column($res['files'], 'id'));
+			$this->assertSame(5, FileBrowser::browse(['per_page' => 100])['total']);
+		} finally {
+			self::removeTree(UPLOADS_DIR . '/falive');
+		}
 	}
 
 	public function testFacetsReportRealValues(): void
 	{
-		$facets = FileManager::browseFacets();
+		$facets = FileBrowser::browseFacets();
 
 		$owners = [];
 		foreach ($facets['users'] as $u) {
@@ -282,5 +266,35 @@ final class FileBrowseTest extends RepoTestCase
 		$exts = array_column($facets['extensions'], 'count', 'ext');
 		$this->assertSame(1, $exts['pdf']);
 		$this->assertSame(1, $exts['mp4']);
+	}
+
+	public function testPercentAndUnderscoreMeanThemselves(): void
+	{
+		foreach (['a_b.txt', 'axb.txt', '100%.txt', '100x.txt', 'wow!.txt'] as $i => $name) {
+			$this->insertFile('like' . $i, $this->aliceId, ['original_name' => $name]);
+		}
+		$this->assertSame(['like0'], $this->ids([], ['search' => 'a_b']));
+		$this->assertSame(['like2'], $this->ids([], ['search' => '%']));
+		$this->assertSame(['like4'], $this->ids([], ['search' => 'w!']));
+		$this->assertSame([], $this->ids(['mime' => 'image%']));
+	}
+
+	public function testAListCutAtItsLimitSaysSoAndTheDateFilterReachesTheRest(): void
+	{
+		$this->truncate('files');
+		$rows = FileBrowser::LIST_CAP + 1;
+		$table = Database::table('files');
+		foreach (array_chunk(range(1, $rows), 1000) as $numbers) {
+			Database::getInstance()->exec(
+				"INSERT INTO `{$table}` (`id`, `original_name`, `mime_type`, `size`, `uploaded_at`, `uploaded_ip`, `user_id`, `delete_token`) VALUES "
+				. implode(', ', array_map(fn(int $n): string => "('c{$n}', 'n{$n}', 'text/plain', 1, {$n}, '', {$this->aliceId}, 'x')", $numbers))
+			);
+		}
+		$mine = FileBrowser::browse(['owner_id' => $this->aliceId, 'owner_fields' => true, 'unpaged' => true]);
+		$this->assertSame([FileBrowser::LIST_CAP, $rows, FileBrowser::LIST_CAP], [count($mine['files']), $mine['total'], $mine['truncated']]);
+		$old = FileBrowser::browse(['owner_id' => $this->aliceId, 'unpaged' => true, 'filters' => ['date_to' => 10]]);
+		$this->assertSame(['c1', 10, false], [end($old['files'])['id'], $old['total'], isset($old['truncated'])]);
+		$dead = FileBrowser::browse(['per_page' => 5, 'filters' => ['dead' => 1]]);
+		$this->assertSame([5, FileBrowser::LIST_CAP, FileBrowser::LIST_CAP], [count($dead['files']), $dead['total'], $dead['truncated']]);
 	}
 }

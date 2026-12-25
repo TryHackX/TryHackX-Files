@@ -77,6 +77,29 @@ final class TestDatabaseGuardTest extends TestCase
 		$this->assertSame('db.internal', $result['host']);
 	}
 
+	public function testAcceptsALoopbackDatabaseOnAnotherPort(): void
+	{
+		$environment = $this->validEnvironment();
+		$this->assertSame(
+			'127.0.0.1;port=3308',
+			TestDatabaseGuard::validate(['TEST_DB_PORT' => '3308'] + $environment, DATA_DIR . '/missing.php')['host']
+		);
+		$environment['TEST_DB_HOST'] = '127.0.0.1:3309';
+		$this->assertSame(
+			'127.0.0.1;port=3309',
+			TestDatabaseGuard::validate($environment, DATA_DIR . '/missing.php')['host']
+		);
+
+		foreach (['0', '65536', '33a', '3306;dbname=other'] as $port) {
+			try {
+				TestDatabaseGuard::validate(['TEST_DB_PORT' => $port] + $environment, DATA_DIR . '/missing.php');
+				$this->fail("Port {$port} was accepted.");
+			} catch (RuntimeException $e) {
+				$this->assertStringContainsString('TEST_DB_PORT', $e->getMessage());
+			}
+		}
+	}
+
 	public function testReadsLiteralProductionConfigWithoutExecutingItAndRejectsItsDatabase(): void
 	{
 		$config = DATA_DIR . '/guard-production-config.php';

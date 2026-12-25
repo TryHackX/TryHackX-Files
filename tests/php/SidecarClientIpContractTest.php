@@ -4,14 +4,6 @@ use PHPUnit\Framework\TestCase;
 
 require_once PROJECT_ROOT . '/src/includes/ClientIp.php';
 
-/**
- * The client-address contract the Python upload server mirrors.
- *
- * tests/python/test_upload_server.py reads the same fixture: PHP binds every download and
- * upload token to the address it resolves, and both sides count a client under the same
- * throttle key, so a case that PHP answers differently from upload_server.py is a broken
- * token or a split budget in production.
- */
 final class SidecarClientIpContractTest extends TestCase
 {
 	/** @return array<string, mixed> */
@@ -27,6 +19,7 @@ final class SidecarClientIpContractTest extends TestCase
 		$this->assertNotEmpty($vectors);
 		foreach ($vectors as [$ip, $key]) {
 			$this->assertSame($key, filehostThrottleKey($ip), "throttle key of '{$ip}'");
+			$this->assertLessThanOrEqual(45, strlen(filehostThrottleKey($ip)), 'fits every address column');
 		}
 	}
 

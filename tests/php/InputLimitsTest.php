@@ -57,7 +57,6 @@ final class InputLimitsTest extends RepoTestCase
 		$this->assertFalse(InputLimits::validUsername('legacy-user'));
 	}
 
-	/** Free-text labels keep markup-breaking characters out of the database. */
 	public function testCleanLabelStripsWhatEndsAnAttributeOrAScriptString(): void
 	{
 		$this->assertSame('Holiday 2026', InputLimits::cleanLabel('  Holiday 2026  ', 255));
@@ -66,19 +65,14 @@ final class InputLimitsTest extends RepoTestCase
 		$this->assertSame('back_slash', InputLimits::cleanLabel('back\\slash', 255));
 		$this->assertSame('a b', InputLimits::cleanLabel("a\x00\r\nb", 255));
 		$this->assertSame('', InputLimits::cleanLabel(" \x07 ", 255));
-		// apostrophes and non-ASCII text are ordinary names and survive
+		$this->assertSame('arcs.gnp', InputLimits::cleanLabel("a\u{202E}rcs.gnp\u{2069}\u{061C}", 255));
+		$this->assertSame("👩\u{200D}💻 דוח", InputLimits::cleanLabel("👩\u{200D}💻 דוח", 255));
 		$this->assertSame("Ola's zdjęcia 日本", InputLimits::cleanLabel("Ola's zdjęcia 日本", 255));
-		// invalid UTF-8 is repaired rather than stored
 		$this->assertTrue(mb_check_encoding(InputLimits::cleanLabel("bad \xC3\x28 bytes", 255), 'UTF-8'));
-		// length is counted in characters, after cleaning
 		$this->assertSame(5, mb_strlen(InputLimits::cleanLabel('ąęśćż-more', 5)));
 		$this->assertSame('ab', InputLimits::cleanLabel('ab  cd', 3));
 	}
 
-	/**
-	 * The site name goes into every page head: it is stored as one line of plain text, so a
-	 * name like `</title><meta http-equiv="refresh" …>` cannot become markup anywhere.
-	 */
 	public function testSiteNameIsOneLineOfPlainText(): void
 	{
 		$this->assertSame('TryHackX Files', InputLimits::appName('  TryHackX Files  '));

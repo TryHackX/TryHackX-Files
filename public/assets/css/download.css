@@ -1,6 +1,3 @@
-/* Shared foundation (tokens, header, buttons, account modal, toasts) lives in base.css; this
-   file styles the download and collection pages. The top padding matches the upload page so
-   the header sits in the same place on every public page. */
 .container {
 	position: relative;
 	z-index: 1;
@@ -29,7 +26,7 @@
 	margin-bottom: 16px;
 }
 
-.error-box h2 {
+.error-box h1 {
 	margin-bottom: 8px;
 	color: var(--danger);
 }
@@ -37,20 +34,6 @@
 .error-box p {
 	color: var(--text-secondary);
 	margin-bottom: 20px;
-}
-
-.btn-danger {
-	display: inline-flex;
-	gap: 8px;
-	border-color: var(--danger);
-	color: var(--danger);
-	justify-content: center;
-	align-items: center;
-}
-
-.btn-danger:hover {
-	background: var(--danger);
-	color: white;
 }
 
 .file-card {
@@ -65,8 +48,6 @@
 	border-bottom: 1px solid var(--border);
 }
 
-/* Long unbroken file names may break anywhere; titles with spaces still wrap between words
-   (break-all used to split "wszystkie" into "ws|zystkie"). */
 .file-name {
 	font-size: 1.1rem;
 	font-weight: 600;
@@ -110,6 +91,11 @@
 
 .preview audio {
 	height: 50px;
+	color-scheme: dark;
+}
+
+.light .preview audio {
+	color-scheme: light;
 }
 
 .preview iframe {
@@ -133,7 +119,38 @@
 	color: var(--text-muted);
 }
 
-/* A withheld preview: the small thumbnail at its own size, above the note. */
+.preview-text {
+	max-height: 460px;
+	margin: 0;
+	padding: 16px;
+	overflow: auto;
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	background: var(--bg-card);
+	color: var(--text);
+	font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+	font-size: 0.82rem;
+	line-height: 1.55;
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	tab-size: 4;
+}
+
+.preview-text-bar {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 8px 14px;
+	margin-top: 10px;
+	color: var(--text-muted);
+	font-size: 0.82rem;
+}
+
+.preview-text-bar span {
+	margin-right: auto;
+}
+
 .preview .preview-thumb {
 	width: auto;
 	max-width: 100%;
@@ -161,7 +178,7 @@
 	border-radius: 16px;
 }
 
-.delete-section h3 {
+.delete-section h2 {
 	font-size: 0.95rem;
 	margin-bottom: 12px;
 	display: flex;
@@ -169,7 +186,7 @@
 	gap: 8px;
 }
 
-.delete-section h3 svg {
+.delete-section h2 svg {
 	width: 16px;
 	height: 16px;
 	color: var(--danger);
@@ -190,7 +207,7 @@
 	font-size: 0.9rem;
 }
 
-.delete-form input:focus {
+.delete-form input[type="text"]:focus {
 	outline: none;
 	border-color: var(--accent);
 }
@@ -217,7 +234,6 @@
 	color: var(--danger);
 }
 
-/* Share / embed codes for images (A9) */
 .embed-section {
 	margin-top: 16px;
 	padding: 20px;
@@ -226,7 +242,7 @@
 	border-radius: 16px;
 }
 
-.embed-section h3 {
+.embed-section h2 {
 	font-size: 0.95rem;
 	margin-bottom: 14px;
 	display: flex;
@@ -234,10 +250,10 @@
 	gap: 8px;
 }
 
-.embed-section h3 svg {
+.embed-section h2 svg {
 	width: 16px;
 	height: 16px;
-	color: var(--accent);
+	color: var(--accent-text);
 }
 
 .embed-list {
@@ -272,8 +288,6 @@
 	font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 	font-size: 0.82rem;
 	color: var(--text);
-	/* Single clean line, truncated with an ellipsis instead of a horizontal scrollbar —
-	   the full code is copied via the button (from JS), not the visible text. */
 	white-space: nowrap;
 	overflow: hidden;
 	text-overflow: ellipsis;
@@ -287,19 +301,12 @@
 	justify-content: center;
 }
 
-.btn-copy.copied {
-	color: var(--success);
-	border-color: var(--success);
-}
-
 .embed-note {
 	margin-top: 12px;
 	font-size: 0.78rem;
 	color: var(--text-muted);
 }
 
-/* The report action is an icon-only square beside "Download" on wide screens; its label is
-   shown only where the buttons stack into full-width rows. */
 .report-label {
 	display: none;
 }
@@ -321,8 +328,6 @@
 		min-width: 100%;
 	}
 
-	/* Last in the column and labelled: a full-width bar holding only a red warning icon, above
-	   the primary action, read as an error rather than as "report this file". */
 	.actions .btn[data-download-action="open-report"] {
 		order: 99;
 		color: var(--text-secondary);
@@ -350,26 +355,6 @@
 	}
 }
 
-.captcha-modal {
-	position: fixed;
-	inset: 0;
-	background: rgba(0, 0, 0, 0.8);
-	backdrop-filter: blur(12px) saturate(120%);
-	-webkit-backdrop-filter: blur(12px) saturate(120%);
-	display: none;
-	/* Raised toward the top on desktop (LinkedIn pattern); centered on mobile below. */
-	align-items: flex-start;
-	justify-content: center;
-	overflow-y: auto;
-	padding: 6vh 16px 24px;
-	z-index: 1000;
-}
-
-.captcha-modal.show {
-	display: flex;
-}
-
-/* Gentle shake for a wrong file password (inline, without reopening the modal). */
 .captcha-box.shake {
 	animation: pwShake 0.4s ease;
 }
@@ -384,23 +369,6 @@
 	.captcha-box.shake { animation: none; }
 }
 
-/* Password gate / captcha dialogs are centred on phones (raised only on desktop). Auto margins
-   rather than align-items:center keep the top of a dialog taller than the screen reachable. */
-@media (max-width: 600px) {
-	.captcha-modal {
-		padding: 16px;
-	}
-
-	.captcha-modal > * {
-		margin-block: auto;
-	}
-}
-
-.captcha-cancel {
-	margin-top: 16px;
-}
-
-/* Password prompt for a protected file. */
 .pw-prompt-error {
 	display: none;
 	color: var(--danger);
@@ -436,6 +404,17 @@
 	margin-top: 16px;
 }
 
+.file-checksum {
+	margin: 12px 0 0;
+	font-size: 0.75rem;
+	color: var(--text-muted);
+	overflow-wrap: anywhere;
+}
+
+.file-checksum code {
+	user-select: all;
+}
+
 .meta-card {
 	background: var(--bg-secondary);
 	padding: 12px;
@@ -451,7 +430,7 @@
 	height: 32px;
 	border-radius: 8px;
 	background: rgba(99, 102, 241, 0.1);
-	color: var(--accent);
+	color: var(--accent-text);
 	display: flex;
 	align-items: center;
 	justify-content: center;
@@ -471,16 +450,10 @@
 	font-size: 0.9rem;
 	font-weight: 600;
 	color: var(--text);
-	/* A belt-and-braces limit: fileTypeShort() keeps the common cases short, and this makes
-	   sure nothing a future format invents can widen the card. */
 	overflow-wrap: anywhere;
 	min-width: 0;
 }
 
-/* Phones: at 360px the four tiles stacked into one column and a full-height preview followed,
-   so "Download" started one to 1.6 screens down. Two tiles a row, the buttons straight under
-   them (a PDF frame or a tall image would still push them off the first screen), and a
-   shorter preview after them. */
 @media (max-width: 500px) {
 	.file-card {
 		display: flex;
@@ -531,7 +504,6 @@
 	}
 }
 
-/* Report form */
 #reportModal {
 	z-index: 2000;
 }
@@ -540,7 +512,6 @@
 	color: var(--danger);
 }
 
-/* The reported item's title is filled in from the file and cannot be edited. */
 #reportTitle {
 	background: var(--bg-hover);
 	color: var(--text-muted);
@@ -597,41 +568,8 @@
 	color: var(--warning);
 }
 
-/* ---- Toast ---- */
-.toast {
-	position: fixed;
-	bottom: 30px;
-	left: 50%;
-	transform: translateX(-50%) translateY(20px);
-	background: rgba(20, 20, 25, 0.95);
-	color: #fff;
-	padding: 12px 22px;
-	border-radius: 12px;
-	backdrop-filter: blur(10px);
-	-webkit-backdrop-filter: blur(10px);
-	box-shadow: 0 10px 40px rgba(0, 0, 0, 0.4);
-	border: 1px solid rgba(255, 255, 255, 0.1);
-	font-weight: 500;
-	font-size: 0.9rem;
-	opacity: 0;
-	visibility: hidden;
-	transition: opacity 0.2s, transform 0.2s, visibility 0.2s;
-	z-index: 99999;
-	max-width: 90%;
-	text-align: center;
-}
-
-.toast.show {
-	opacity: 1;
-	visibility: visible;
-	transform: translateX(-50%) translateY(0);
-}
-
-/* ------------------------------------------------------------------ *
- * Collection page (collection.php) — moved here from an inline <style> block.
- * ------------------------------------------------------------------ */
-.coll-title-icon { color: var(--accent); margin-right: 8px; }
-.coll-download-wrap { display: flex; justify-content: center; padding: 22px 20px 6px; }
+.coll-title-icon { color: var(--accent-text); margin-right: 8px; }
+.coll-download-wrap { display: flex; flex-wrap: wrap; justify-content: center; padding: 22px 20px 6px; }
 .coll-download-wrap .btn-download { min-width: 260px; justify-content: center; font-size: 1.02rem; padding: 14px 28px; }
 .coll-files { padding: 14px 20px 22px; display: flex; flex-direction: column; gap: 8px; }
 .coll-file { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: 12px;
@@ -641,47 +579,29 @@
 .coll-file:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .coll-file .ci { position: relative; width: 42px; height: 42px; flex-shrink: 0; border-radius: 9px;
 	overflow: hidden; display: flex; align-items: center; justify-content: center; font-size: 1.25rem;
-	line-height: 1; background: var(--bg-card); color: var(--accent); border: 1px solid var(--border); }
+	line-height: 1; background: var(--bg-card); color: var(--accent-text); border: 1px solid var(--border); }
 .coll-file .cthumb { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
-.coll-file .cn { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.coll-file .cn { flex: 1; min-width: 0; display: -webkit-box; overflow: hidden; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; font-weight: 500; }
 .coll-file .cs { color: var(--text-muted); font-size: 0.85rem; white-space: nowrap; }
+.coll-file.is-closed .cn { color: var(--text-muted); text-decoration: line-through; }
+.coll-closed-note { flex-basis: 100%; margin: 12px 0 0; text-align: center; color: var(--text-secondary); font-size: 0.9rem; }
 .coll-empty { color: var(--text-muted); text-align: center; padding: 28px 18px; }
 .coll-pagination { display: flex; align-items: center; justify-content: center; flex-wrap: wrap;
 	gap: 6px; padding: 0 20px 22px; }
 .coll-pagination a, .coll-pagination span { min-width: 36px; height: 36px; display: inline-flex;
 	align-items: center; justify-content: center; padding: 0 10px; border: 1px solid var(--border);
 	border-radius: 9px; color: var(--text-secondary); text-decoration: none; background: var(--bg-secondary); }
-.coll-pagination a:hover, .coll-pagination a:focus-visible { border-color: var(--accent); color: var(--accent); }
+.coll-pagination a:hover, .coll-pagination a:focus-visible { border-color: var(--accent); color: var(--accent-text); }
 .coll-pagination .active { border-color: var(--accent); color: #fff; background: var(--accent); }
-/* C2: password gate for a protected collection */
 .coll-lock { text-align: center; padding: 26px 20px 24px; }
-.coll-lock-icon { font-size: 2.1rem; color: var(--accent); margin-bottom: 10px; }
+.coll-lock-icon { font-size: 2.1rem; color: var(--accent-text); margin-bottom: 10px; }
 .coll-lock p { color: var(--text-secondary); margin-bottom: 16px; }
+.coll-lock-title { margin-bottom: 8px; font-size: 1.25rem; }
 .coll-lock form { display: flex; flex-direction: column; align-items: center; gap: 12px; }
 .coll-lock input[type="password"] { width: 100%; max-width: 320px; padding: 11px 14px; border-radius: 10px;
 	background: var(--bg-secondary); border: 1px solid var(--border); color: var(--text); font-size: 0.95rem; }
 .coll-lock input[type="password"]:focus { outline: none; border-color: var(--accent); }
 .coll-pw-error { color: var(--danger); font-size: 0.87rem; }
-.coll-member-list { display: grid; gap: 12px; margin-top: 14px; max-height: 45vh; overflow-y: auto; }
-.coll-member-row { display: grid; gap: 7px; }
-.coll-member-row label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-secondary); }
-.coll-member-row input { width: 100%; padding: 11px 14px; border-radius: 10px; background: var(--bg-secondary);
-	border: 1px solid var(--border); color: var(--text); font-size: .95rem; }
-.coll-member-row input:focus { outline: none; border-color: var(--accent); }
-#collMembersModal { position: fixed; inset: 0; z-index: 10020; display: none; align-items: flex-start;
-	justify-content: center; overflow-y: auto; padding: 6vh 16px 24px; background: rgba(0,0,0,.72); backdrop-filter: blur(5px); }
-#collMembersModal.show { display: flex; }
-#collMembersModal .modal { width: min(560px, 100%); max-height: calc(94vh - 24px); overflow: hidden;
-	border: 1px solid var(--border); border-radius: 16px; background: var(--bg-card); box-shadow: 0 24px 70px rgba(0,0,0,.42); }
-#collMembersModal .modal-header { display: flex; align-items: center; justify-content: space-between; gap: 16px;
-	padding: 18px 20px; border-bottom: 1px solid var(--border); }
-#collMembersModal .modal-header h3 { margin: 0; font-size: 1.05rem; }
-#collMembersModal .modal-body { padding: 20px; overflow-y: auto; }
-#collMembersModal .modal-body > p { color: var(--text-secondary); margin: 0; }
-#collMembersModal .modal-btns { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 10px; margin-top: 20px; }
-#collMembersModal .modal-close { flex: 0 0 auto; }
 @media (max-width: 600px) {
-	#collMembersModal { padding: 16px; }
-	#collMembersModal .modal { margin-block: auto; max-height: calc(100dvh - 32px); }
+	.coll-file .cn { -webkit-line-clamp: 3; }
 }
-

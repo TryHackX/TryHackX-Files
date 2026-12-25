@@ -146,12 +146,15 @@ write_storage_dropin() {
         for constant in UPLOADS_PATH DATA_PATH FILE_QUARANTINE_PATH; do
             value="$(sed -n "s/^[[:space:]]*define([[:space:]]*['\"]${constant}['\"][[:space:]]*,[[:space:]]*['\"]\\([^'\"]*\\)['\"].*/\\1/p" \
                 "$app_dir/config/config.local.php" | head -n 1)"
-            if [[ "$value" == /* ]]; then
-                paths+=("-$value")
-            elif [[ -n "$value" ]]; then
-                # Relative paths resolve from the project root.
-                paths+=("-$app_dir/${value#./}")
+            [[ -n "$value" ]] || continue
+            # Relative paths resolve from the project root.
+            [[ "$value" == /* ]] || value="$app_dir/${value#./}"
+            if [[ "$value" == *[\"\\]* ]]; then
+                warn "$constant contains a quotation mark or a backslash, which a systemd unit cannot name: $value"
+                warn "Move the folder to a path without them; until then the services cannot write there."
+                continue
             fi
+            paths+=("$value")
         done
     fi
     if (( ${#paths[@]} > 0 )); then
@@ -159,7 +162,7 @@ write_storage_dropin() {
         {
             echo "# Written by scripts/install-debian.sh from config/config.local.php; do not edit."
             echo "[Service]"
-            echo "ReadWritePaths=${paths[*]}"
+            printf 'ReadWritePaths="-%s"\n' "${paths[@]//\%/%%}"
         } > "$dropin"
         log "Storage outside the application directory: ${paths[*]}"
     elif [[ -f "$dropin" ]] && head -n 1 "$dropin" | grep -q 'Written by scripts/install-debian.sh'; then
@@ -259,17 +262,21 @@ main() {
     render_units "$app_dir" "$service_user" "$service_group" /etc/systemd/system "$app_dir/scripts"
     write_storage_dropin "$app_dir" /etc/systemd/system/filehost-upload.service.d
 
-    if [[ "$units_only" != "1" && ! -e /etc/default/filehost ]]; then
-        printf '%s\n' \
-            '# TryHackX Files service environment' \
-            '# Set to 1 to suppress routine HTTP and worker output while retaining warnings/errors.' \
-            'FILEHOST_MINIMAL_LOGS=0' \
-            '# Where the "Local mail server" e-mail method submits. Uncomment only when a local' \
-            '# MTA does not listen on 127.0.0.1:25.' \
-            '#FILEHOST_LOCAL_MTA=127.0.0.1:25' \
-            > /etc/default/filehost
-        chmod 0640 /etc/default/filehost
-        chown root:"$service_group" /etc/default/filehost
+    if [[ "$units_only" != "1" ]]; then
+        if [[ ! -e /etc/default/filehost ]]; then
+            printf '%s\n' \
+                '# TryHackX Files service environment' \
+                '# Set to 1 to silence routine messages of both services. Warnings and errors remain.' \
+                'FILEHOST_MINIMAL_LOGS=0' \
+                '# Where the "Local mail server" e-mail method submits. Uncomment only when a local' \
+                '# MTA does not listen on 127.0.0.1:25.' \
+                '#FILEHOST_LOCAL_MTA=127.0.0.1:25' \
+                > /etc/default/filehost
+            chmod 0640 /etc/default/filehost
+        fi
+        if [[ "$take_over" == "1" ]]; then
+            chown root:"$service_group" /etc/default/filehost
+        fi
     fi
 
     systemctl daemon-reload

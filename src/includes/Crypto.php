@@ -1,24 +1,5 @@
 <?php
-/**
- * Symmetric encryption for secrets stored in the database (S12).
- *
- * Threat model: a leaked database dump. Secrets (e.g. the SMTP password) live in
- * the `settings` table, so a dump would expose them in cleartext. Here they are
- * encrypted with AES-256-GCM using a key that is *not* in the database — so a
- * DB-only leak cannot decrypt them.
- *
- * Key source, in order of preference:
- *   1. `APP_SECRET_KEY` from the process environment or config/config.local.php.
- *   2. A persisted random key file `data/.appkey`, but only when APP_ENV explicitly
- *      names a non-production environment.
- *
- * Production deliberately has no implicit key generation. Losing or replacing the key
- * makes existing encrypted settings unreadable, so it must be durable secret material.
- *
- * Stored format: `enc:v1:` + base64(iv[12] . tag[16] . ciphertext). Values without
- * the prefix are treated as legacy plaintext and returned as-is by decrypt(), so
- * the change is backward-compatible and can migrate data lazily.
- */
+
 final class Crypto
 {
 	private const PREFIX = 'enc:v1:';
@@ -32,11 +13,9 @@ final class Crypto
 		'testing',
 	];
 
+	private static bool $unreadableLogged = false;
 	private static ?string $key = null;
 
-	/**
-	 * Resolve an environment/constant secret without silently accepting two different keys.
-	 */
 	private static function configuredSecret(): ?string
 	{
 		$environmentSecret = getenv('APP_SECRET_KEY');
@@ -62,8 +41,6 @@ final class Crypto
 
 	private static function deriveConfiguredKey(string $secret): string
 	{
-		// Compatibility bridge for an older data/.appkey: that file stores the raw key as
-		// hexadecimal, whereas ordinary configured secrets are deliberately KDF-hashed.
 		if (str_starts_with($secret, 'hex:')) {
 			$hex = substr($secret, 4);
 			if (!preg_match('/\A[0-9a-fA-F]{64}\z/D', $hex)) {
@@ -78,9 +55,6 @@ final class Crypto
 		return hash('sha256', $secret, true);
 	}
 
-	/**
-	 * The secure default is production. File fallback must be opted into explicitly.
-	 */
 	private static function environment(): string
 	{
 		$value = defined('APP_ENV') ? (string) APP_ENV : (string) (getenv('APP_ENV') ?: '');
@@ -95,10 +69,7 @@ final class Crypto
 		return defined('DATA_DIR') ? DATA_DIR : __DIR__ . '/../../data';
 	}
 
-	/**
-	 * Read and validate a persisted key. A malformed file is an error, never a signal to
-	 * generate a replacement that would orphan already-encrypted data.
-	 */
+	// A damaged key is an error: a new one would orphan everything encrypted so far.
 	private static function readKeyFile(string $file): ?string
 	{
 		if (!file_exists($file)) {
@@ -145,8 +116,6 @@ final class Crypto
 
 	private static function protectFile(string $file): void
 	{
-		// Windows ACLs are not represented faithfully by chmod(). The containing data
-		// directory ACL remains authoritative there.
 		if (DIRECTORY_SEPARATOR === '\\') {
 			@chmod($file, 0600);
 			return;
@@ -161,10 +130,6 @@ final class Crypto
 		}
 	}
 
-	/**
-	 * Development-only fallback, serialized by a companion lock file. The key itself is
-	 * created with O_EXCL semantics, flushed and re-read from disk before use.
-	 */
 	private static function persistedDevelopmentKey(): string
 	{
 		$dir = self::dataDirectory();
@@ -196,7 +161,6 @@ final class Crypto
 			$bytes = random_bytes(32);
 			$writer = fopen($file, 'x+b');
 			if ($writer === false) {
-				// A non-cooperating creator may have won between the read and exclusive create.
 				$winner = self::readKeyFile($file);
 				if ($winner !== null) {
 					return $winner;
@@ -258,13 +222,11 @@ final class Crypto
 		return self::$key = self::persistedDevelopmentKey();
 	}
 
-	/** True if $v is one of our encrypted blobs (vs. legacy plaintext). */
 	public static function isEncrypted(string $v): bool
 	{
 		return strncmp($v, self::PREFIX, strlen(self::PREFIX)) === 0;
 	}
 
-	/** Encrypt a plaintext string. Empty input returns empty (nothing to protect). */
 	public static function encrypt(string $plain): string
 	{
 		if ($plain === '') {
@@ -274,30 +236,36 @@ final class Crypto
 		$tag = '';
 		$ct = openssl_encrypt($plain, self::CIPHER, self::key(), OPENSSL_RAW_DATA, $iv, $tag, '', 16);
 		if ($ct === false) {
-			// Extremely unlikely with valid params; never silently store cleartext.
 			throw new RuntimeException('Crypto::encrypt failed');
 		}
 		return self::PREFIX . base64_encode($iv . $tag . $ct);
 	}
 
-	/** Decrypt a stored value. Legacy plaintext (no prefix) is returned unchanged. */
 	public static function decrypt(string $stored): string
 	{
 		if (!self::isEncrypted($stored)) {
-			return $stored; // legacy plaintext
+			return $stored;
 		}
 		$blob = base64_decode(substr($stored, strlen(self::PREFIX)), true);
 		if ($blob === false || strlen($blob) < 28) {
-			return '';
+			return self::unreadable();
 		}
 		$iv = substr($blob, 0, 12);
 		$tag = substr($blob, 12, 16);
 		$ct = substr($blob, 28);
 		$pt = openssl_decrypt($ct, self::CIPHER, self::key(), OPENSSL_RAW_DATA, $iv, $tag);
-		return $pt === false ? '' : $pt;
+		return $pt === false ? self::unreadable() : $pt;
 	}
 
-	/** Domain-separated HMAC for opaque application URLs and short-lived capabilities. */
+	private static function unreadable(): string
+	{
+		if (!self::$unreadableLogged) {
+			self::$unreadableLogged = true;
+			error_log('A stored secret does not open with the current APP_SECRET_KEY: restore the previous key or enter the secret again.');
+		}
+		return '';
+	}
+
 	public static function sign(string $domain, string $payload): string
 	{
 		if ($domain === '' || strlen($domain) > 100) {

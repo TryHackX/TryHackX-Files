@@ -1,52 +1,12 @@
 <?php
 
-/**
- * Read-only orphan report for the application's relational integrity boundary.
- *
- * Usage:
- *   php scripts/check-db-integrity.php
- *
- * Exit 0 means no orphan was found, exit 2 means at least one relation is inconsistent,
- * and exit 1 means the report itself could not be produced.
- */
-
 if (PHP_SAPI !== 'cli') {
 	http_response_code(403);
 	exit("This script is CLI-only.\n");
 }
 
-$projectRoot = dirname(__DIR__);
-$configLocal = $projectRoot . '/config/config.local.php';
-if (!is_file($configLocal)) {
-	fwrite(STDERR, "config.local.php not found — is the app installed?\n");
-	exit(1);
-}
-
-require_once $configLocal;
-// The storage roots the web app uses (DATA_PATH / UPLOADS_PATH included), not project/data:
-// otherwise a run under sudo leaves root-owned files where the app does not even look.
-require_once $projectRoot . '/src/includes/LocalConfig.php';
-if (!defined('DATA_DIR')) {
-	define('DATA_DIR', filehostResolveStoragePath(
-		defined('DATA_PATH') ? (string) constant('DATA_PATH') : null,
-		$projectRoot . '/data',
-		$projectRoot
-	));
-}
-if (!defined('UPLOADS_DIR')) {
-	define('UPLOADS_DIR', filehostResolveStoragePath(
-		defined('UPLOADS_PATH') ? (string) constant('UPLOADS_PATH') : null,
-		$projectRoot . '/uploads',
-		$projectRoot
-	));
-}
-require_once $projectRoot . '/src/includes/Database.php';
-
-$pdo = Database::getInstance();
-if (!$pdo) {
-	fwrite(STDERR, "Cannot connect to the database.\n");
-	exit(1);
-}
+require_once dirname(__DIR__) . '/src/includes/CliBootstrap.php';
+$pdo = CliBootstrap::start();
 
 $relations = [
 	['users', 'group_id', 'groups', 'id'],
@@ -90,8 +50,6 @@ $relations = [
 
 $orphans = [];
 try {
-	// Straight from the table: a read-only report has no business reading (or writing) the
-	// settings cache, which may be stale or belong to another user.
 	$schemaStatement = $pdo->prepare(
 		"SELECT `setting_value` FROM `" . Database::table('settings') . "` WHERE `setting_key` = 'schema_version'"
 	);

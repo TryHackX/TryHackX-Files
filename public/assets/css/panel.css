@@ -1,14 +1,17 @@
-/* Shared foundation (tokens, reset, header, buttons, account modal, toasts) lives in base.css,
-   linked before this file; the panel files only carry what is specific to the panel. */
+main h2 {
+    font-size: 1.17rem;
+}
+
+main h3 {
+    font-size: 1rem;
+}
+
 .container {
-    /* Data-heavy administration screens need enough room for meaningful columns.
-       Narrow viewports still use the full available width and scroll tables locally. */
     max-width: 1500px;
     margin: 0 auto;
     padding: 20px;
 }
 
-/* Panel forms are denser than the public sign-in form (base.css). */
 .form-group label {
     margin-bottom: 6px;
     font-weight: 400;
@@ -27,7 +30,7 @@
     font-family: inherit;
 }
 
-.form-group input:focus,
+.form-group input:not([type="checkbox"], [type="radio"]):focus,
 .form-group select:focus,
 .form-group textarea:focus {
     outline: none;
@@ -41,8 +44,6 @@
     color: var(--text-muted);
 }
 
-/* Bare (non-.form-group) inputs inside modals — e.g. the read-only key/secret/collection-URL
-   fields — must match the themed input look, not the browser default white box (A3/A4). */
 .modal input[type="text"],
 .modal input[type="url"],
 .modal input[type="number"],
@@ -65,12 +66,6 @@
     cursor: text;
 }
 
-/* 2FA enrolment QR: segno emits a 205×205 SVG with NO viewBox, so forcing a smaller CSS
-   width (the old A6 clamp to the 188px tile) *clipped* the QR — without a viewBox CSS can
-   only crop, not scale — which is why it was cut off. Fix: the white tile shrink-wraps the
-   QR (width:fit-content, no fixed height in the markup) and the SVG renders at its natural
-   size, capped to the tile on narrow screens. A viewBox is injected in JS (start2faSetup)
-   so that cap scales the QR down instead of clipping it. */
 #twofaQr {
     box-sizing: border-box;
     display: flex;
@@ -92,7 +87,6 @@
     font-size: 0.85rem;
 }
 
-/* C3: search-match highlight + matched-file chips under a collection row. */
 .search-hl {
     background: var(--accent);
     color: #fff;
@@ -122,7 +116,7 @@
 }
 
 .coll-match i {
-    color: var(--accent);
+    color: var(--accent-text);
     margin-right: 3px;
 }
 
@@ -143,17 +137,30 @@
     color: var(--success);
 }
 
-/* Buttons */
-.btn-danger {
-    border-color: var(--danger);
-    color: var(--danger);
+.alert-info {
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+    color: var(--text);
 }
 
-.btn-danger:hover {
-    background: rgba(239, 68, 68, 0.1);
+.alert-warning {
+    background: color-mix(in srgb, var(--warning) 10%, transparent);
+    border: 1px solid color-mix(in srgb, var(--warning) 45%, transparent);
+    color: var(--text);
 }
 
-/* Tabs */
+.alert-info i { color: var(--accent-text); }
+.alert-warning i { color: var(--warning); }
+
+.alert a {
+    color: inherit;
+    font-weight: 600;
+    text-decoration: underline;
+}
+
+.field-warning,
+.modal .field-warning { color: var(--warning); }
+
 .tabs {
     display: flex;
     gap: 8px;
@@ -185,7 +192,6 @@
     color: white;
 }
 
-/* Sub tabs */
 .sub-tabs {
     display: flex;
     gap: 6px;
@@ -210,11 +216,10 @@
 
 .sub-tab.active {
     background: var(--bg-card);
-    color: var(--accent);
+    color: var(--accent-text);
     border-color: var(--accent);
 }
 
-/* Stats */
 .stats {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
@@ -230,9 +235,10 @@
     text-align: center;
 }
 
-.stat h3 {
+.stat strong {
+    display: block;
     font-size: 1.8rem;
-    color: var(--accent);
+    color: var(--accent-text);
 }
 
 .stat p {
@@ -241,26 +247,26 @@
     margin-top: 4px;
 }
 
-/* Phones: the tab bar becomes one horizontally scrolling row (panel-tabs.js brings the active
-   tab into view) instead of four wrapped rows, and the three counters sit side by side
-   instead of stacking into ~350px of cards — together they used to push the first table row
-   below the fold. */
 @media (max-width: 600px) {
-    .tabs {
+    .tabs,
+    .sub-tabs {
         flex-wrap: nowrap;
         overflow-x: auto;
         scrollbar-width: none;
+    }
+
+    .tabs {
         margin-bottom: 20px;
         padding-bottom: 12px;
     }
 
-    .tabs::-webkit-scrollbar {
-        display: none;
+    .tab,
+    .sub-tab {
+        flex: 0 0 auto;
+        white-space: nowrap;
     }
 
     .tab {
-        flex: 0 0 auto;
-        white-space: nowrap;
         padding: 10px 14px;
     }
 
@@ -270,8 +276,6 @@
         margin-bottom: 20px;
     }
 
-    /* Four tiles (the dashboard, Settings → System) make two rows of two, not three and an
-       orphan; three-tile pages keep their single row. */
     .stats:has(> .stat:nth-child(4):last-child) {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
@@ -280,7 +284,7 @@
         padding: 12px 6px;
     }
 
-    .stat h3 {
+    .stat strong {
         font-size: 1.15rem;
         overflow-wrap: break-word;
     }
@@ -290,249 +294,20 @@
     }
 }
 
-/* Panel messages are a touch larger than the public sign-in form's (base.css). */
+[data-more="right"] {
+    mask-image: linear-gradient(to left, transparent, #000 36px);
+}
+
+[data-more="left"] {
+    mask-image: linear-gradient(to right, transparent, #000 36px);
+}
+
+[data-more="both"] {
+    mask-image: linear-gradient(to right, transparent, #000 36px, #000 calc(100% - 36px), transparent);
+}
+
 .auth-message {
     font-size: 0.9rem;
-}
-
-/* Table */
-.table-wrap {
-    background: var(--bg-card);
-    border: 1px solid var(--border);
-    border-radius: 12px;
-    /* Scroll instead of clip: with 9 columns the users table can be wider than its
-       container — worse with longer labels (e.g. Polish) — and `overflow:hidden` cut off
-       the right-most "Actions" column entirely (B1). overflow-x:auto keeps the Actions
-       reachable; overflow-y:hidden preserves the rounded corners and adds no stray
-       vertical scrollbar. No scrollbar shows when the table already fits. */
-	overflow: auto;
-	width: 100%;
-	max-width: 100%;
-	min-width: 0;
-}
-
-table {
-    width: 100%;
-    border-collapse: collapse;
-}
-
-table.table-stable {
-	table-layout: auto;
-	min-width: max(100%, var(--table-min-width, 680px));
-}
-
-table.table-stable th.table-sortable,
-table.table-stable th[data-sort] {
-	white-space: nowrap;
-}
-
-thead {
-    background: var(--bg-secondary);
-}
-
-th,
-td {
-    padding: 14px 16px;
-    text-align: center;
-	vertical-align: middle;
-    border-bottom: 1px solid var(--border);
-}
-
-/* Names and prose stay left-aligned; compact values, badges and empty-state labels are
-   centred. Explicit classes also cover tables whose first column is only a checkbox. */
-th:first-child,
-td:first-child,
-.table-wrap .col-primary,
-.table-wrap .col-text {
-	text-align: left;
-}
-
-.table-wrap .col-select,
-.table-wrap .col-actions {
-	text-align: center;
-}
-
-.table-wrap .col-select {
-	width: 48px;
-	min-width: 48px;
-	padding-left: 12px;
-	padding-right: 12px;
-}
-
-.table-wrap .col-primary {
-	min-width: 270px;
-}
-
-.table-wrap .col-email {
-	min-width: 210px;
-}
-
-.table-wrap .col-date {
-	min-width: 145px;
-}
-
-.table-wrap .col-downloads {
-	width: 92px;
-	min-width: 92px;
-}
-
-.table-wrap .col-actions {
-	width: 1%;
-	white-space: nowrap;
-}
-
-.users-table {
-	min-width: 1280px !important;
-}
-
-.files-table {
-	min-width: 1160px !important;
-}
-
-.my-files-table {
-	min-width: 980px !important;
-}
-
-.collections-table {
-	min-width: 900px !important;
-}
-
-.groups-table {
-	min-width: 920px !important;
-}
-
-.users-table .col-actions {
-	min-width: 284px;
-}
-
-.users-table .col-primary {
-	min-width: 130px;
-}
-
-.users-table td.col-email {
-	max-width: 260px;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-}
-
-.groups-table .col-primary {
-	min-width: 180px;
-}
-
-.files-table .col-actions,
-.my-files-table .col-actions {
-	min-width: 222px;
-}
-
-.collections-table .col-actions {
-	min-width: 184px;
-}
-
-/* Phones and small tablets: the tables still scroll sideways, but the actions column — the
-   only way to act on a row — stays pinned to the right edge instead of sitting 500-1000px off
-   screen. An empty table drops its minimum width so the "nothing here yet" message wraps
-   inside the visible box instead of being cut at the screen edge. */
-@media (max-width: 768px) {
-	.table-wrap .col-actions {
-		position: sticky;
-		right: 0;
-		z-index: 2;
-		min-width: 0;
-		background: var(--bg-card);
-		box-shadow: -10px 0 12px -10px rgba(0, 0, 0, 0.45);
-	}
-
-	.table-wrap thead .col-actions {
-		background: var(--bg-secondary);
-	}
-
-	.table-wrap tbody tr:hover .col-actions {
-		background: linear-gradient(var(--bg-hover), var(--bg-hover)), var(--bg-card);
-	}
-
-	.table-wrap .col-primary {
-		min-width: 180px;
-	}
-
-	.table-wrap table.table-stable:has(> tbody > tr:only-child > td.empty) {
-		min-width: 0 !important;
-	}
-
-	/* Sortable headers never wrap (above), which kept an empty table as wide as its header row,
-	   so the "nothing here yet" line was still cut at a 375px screen edge. */
-	.table-wrap table.table-stable:has(> tbody > tr:only-child > td.empty) th {
-		white-space: normal;
-	}
-}
-
-/* Phones: a row of five 32px buttons pinned to the edge left the name column ~40px. Three per
-   line keeps the pinned column narrow enough for the file name to stay readable. */
-@media (max-width: 600px) {
-	.table-wrap td.col-actions .actions {
-		flex-wrap: wrap;
-		justify-content: flex-end;
-		width: 108px;
-		margin-left: auto;
-	}
-}
-
-th {
-    font-size: 0.75rem;
-    text-transform: uppercase;
-    color: var(--text-muted);
-    font-weight: 600;
-    cursor: pointer;
-}
-
-th:hover {
-    color: var(--accent);
-}
-
-th.sorted {
-    color: var(--accent);
-}
-
-th .sort-icon {
-	display: inline-flex;
-	align-items: center;
-	justify-content: center;
-	gap: 0;
-	min-width: 0;
-	height: 1rem;
-	margin-left: 2px;
-	font-size: 0.66rem;
-	line-height: 1;
-	vertical-align: middle;
-	white-space: nowrap;
-}
-
-th .sort-icon sup {
-	display: inline;
-	min-width: 0;
-	height: auto;
-	margin-left: 0;
-	border: 0;
-	border-radius: 0;
-	background: transparent;
-	color: var(--accent);
-	font-size: 0.58rem;
-	font-weight: 800;
-	line-height: 1;
-	position: static;
-}
-
-th.table-sortable {
-	cursor: pointer;
-	user-select: none;
-}
-
-tr:last-child td {
-    border-bottom: none;
-}
-
-tr:hover {
-    background: rgba(99, 102, 241, 0.03);
 }
 
 .file-cell {
@@ -556,13 +331,10 @@ tr:hover {
     flex-shrink: 0;
 }
 
-/* File-type icon (FontAwesome) sits under any media thumbnail. */
 .file-icon i {
-    color: var(--accent);
+    color: var(--accent-text);
 }
 
-/* Media thumbnail overlaid on the emoji icon; if it 404s it's removed (JS onerror),
-   revealing the emoji underneath. Opaque JPEG covers the emoji when it loads. */
 .file-thumb {
     position: absolute;
     inset: 0;
@@ -571,15 +343,6 @@ tr:hover {
     object-fit: cover;
     border-radius: inherit;
     background: var(--bg-secondary);
-}
-
-.file-info strong {
-    display: block;
-    font-size: 0.9rem;
-    max-width: 250px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
 }
 
 .file-info small {
@@ -593,34 +356,6 @@ tr:hover {
 	flex-wrap: nowrap;
 	align-items: center;
 	justify-content: center;
-}
-
-.collection-password-list {
-	display: grid;
-	gap: 12px;
-	max-height: 42vh;
-	overflow-y: auto;
-}
-
-.collection-password-row {
-	display: grid;
-	gap: 7px;
-}
-
-.collection-password-row span {
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-	color: var(--text-secondary);
-	font-size: .86rem;
-}
-
-.collection-password-row input {
-	width: 100%;
-	min-height: 42px;
-	padding: 10px 12px;
-	box-sizing: border-box;
-	font-size: .95rem;
 }
 
 .action-btn {
@@ -639,7 +374,7 @@ tr:hover {
 
 .action-btn:hover {
     border-color: var(--accent);
-    color: var(--accent);
+    color: var(--accent-text);
 }
 
 .action-btn.del:hover {
@@ -658,9 +393,19 @@ tr:hover {
     padding: 40px !important;
 }
 
-/* Pagination */
+.table-wrap td.empty {
+    text-align: center;
+    white-space: normal;
+}
+
+.empty .btn {
+    display: block;
+    margin: 12px auto 0;
+}
+
 .pagination {
     display: flex;
+    flex-wrap: wrap;
     justify-content: center;
     align-items: center;
     gap: 8px;
@@ -695,9 +440,306 @@ tr:hover {
     color: white;
 }
 
+.pagination .page-note {
+    flex-basis: 100%;
+    text-align: center;
+}
+
 .pagination .page-info {
     color: var(--text-muted);
     font-size: 0.85rem;
     padding: 0 12px;
 }
 
+.btn.is-inactive {
+	opacity: .5;
+	cursor: not-allowed;
+}
+
+.btn.is-inactive:hover {
+	opacity: .55;
+	border-color: var(--border);
+}
+
+.btn.collect-slide {
+	max-width: 0;
+	padding-left: 0;
+	padding-right: 0;
+	margin-left: -12px;
+	border-left-width: 0;
+	border-right-width: 0;
+	opacity: 0;
+	transform: translateX(10px);
+	overflow: hidden;
+	white-space: nowrap;
+	pointer-events: none;
+	transition:
+		max-width 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+		padding 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+		margin 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+		border-width 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+		transform 0.34s cubic-bezier(0.22, 1, 0.36, 1),
+		opacity 0.2s ease;
+}
+
+.btn.collect-slide.is-shown {
+	max-width: 340px;
+	padding-left: 20px;
+	padding-right: 20px;
+	margin-left: 0;
+	border-left-width: 1px;
+	border-right-width: 1px;
+	opacity: 1;
+	transform: none;
+	pointer-events: auto;
+}
+
+.selection-bar {
+	display: contents;
+}
+
+@media (max-width: 1350px) {
+	.btn.collect-slide:not(.is-shown) {
+		display: none;
+	}
+
+	.selection-bar {
+		position: fixed;
+		left: 16px;
+		right: 16px;
+		bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+		z-index: 900;
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: flex-end;
+		gap: 8px;
+		pointer-events: none;
+	}
+
+	.selection-bar .collect-slide > i {
+		display: none;
+	}
+
+	.selection-bar .btn.collect-slide.is-shown {
+		padding-left: 14px;
+		padding-right: 14px;
+		pointer-events: auto;
+		box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+	}
+
+	body:has(.selection-bar .collect-slide.is-shown) .container {
+		padding-bottom: 120px;
+	}
+}
+
+.collect-count {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	min-width: 22px;
+	height: 20px;
+	padding: 0 6px;
+	border-radius: 999px;
+	background: rgba(255, 255, 255, 0.22);
+	font-size: 0.78rem;
+	font-weight: 600;
+}
+
+.atc-list {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	max-height: 260px;
+	overflow-y: auto;
+	margin-top: 4px;
+}
+
+.atc-item {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	width: 100%;
+	padding: 10px 14px;
+	border: 1px solid var(--border);
+	border-radius: 10px;
+	background: var(--bg-secondary);
+	color: var(--text);
+	font-size: 0.9rem;
+	font-family: inherit;
+	text-align: left;
+	cursor: pointer;
+	transition: border-color 0.15s, background-color 0.15s;
+}
+
+.atc-item:hover { border-color: var(--accent); }
+
+.atc-item.is-picked {
+	border-color: var(--accent);
+	background: color-mix(in srgb, var(--accent) 14%, var(--bg-secondary));
+}
+
+.atc-item-name {
+	display: inline-flex;
+	align-items: center;
+	gap: 8px;
+	min-width: 0;
+	text-align: left;
+	overflow-wrap: anywhere;
+}
+
+.atc-item-name > i:first-child { color: var(--accent-text); }
+.atc-item-lock { color: var(--text-muted); font-size: 0.8rem; }
+
+.atc-item-meta {
+	flex-shrink: 0;
+	font-size: 0.8rem;
+	color: var(--text-muted);
+}
+
+.atc-empty {
+	padding: 18px 4px;
+	color: var(--text-muted);
+	font-size: 0.9rem;
+	line-height: 1.6;
+}
+
+.quota-bar {
+	margin: -6px 0 20px;
+	padding: 14px 18px;
+	background: var(--bg-card);
+	border: 1px solid var(--border);
+	border-radius: 12px;
+}
+
+.quota-bar-head {
+	display: flex;
+	align-items: baseline;
+	justify-content: space-between;
+	gap: 12px;
+	flex-wrap: wrap;
+	margin-bottom: 10px;
+}
+
+.quota-bar-label {
+	font-size: 0.88rem;
+	color: var(--text-secondary);
+}
+
+.quota-bar-label i { color: var(--accent-text); margin-right: 6px; }
+
+.quota-bar-value { font-size: 0.9rem; color: var(--text-secondary); }
+.quota-bar-value strong { color: var(--text); font-size: 1rem; }
+.quota-bar-of { margin-left: 2px; }
+
+.quota-bar-pct {
+	margin-left: 10px;
+	padding: 2px 8px;
+	border-radius: 20px;
+	background: color-mix(in srgb, var(--accent) 16%, transparent);
+	color: var(--accent-text);
+	font-weight: 600;
+	font-size: 0.82rem;
+}
+
+.quota-bar-track {
+	height: 10px;
+	border-radius: 6px;
+	background: var(--bg-secondary);
+	overflow: hidden;
+}
+
+.quota-bar-track > i {
+	display: block;
+	height: 100%;
+	border-radius: 6px;
+	background: linear-gradient(90deg, var(--accent), var(--accent-2));
+	transition: width 0.4s ease;
+	min-width: 2px;
+}
+
+.quota-bar-foot {
+	display: block;
+	margin-top: 8px;
+	font-size: 0.78rem;
+	color: var(--text-muted);
+}
+
+.quota-bar.is-warm .quota-bar-track > i { background: linear-gradient(90deg, var(--accent), var(--warning)); }
+
+.quota-bar.is-high .quota-bar-track > i { background: linear-gradient(90deg, var(--warning), #f97316); }
+.quota-bar.is-high .quota-bar-pct {
+	background: color-mix(in srgb, var(--warning) 18%, transparent);
+	color: var(--warning);
+}
+
+.quota-bar.is-full { border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); }
+.quota-bar.is-full .quota-bar-track > i { background: linear-gradient(90deg, #f97316, var(--danger)); }
+.quota-bar.is-full .quota-bar-pct {
+	background: color-mix(in srgb, var(--danger) 18%, transparent);
+	color: var(--danger);
+}
+
+.limit-warning {
+	display: flex;
+	gap: 14px;
+	align-items: flex-start;
+	background: rgba(245, 158, 11, 0.08);
+	border: 1px solid rgba(245, 158, 11, 0.4);
+	border-radius: 12px;
+	padding: 16px 18px;
+	margin-bottom: 20px;
+}
+
+.limit-warning-icon {
+	font-size: 1.3rem;
+	color: var(--warning);
+	line-height: 1.2;
+}
+
+.limit-warning strong {
+	display: block;
+	margin-bottom: 8px;
+	color: var(--text);
+}
+
+.limit-warning ul {
+	margin: 0 0 8px;
+	padding-left: 20px;
+	color: var(--text-secondary);
+	font-size: 0.9rem;
+}
+
+.limit-warning li { margin-bottom: 4px; }
+
+.limit-warning p {
+	margin: 0;
+	font-size: 0.88rem;
+	color: var(--text-secondary);
+	line-height: 1.6;
+}
+
+.cs-files-list {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+	margin-top: 8px;
+	max-height: 260px;
+	overflow-y: auto;
+}
+.cs-file-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 8px;
+	padding: 6px 10px;
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	background: var(--bg-secondary);
+	font-size: 0.88rem;
+}
+.cs-file-pos { color: var(--text-muted); min-width: 22px; text-align: right; }
+.cs-file-name { flex: 1 1 150px; min-width: 0; overflow-wrap: anywhere; }
+.cs-file-name small { color: var(--text-muted); white-space: nowrap; }
+.cs-file-actions { display: flex; gap: 4px; margin-left: auto; }
+.cs-file-actions .action-btn:disabled { opacity: 0.35; cursor: default; }

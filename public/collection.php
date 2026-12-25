@@ -1,32 +1,28 @@
 <?php
-// Only the translation keys this page's scripts use are inlined for the browser (see Lang::forBrowser).
+
 $i18nScope = 'public';
 require_once __DIR__ . '/../src/config.php';
 require_once __DIR__ . '/../src/includes/Database.php';
-require_once __DIR__ . '/../src/includes/FileManager.php';
+require_once __DIR__ . '/../src/includes/DownloadRefusal.php';
+require_once __DIR__ . '/../src/includes/CollectionUnlock.php';
 require_once __DIR__ . '/../src/includes/file_icons.php';
 require_once __DIR__ . '/../src/includes/AdRenderer.php';
+require_once __DIR__ . '/../src/includes/StorageLocation.php';
 
 MaintenanceMode::guardPage();
+IpBan::guardPage();
 
 $appUrl = APP_URL;
 $collectionId = is_string($_GET['id'] ?? null) ? $_GET['id'] : '';
 $collection = null;
 $error = null;
+$collectionAway = false;
+$closedFiles = [];
 $collectionPage = max(1, (int) ($_GET['page'] ?? 1));
 $collectionPerPage = 25;
 $collectionPages = 1;
 
-// Needed by the shared account modal (header person icon) so it can render the
-// logged-in state on first paint, like index.php / download.php do.
-$currentUser = null;
-if (isset($_SESSION['user_id'])) {
-	$currentUser = [
-		'id' => $_SESSION['user_id'],
-		'username' => $_SESSION['user_name'] ?? __('error.user_fallback'),
-		'is_admin' => $_SESSION['is_admin'] ?? false,
-	];
-}
+$currentUser = PublicPage::viewer();
 
 if (empty($collectionId)) {
 	$error = __('collection.err_missing_id');
@@ -36,7 +32,13 @@ if (empty($collectionId)) {
 	$collection = Database::getCollection($collectionId);
 	if (!$collection) {
 		$error = __('collection.err_gone');
+	} elseif (!StorageLocation::present()) {
+		$error = __('collection.err_unavailable');
+		$collection = null;
+		$collectionAway = true;
+		error_log('The stored files are not in ' . UPLOADS_DIR);
 	} else {
+		$closedFiles = FileAccess::closedMembers($collection['files'], $currentUser !== null ? (int) $currentUser['id'] : null);
 		$collectionPages = max(1, (int) ceil(((int) $collection['file_count']) / $collectionPerPage));
 		$collectionPage = min($collectionPage, $collectionPages);
 		$collection['files'] = array_slice(
@@ -47,14 +49,10 @@ if (empty($collectionId)) {
 	}
 }
 
-// C2: per-collection sharing controls — expiry, one-time, password. A protected collection
-// renders only its meta + a password prompt; file names stay hidden until it is unlocked.
 $needsPassword = false;
 $collectionGone = false;
 if ($collection) {
-	// Expired, a one-time link already used, or its download cap reached ("keep" leaves the
-	// collection, but not its link): nothing can be downloaded from it any more.
-	$closedReason = FileManager::linkClosedReason($collection);
+	$closedReason = FileAccess::linkClosedReason($collection);
 	if ($closedReason !== null) {
 		$error = __([
 			'expired' => 'collection.err_expired',
@@ -63,33 +61,37 @@ if ($collection) {
 		][$closedReason]);
 		$collection = null;
 		$collectionGone = true;
-	} elseif (!empty($collection['password_hash'])) {
+	} elseif (!empty($collection['password_hash']) && !CollectionUnlock::granted($collection)) {
 		$needsPassword = true;
 	}
 }
-// A dead link answers like one: 410 for a link that expired or was used up (it will not come
-// back), 404 for an id that is missing, malformed or unknown. Neither is a page to index.
-$robotsNoindex = $error !== null;
+$robotsNoindex = $error !== null || !SiteOptions::on('search_engines');
 if ($error !== null) {
-	http_response_code($collectionGone ? 410 : 404);
+	http_response_code($collectionAway ? 503 : ($collectionGone ? 410 : 404));
+	if ($collectionAway) {
+		header('Retry-After: 600');
+	}
 }
 
-$theme = $_COOKIE['theme'] ?? 'dark';
 ?>
 <!DOCTYPE html>
-<html lang="<?= Lang::current() ?>">
+<html lang="<?= Lang::current() ?>"<?= Theme::attributes() ?>>
 
 <head>
 	<?php require_once __DIR__ . '/../src/includes/head_meta.php'; ?>
+	<?php if ($collection): ?>
+		<link rel="canonical" href="<?= htmlspecialchars(ShareLinks::collection($collectionId), ENT_QUOTES, 'UTF-8') ?>">
+		<?= ShareLinks::collectionCard($collection) ?>
+	<?php endif; ?>
 	<?php require_once __DIR__ . '/../src/includes/csrf_head.php'; ?>
 	<?php require_once __DIR__ . '/../src/includes/i18n_head.php'; ?>
 	<script src="<?= APP_URL ?>/assets/js/api.js?v=<?= APP_VERSION ?>"></script>
-	<?php /* ui.js also carries the live language switch used by the header (pkt 1). */ ?>
+	<?php ?>
 	<script src="<?= APP_URL ?>/assets/js/ui.js?v=<?= APP_VERSION ?>" defer></script>
 	<script src="<?= APP_URL ?>/assets/js/notifications.js?v=<?= APP_VERSION ?>" defer></script>
 	<title><?= $collection ? htmlspecialchars($collection['name']) : _h('common.error') ?> - <?= htmlspecialchars(APP_NAME, ENT_QUOTES, 'UTF-8') ?></title>
 	<link rel="stylesheet" href="<?= $appUrl ?>/assets/css/base.css?v=<?= APP_VERSION ?>">
-	<?php /* download.css also carries this page's own rules (the collection section). */ ?>
+	<?php ?>
 	<link rel="stylesheet" href="<?= $appUrl ?>/assets/css/download.css?v=<?= APP_VERSION ?>">
 	<link rel="stylesheet" href="<?= $appUrl ?>/assets/css/background.css?v=<?= APP_VERSION ?>">
 	<link rel="stylesheet" href="<?= $appUrl ?>/assets/css/notifications.css?v=<?= APP_VERSION ?>">
@@ -97,14 +99,15 @@ $theme = $_COOKIE['theme'] ?? 'dark';
 	<?= AdRenderer::styles() ?>
 </head>
 
-<body class="<?= $theme === 'light' ? 'light' : '' ?>">
+<body>
 	<div class="container">
 		<?php require_once __DIR__ . '/../src/includes/header_ui.php'; ?>
+		<main id="main" tabindex="-1">
 
 		<?php if ($error): ?>
 			<div class="error-box">
 				<div class="icon"><i class="fa-regular fa-face-frown"></i></div>
-				<h2><?= _h($collectionGone ? 'collection.gone_title' : 'collection.not_found_title') ?></h2>
+				<h1><?= _h($collectionGone ? 'collection.gone_title' : 'collection.not_found_title') ?></h1>
 				<p><?= htmlspecialchars($error) ?></p>
 				<a href="<?= $appUrl ?>/" class="btn btn-primary">
 					<i class="fa-solid fa-house"></i>
@@ -113,9 +116,13 @@ $theme = $_COOKIE['theme'] ?? 'dark';
 			</div>
 		<?php else: ?>
 			<?= AdRenderer::zone('collection_top') ?>
+			<?php $refused = DownloadRefusal::fromAddress(); ?>
+			<?php if ($refused !== null): ?>
+				<div class="auth-message show error" role="alert"><?= htmlspecialchars($refused, ENT_QUOTES, 'UTF-8') ?></div>
+			<?php endif; ?>
 			<div class="file-card">
 				<div class="file-header">
-					<div class="file-name"><i class="fa-solid fa-box-archive coll-title-icon"></i><?= htmlspecialchars($collection['name']) ?></div>
+					<h1 class="file-name"><i class="fa-solid fa-box-archive coll-title-icon" aria-hidden="true"></i><?= htmlspecialchars($collection['name']) ?></h1>
 					<div class="file-meta-grid">
 						<div class="meta-card">
 							<div class="meta-icon"><i class="fa-solid fa-folder-open"></i></div>
@@ -154,28 +161,24 @@ $theme = $_COOKIE['theme'] ?? 'dark';
 							</button>
 						</form>
 					</div>
-					<div class="coll-download-wrap" id="collUnlocked" hidden>
-						<a href="#" id="collDownloadLink" data-collection-download class="btn btn-primary btn-download">
-							<i class="fa-solid fa-file-zipper"></i>
-							<?= _h('collection.download_all') ?>
-						</a>
-					</div>
-
 				<?php elseif ((int) $collection['file_count'] > 0): ?>
 					<div class="coll-download-wrap">
-						<?php /* Runda 10: the ZIP needs a short-lived token now — the id alone is
-						         no longer a download. The click fetches one and follows it. */ ?>
+						<?php ?>
 						<a href="#" data-collection-download class="btn btn-primary btn-download">
 							<i class="fa-solid fa-file-zipper"></i>
 							<?= _h('collection.download_all') ?>
 						</a>
+						<?php if ($closedFiles !== []): ?>
+							<p class="coll-closed-note"><?= _h('collection.closed_note', ['n' => count($closedFiles)]) ?></p>
+						<?php endif; ?>
 					</div>
 
 					<div class="coll-files">
 						<?php foreach ($collection['files'] as $f): ?>
-							<?php $isMedia = strpos($f['mime_type'], 'image/') === 0 || strpos($f['mime_type'], 'video/') === 0; ?>
-							<a class="coll-file" href="<?= htmlspecialchars(
-								$appUrl . '/download.php?id=' . rawurlencode((string) $f['id']),
+							<?php $closed = $closedFiles[(string) $f['id']] ?? null; ?>
+							<?php $isMedia = $closed === null && (strpos($f['mime_type'], 'image/') === 0 || strpos($f['mime_type'], 'video/') === 0); ?>
+							<a class="coll-file<?= $closed !== null ? ' is-closed' : '' ?>" href="<?= htmlspecialchars(
+								ShareLinks::file((string) $f['id']),
 								ENT_QUOTES | ENT_SUBSTITUTE,
 								'UTF-8'
 							) ?>" target="_blank" rel="noopener noreferrer">
@@ -183,24 +186,30 @@ $theme = $_COOKIE['theme'] ?? 'dark';
 										src="<?= $appUrl ?>/api/thumb?id=<?= htmlspecialchars($f['id']) ?>" alt="" loading="lazy"
 										><?php endif; ?><?= fileIconHtml($f['original_name'], $f['mime_type']) ?></span>
 								<span class="cn" title="<?= htmlspecialchars($f['original_name']) ?>"><?= htmlspecialchars($f['original_name']) ?></span>
-								<span class="cs"><?= formatSize((int) $f['size']) ?></span>
+								<span class="cs"><?= $closed !== null ? _h('collection.closed_' . $closed) : formatSize((int) $f['size']) ?></span>
 							</a>
 						<?php endforeach; ?>
 					</div>
 					<?php if ($collectionPages > 1): ?>
+						<?php
+						$pageAddress = static function (int $page) use ($collectionId): string {
+							$address = ShareLinks::collection($collectionId);
+							return htmlspecialchars($address . (str_contains($address, '?') ? '&' : '?') . 'page=' . $page, ENT_QUOTES, 'UTF-8');
+						};
+						?>
 						<nav class="coll-pagination" aria-label="<?= _h('collection.pagination') ?>">
 							<?php if ($collectionPage > 1): ?>
-								<a href="?id=<?= rawurlencode($collectionId) ?>&amp;page=<?= $collectionPage - 1 ?>" rel="prev" aria-label="<?= _h('collection.previous_page') ?>">‹</a>
+								<a href="<?= $pageAddress($collectionPage - 1) ?>" rel="prev" aria-label="<?= _h('collection.previous_page') ?>">‹</a>
 							<?php endif; ?>
 							<?php for ($page = 1; $page <= $collectionPages; $page++): ?>
 								<?php if ($page === $collectionPage): ?>
 									<span class="active" aria-current="page"><?= $page ?></span>
 								<?php else: ?>
-									<a href="?id=<?= rawurlencode($collectionId) ?>&amp;page=<?= $page ?>"><?= $page ?></a>
+									<a href="<?= $pageAddress($page) ?>"><?= $page ?></a>
 								<?php endif; ?>
 							<?php endfor; ?>
 							<?php if ($collectionPage < $collectionPages): ?>
-								<a href="?id=<?= rawurlencode($collectionId) ?>&amp;page=<?= $collectionPage + 1 ?>" rel="next" aria-label="<?= _h('collection.next_page') ?>">›</a>
+								<a href="<?= $pageAddress($collectionPage + 1) ?>" rel="next" aria-label="<?= _h('collection.next_page') ?>">›</a>
 							<?php endif; ?>
 						</nav>
 					<?php endif; ?>
@@ -211,10 +220,9 @@ $theme = $_COOKIE['theme'] ?? 'dark';
 
 			<?= AdRenderer::zone('collection_bottom') ?>
 		<?php endif; ?>
+		</main>
 		<?php require __DIR__ . '/../src/includes/site_footer.php'; ?>
 	</div>
-	<?php /* The toast template ui.js clones for errors and notices (same markup as download.php). */ ?>
-	<div class="toast" id="dlToast"><span id="dlToastText"></span></div>
 	<?php if ($collection): ?>
 		<div class="modal-bg" id="collMembersModal" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="collMembersTitle">
 			<div class="modal">
@@ -225,9 +233,11 @@ $theme = $_COOKIE['theme'] ?? 'dark';
 				<div class="modal-body">
 					<p><?= _h('collection.member_passwords_intro') ?></p>
 					<form id="collMembersForm">
-						<div class="coll-member-list" id="collMemberPasswordList"></div>
+						<div id="collMemberPasswordList"></div>
+						<div class="coll-pw-error" id="collMembersMessage" role="status" hidden></div>
 						<div class="modal-btns">
 							<button type="button" class="btn" data-member-password-close><?= _h('common.cancel') ?></button>
+							<button type="button" class="btn" id="collMembersSkip" hidden><?= _h('fpw.skip_zip') ?></button>
 							<button type="submit" class="btn btn-primary"><i class="fa-solid fa-file-zipper"></i> <?= _h('collection.download_available') ?></button>
 						</div>
 					</form>
@@ -237,23 +247,12 @@ $theme = $_COOKIE['theme'] ?? 'dark';
 	<?php endif; ?>
 
 	<?php if ($collection): ?>
-		<?php
-		$collectionBootstrap = json_encode([
+		<?= PublicPage::data('collectionBootstrap', [
 			'collectionId' => $collectionId,
 			'zipUrl' => $appUrl . '/api/collection?id=' . urlencode($collectionId),
-			'connectionError' => __('common.connection_error'),
-			'skippedNotice' => __('collection.skipped_protected'),
-		], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
-		if ($collectionBootstrap === false) {
-			$collectionBootstrap = '{}';
-		}
-		?>
-		<div id="collectionBootstrap" hidden
-			data-config="<?= htmlspecialchars(
-				$collectionBootstrap,
-				ENT_QUOTES | ENT_SUBSTITUTE,
-				'UTF-8'
-			) ?>"></div>
+		]) ?>
+		<script src="<?= $appUrl ?>/assets/js/util.js?v=<?= APP_VERSION ?>"></script>
+		<script src="<?= $appUrl ?>/assets/js/file-passwords.js?v=<?= APP_VERSION ?>"></script>
 		<script src="<?= $appUrl ?>/assets/js/collection.js?v=<?= APP_VERSION ?>"></script>
 	<?php endif; ?>
 

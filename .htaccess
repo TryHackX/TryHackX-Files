@@ -1,11 +1,6 @@
-# Read only when this project directory sits inside a web server's document root — typically
-# a local development setup reached as http://localhost/<project>/public/. Production and the
-# Docker image point DocumentRoot at public/ itself, so Apache never consults this file there
-# (docs/DEBIAN.md, docker/apache-vhost.conf).
-#
-# Everything outside public/ is refused: source, config/config.local.php, data/, uploads/,
-# tests/, tools/, vendor/, docs/, the Python server and .git/. Listing the forbidden directories
-# one by one (as this file used to) silently missed whatever was added later.
+# Read only when this directory sits inside a web server's document root, as in a local setup reached at
+# http://localhost/<project>/public/. In production and in Docker the document root is public/ itself.
+# Everything outside public/ is refused.
 Options -Indexes -MultiViews
 
 <IfModule mod_rewrite.c>
@@ -13,8 +8,7 @@ Options -Indexes -MultiViews
     RewriteRule !^public(?:/|$) - [F,L]
 </IfModule>
 
-# Fallback for a server without mod_rewrite, and a second line for files that must never be
-# served even from public/.
+# Without mod_rewrite, and a second line for files that must never be served even from public/.
 <FilesMatch "(?:^\.|\.(?:py|pyc|md|lock|service|bat|sh|neon|sql|log)$)">
     <IfModule mod_authz_core.c>
         Require all denied

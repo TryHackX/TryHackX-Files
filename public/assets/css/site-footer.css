@@ -52,7 +52,7 @@
 }
 
 .site-footer a:hover {
-	color: var(--accent);
+	color: var(--accent-text);
 	text-decoration: underline;
 }
 
@@ -84,7 +84,6 @@
 	}
 }
 
-/* Fingers: a taller hit area around the short footer links, without moving the text. */
 @media (pointer: coarse) {
 	.site-footer a {
 		display: inline-block;
@@ -97,4 +96,18 @@
 	.site-footer a {
 		transition: none;
 	}
+}
+
+.site-footer-button {
+	padding: 0;
+	border: 0;
+	background: none;
+	color: inherit;
+	font: inherit;
+	font-weight: 600;
+	cursor: pointer;
+}
+
+.site-footer-button:hover {
+	color: var(--accent-text);
 }

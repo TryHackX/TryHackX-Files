@@ -1,12 +1,5 @@
 <?php
 
-/**
- * Declarative policy for the browser API router.
- *
- * A route is deliberately more than a callable.  The front controller must know whether a
- * request is a read or a write before controller code is allowed to run; otherwise every new
- * handler silently inherits "all methods allowed" and GET requests bypass the CSRF gate.
- */
 final class ApiRoutePolicy
 {
 	private const REQUIRED_KEYS = [
@@ -30,9 +23,6 @@ final class ApiRoutePolicy
 	private const RATE_LIMITS = ['auth', 'lookup', 'read', 'write'];
 
 	/**
-	 * Build one route descriptor.  All policy fields are always present, including fields
-	 * whose value is false/null, so missing metadata can never fall back to permissive defaults.
-	 *
 	 * @param callable|array{class-string,string} $handler
 	 * @param list<string> $methods
 	 * @return array{
@@ -44,7 +34,9 @@ final class ApiRoutePolicy
 	 *   rate_limit: ?string,
 	 *   idempotency: bool,
 	 *   redirect_status: ?int,
-	 *   recent_auth: bool
+	 *   recent_auth: bool,
+	 *   panel: bool,
+	 *   refusal_url: ?string
 	 * }
 	 */
 	public static function route(
@@ -56,7 +48,9 @@ final class ApiRoutePolicy
 		?string $rateLimit = 'read',
 		bool $idempotency = false,
 		?int $redirectStatus = null,
-		bool $recentAuth = false
+		bool $recentAuth = false,
+		bool $panel = false,
+		?string $refusalUrl = null
 	): array {
 		$normalised = array_values(array_unique(array_map(
 			static fn($method): string => strtoupper(trim((string) $method)),
@@ -73,16 +67,14 @@ final class ApiRoutePolicy
 			'idempotency' => $idempotency,
 			'redirect_status' => $redirectStatus,
 			'recent_auth' => $recentAuth,
+			'panel' => $panel,
+			'refusal_url' => $refusalUrl,
 		];
 		self::assertDescriptor($route);
 		return $route;
 	}
 
-	/**
-	 * Reject an incomplete or contradictory descriptor at startup.
-	 *
-	 * @throws LogicException
-	 */
+	/** @throws LogicException */
 	public static function assertDescriptor(array $route): void
 	{
 		foreach (self::REQUIRED_KEYS as $key) {
@@ -111,8 +103,6 @@ final class ApiRoutePolicy
 			throw new LogicException('Unsupported API rate-limit category');
 		}
 
-		// A CSRF check on a safe method gives a false sense of protection: browsers do not send
-		// custom headers during ordinary navigations.  Writes must use an unsafe method.
 		if ($route['csrf'] && array_intersect($route['methods'], ['GET', 'HEAD'])) {
 			throw new LogicException('A CSRF-protected API route cannot allow GET or HEAD');
 		}
@@ -124,22 +114,21 @@ final class ApiRoutePolicy
 		) {
 			throw new LogicException('Unsupported redirect status in API route descriptor');
 		}
-		// Optional for hand-built descriptors; a fresh credential check only means something on
-		// a signed-in, CSRF-protected write.
 		if (array_key_exists('recent_auth', $route) && !is_bool($route['recent_auth'])) {
 			throw new LogicException('API route recent_auth policy must be boolean');
 		}
 		if (!empty($route['recent_auth']) && (!$route['auth'] || !$route['csrf'])) {
 			throw new LogicException('A recent-authentication route must be a signed-in, CSRF-protected write');
 		}
+		if (array_key_exists('panel', $route) && !is_bool($route['panel'])) {
+			throw new LogicException('API route panel policy must be boolean');
+		}
+		if (!empty($route['panel']) && !$route['auth']) {
+			throw new LogicException('A panel route must be a signed-in one');
+		}
 	}
 
-	/**
-	 * Validate the complete table, including duplicate handler mistakes caught by malformed
-	 * descriptors. The associative array itself guarantees unique action names.
-	 *
-	 * @throws LogicException
-	 */
+	/** @throws LogicException */
 	public static function assertTable(array $routes): void
 	{
 		if ($routes === []) {
@@ -156,42 +145,18 @@ final class ApiRoutePolicy
 		}
 	}
 
-	/**
-	 * Resolve the special no-action upload rollback route and deny every undeclared action.
-	 *
-	 * @return array{action:string, route:?array, status:int, allow:list<string>}
-	 */
+	/** @return array{action:string, route:?array, status:int, allow:list<string>} */
 	public static function resolve(array $routes, string $action, string $method): array
 	{
-		$method = strtoupper($method);
-		$key = $action;
-		if ($key === '' && $method === 'DELETE') {
-			$key = '__revert';
-		} elseif (str_starts_with($key, '__')) {
-			// Internal pseudo-routes can only be selected by the front controller's exact
-			// no-action shape; they are never public `?action=` values.
-			return ['action' => $key, 'route' => null, 'status' => 404, 'allow' => []];
+		$route = $routes[$action] ?? null;
+		if ($route === null) {
+			return ['action' => $action, 'route' => null, 'status' => 404, 'allow' => []];
 		}
-
-		if ($key === '' || !isset($routes[$key])) {
-			return ['action' => $key, 'route' => null, 'status' => 404, 'allow' => []];
-		}
-
-		$route = $routes[$key];
 		self::assertDescriptor($route);
-		$allow = $route['methods'];
-		if (!in_array($method, $allow, true)) {
-			return ['action' => $key, 'route' => $route, 'status' => 405, 'allow' => $allow];
-		}
-
-		return ['action' => $key, 'route' => $route, 'status' => 200, 'allow' => $allow];
+		$status = in_array(strtoupper($method), $route['methods'], true) ? 200 : 405;
+		return ['action' => $action, 'route' => $route, 'status' => $status, 'allow' => $route['methods']];
 	}
 
-	/**
-	 * Reserve a browser checkout key in the current session.  The reservation happens before
-	 * any payment/ad controller side effects, and a repeated POST is refused rather than
-	 * creating a second provider order.
-	 */
 	public static function reserveIdempotencyKey(array $route): bool
 	{
 		if (empty($route['idempotency'])) {

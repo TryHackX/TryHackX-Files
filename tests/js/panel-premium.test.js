@@ -1,112 +1,44 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const test = require('node:test');
-const vm = require('node:vm');
 
-const source = fs.readFileSync(
-	path.join(__dirname, '../../public/assets/js/panel-premium.js'),
-	'utf8'
-);
-const cssSource = fs.readFileSync(
-	path.join(__dirname, '../../public/assets/css/panel-premium.css'),
-	'utf8'
-);
-const panelSource = fs.readFileSync(
-	path.join(__dirname, '../../public/assets/js/panel.js'),
-	'utf8'
-);
+const { loadPanelModule, readFile, readScript } = require('./support/page');
 
-function loadModule() {
-	const bootstrap = {
-		dataset: {
-			config: JSON.stringify({
-				apiUrl: '/api.php',
-				appUrl: '/app'
-			})
-		}
-	};
-	const document = {
-		getElementById(id) {
-			return id === 'panelBootstrap' ? bootstrap : null;
-		},
-		querySelectorAll() { return []; }
-	};
-	const window = {
-		FHUtil: {
-			esc: value => String(value ?? ''),
-			safeHttpUrl: value => /^javascript:/i.test(String(value || '')) ? '' : String(value || ''),
-			formatSize: value => String(value),
-			formatDate: value => String(value)
-		},
-		t: key => key,
-		document
-	};
-	const context = {
-		clearTimeout() {},
-		console,
-		document,
-		navigator: { clipboard: { writeText: async () => {} } },
-		setTimeout() { return 1; },
-		window
-	};
-	window.window = window;
-	vm.runInNewContext(source, context, { filename: 'panel-premium.js' });
-	return window.FHPanelPremium;
-}
+const source = readScript('panel-premium.js') + readScript('panel-plans.js') + readScript('panel-my-premium.js');
+const cssSource = readFile('public/assets/css/panel-premium.css');
+const load = (options = {}) => loadPanelModule(['panel-premium.js', 'panel-plans.js'], Object.assign({ tab: 'settings', loose: false }, options));
 
-test('premium module exposes a frozen, bounded action surface', () => {
-	const premium = loadModule();
+const LOADERS = {
+	FHPanelPlans: ['loadPlans', 'loadPaymentPlugins', 'loadPromoCodes'],
+	FHPanelPremium: ['loadPremiumOverview', 'loadPremiumPayments', 'loadPremiumSubscribers'],
+	FHPanelMyPremium: ['loadMyPremium']
+};
 
-	assert.ok(premium);
-	assert.equal(Object.isFrozen(premium), true);
-	for (const action of [
-		'loadPlans',
-		'loadPaymentPlugins',
-		'loadPromoCodes',
-		'loadMyPremium',
-		'loadPremiumOverview',
-		'loadPremiumPayments',
-		'loadPremiumSubscribers',
-		'openPlanGrant',
-		'onPlanLimitsToggle',
-		'openBulkPlanGrant',
-		'updateBulkSourceFields',
-		'previewBulkPlanGrant',
-		'executeBulkPlanGrant',
-		'onPromoScopeChange',
-		'schedulePremiumSearch'
-	]) {
-		assert.equal(typeof premium[action], 'function', action);
+test('each premium module exposes a frozen API of its own screens', () => {
+	const { window } = load();
+	for (const [module, loaders] of Object.entries(LOADERS)) {
+		assert.equal(Object.isFrozen(window[module]), true, module);
+		for (const loader of loaders) assert.equal(typeof window[module][loader], 'function', loader);
 	}
+	assert.equal(typeof window.FHPanelPremium.openPlanGrant, 'function');
+	assert.equal(window.FHPanelPremium.savePlan, undefined);
 });
 
-test('every declarative bulk-plan action is registered by the panel dispatcher', () => {
-	const publicActions = panelSource.match(/const publicActions\s*=\s*\{([\s\S]*?)\n\t\};/);
-	assert.ok(publicActions, 'publicActions registry');
-	for (const action of [
-		'onPlanLimitsToggle',
-		'openBulkPlanGrant',
-		'updateBulkSourceFields',
-		'previewBulkPlanGrant',
-		'executeBulkPlanGrant'
-	]) {
-		assert.match(publicActions[1], new RegExp(`\\b${action}\\b`), action);
+test('buttons drawn by the premium and advertising screens find their functions', () => {
+	const { window } = loadPanelModule(['panel-premium.js', 'panel-plans.js', 'panel-ads.js', 'panel-myads.js', 'panel.js'], { tab: 'user' });
+	for (const module of ['FHPanelPlans', 'FHPanelPremium', 'FHPanelAds', 'FHPanelMyAds']) {
+		for (const [name, action] of Object.entries(window[module])) assert.equal(window.FHPanelActions[name], action, name);
+	}
+	for (const name of ['adCropApply', 'adCropCancel', 'adCropCenter', 'adCropClear', 'adUploaderRecrop']) {
+		assert.equal(typeof window.FHPanelActions[name], 'function', name);
 	}
 });
 
 test('premium loaders are no-ops when their server-rendered panels are absent', async () => {
-	const premium = loadModule();
-
-	await premium.loadPlans();
-	await premium.loadPaymentPlugins();
-	await premium.loadPromoCodes();
-	await premium.loadMyPremium();
-	await premium.loadPremiumOverview();
-	await premium.loadPremiumPayments();
-	await premium.loadPremiumSubscribers();
+	const { window, calls } = load();
+	for (const [module, loaders] of Object.entries(LOADERS)) for (const loader of loaders) await window[module][loader]();
+	assert.deepEqual(calls, []);
 });
 
 test('premium templates use declarative event attributes', () => {
@@ -122,4 +54,15 @@ test('payment provider flags share a wrapping header and are not absolutely stac
 	assert.ok(flagRule);
 	assert.match(flagRule[1], /display:\s*inline-flex/);
 	assert.doesNotMatch(flagRule[1], /position:\s*absolute/);
+});
+
+test('refreshing the plans leaves an unsaved introduction alone', async () => {
+	const { window, byId, calls } = load({
+		html: '<div id="premiumSettings"><textarea id="premIntro">stored</textarea></div><table><tbody id="plansBody"></tbody></table>',
+		api: { admin_plans: { success: true, plans: [], groups: [], settings: { premium_intro: 'stored' } } }
+	});
+	byId('premIntro').value = 'being written';
+	await window.FHPanelPlans.loadPlans();
+	assert.equal(calls.length, 1);
+	assert.equal(byId('premIntro').value, 'being written');
 });

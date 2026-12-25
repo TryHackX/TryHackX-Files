@@ -9,7 +9,6 @@ const eventsSource = fs.readFileSync(
 	'utf8'
 );
 
-/** HTML character references the way a browser decodes them inside an attribute value. */
 function decodeEntities(value) {
 	return value
 		.replace(/&quot;/g, '"')
@@ -19,11 +18,7 @@ function decodeEntities(value) {
 		.replace(/&amp;/g, '&');
 }
 
-/**
- * Tokenise start tags and their attributes like an HTML parser would for well-formed markup:
- * quoted values end at their own quote, unquoted at whitespace. A stored string that closes
- * a quote early therefore shows up as extra attributes — exactly what the tests look for.
- */
+// A stored string that closes a quote early shows up here as extra attributes.
 function parseTags(html) {
 	const tags = [];
 	const tagRe = /<([a-zA-Z][a-zA-Z0-9-]*)((?:\s+[^\s"'<>\/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+))?)*)\s*\/?>/g;
@@ -42,17 +37,10 @@ function parseTags(html) {
 	return tags;
 }
 
-/** Every attribute name of every tag, in document order — the "shape" of a rendering. */
 function shapeOf(html) {
 	return parseTags(html).map(t => t.tag + '[' + t.attrs.map(a => a.name).join(',') + ']');
 }
 
-/**
- * Run a handler string through the real declarative dispatcher (panel-events.js) and report the
- * calls it makes: [{ name, args }]. Every function name that appears in the string is wired to
- * a recorder, so what is under test is the *arguments* and *which* functions get called.
- * `rejected` holds the dispatcher's own refusals (unbalanced quotes, unsupported syntax).
- */
 function runHandler(attrName, source) {
 	const calls = [];
 	const rejected = [];

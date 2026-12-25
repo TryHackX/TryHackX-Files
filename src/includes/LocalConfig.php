@@ -1,12 +1,100 @@
 <?php
 
-/**
- * A storage root as config/config.local.php names it (UPLOADS_PATH, DATA_PATH): an absolute path
- * (`/mnt/storage/data`, `D:/files`, `//nas/share`) is used as-is, a relative one resolves against
- * the project root, and an unset or empty one is $default. The web app, the cron scripts and the
- * workers all resolve it here, so they agree on where the uploads, the settings cache and its
- * lock live — a worker reading another directory's cache never sees the panel's changes.
- */
+require_once dirname(__DIR__) . '/brand.php';
+require_once __DIR__ . '/InputLimits.php';
+
+const FILEHOST_FREE_DISK_MB = 5120;
+const FILEHOST_GUEST_DAILY_MB = 2048;
+const FILEHOST_QUARANTINE_DAYS = 14;
+const FILEHOST_QUARANTINE_MAX_MB = 10240;
+
+function formatSize($bytes, ?string $language = null): string
+{
+	$value = max(0, (int) ($bytes ?? 0));
+	$units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
+	for ($i = 0; $value >= 1024 && $i < count($units) - 1; $i++) {
+		$value /= 1024;
+	}
+	$text = preg_replace('/\.00\z/', '', number_format($value, 2, '.', ''));
+	if (class_exists('Lang', false)) {
+		$separator = $language === null
+			? Lang::t('common.decimal_separator')
+			: Lang::translateFor($language, 'common.decimal_separator');
+		$text = str_replace('.', $separator, $text);
+	}
+	return $text . ' ' . $units[$i];
+}
+
+function filehostDefaultFreeDiskMb(string $directory): int
+{
+	$total = is_dir($directory) ? @disk_total_space($directory) : false;
+	return $total === false || $total <= 0
+		? FILEHOST_FREE_DISK_MB
+		: max(1, min(FILEHOST_FREE_DISK_MB, (int) ($total / 1048576 / 10)));
+}
+
+function filehostLoadConfiguration(string $projectRoot): bool
+{
+	if (getenv('FH_TEST_MODE') === '1') {
+		$nonce = (string) getenv('TEST_HTTP_NONCE');
+		if (preg_match('/\A[0-9a-f]{16,64}\z/D', $nonce) !== 1) {
+			throw new RuntimeException('TEST_HTTP_NONCE must be the nonce of the test run.');
+		}
+		$constants = [
+			'DB_HOST' => getenv('TEST_DB_HOST') ?: 'localhost',
+			'DB_USER' => getenv('TEST_DB_USER') ?: 'root',
+			'DB_PASS' => (string) getenv('TEST_DB_PASS'),
+			'DB_NAME' => getenv('TEST_DB_NAME') ?: 'filehost_test',
+			'DB_PREFIX' => 'fh_',
+			'APP_SECRET_KEY' => 'test-secret-key-0123456789abcdef',
+			'TEST_PASSWORD_COST' => 4,
+			'APP_CANONICAL_URL' => getenv('FILEHOST_CANONICAL_URL') ?: 'http://localhost',
+			'DATA_PATH' => $projectRoot . '/tests/php/.tmp-data-http-' . $nonce,
+			'UPLOADS_PATH' => $projectRoot . '/tests/php/.tmp-uploads-http-' . $nonce,
+		];
+		$trustedProxies = trim((string) getenv('TEST_TRUSTED_PROXIES'));
+		if ($trustedProxies !== '') {
+			$constants['TRUSTED_PROXIES'] = $trustedProxies;
+		}
+		foreach ($constants as $name => $value) {
+			define($name, $value);
+		}
+		return true;
+	}
+	$file = $projectRoot . '/config/config.local.php';
+	if (!is_file($file)) {
+		return false;
+	}
+	require_once $file;
+	return true;
+}
+
+function filehostAppName(): string
+{
+	if (defined('APP_NAME')) {
+		return (string) APP_NAME;
+	}
+	$stored = class_exists('Database', false) ? (string) Database::getSetting('app_name', '') : '';
+	return InputLimits::appName($stored) ?: PRODUCT_NAME;
+}
+
+function filehostUrl(string $path = ''): string
+{
+	static $reported = false;
+	$base = defined('APP_URL') ? (string) APP_URL : '';
+	if ($base === '') {
+		$base = defined('APP_CANONICAL_URL')
+			? (string) APP_CANONICAL_URL
+			: (string) getenv('FILEHOST_CANONICAL_URL');
+		$base = rtrim(trim($base), '/');
+	}
+	if ($base === '' && !$reported) {
+		$reported = true;
+		error_log('APP_CANONICAL_URL is not set: links in e-mails and notifications have no site address.');
+	}
+	return $base . $path;
+}
+
 function filehostResolveStoragePath(?string $configured, string $default, string $projectRoot): string
 {
 	$path = rtrim(str_replace('\\', '/', trim((string) $configured)), '/');
@@ -16,24 +104,84 @@ function filehostResolveStoragePath(?string $configured, string $default, string
 	return preg_match('#^(//|/|[A-Za-z]:/)#', $path) === 1 ? $path : $projectRoot . '/' . ltrim($path, '/');
 }
 
-/**
- * Write (or replace) a string constant in config/config.local.php.
- *
- * The upload location lives there — not in the DB — because it is the one file that both PHP
- * and the Python upload server read, and PHP needs it before any DB connection exists. Editing
- * it from the panel therefore means rewriting that constant.
- */
-function filehostWriteLocalConstant(string $name, string $value, ?string $file = null): bool
+function filehostRealPath(string $path): string
 {
+	$missing = [];
+	$parent = rtrim(str_replace('\\', '/', $path), '/');
+	while ($parent !== '' && realpath($parent) === false && dirname($parent) !== $parent) {
+		array_unshift($missing, basename($parent));
+		$parent = rtrim(str_replace('\\', '/', dirname($parent)), '/');
+	}
+	$parts = explode('/', rtrim(str_replace('\\', '/', (string) realpath($parent !== '' ? $parent : '/')), '/'));
+	foreach ($missing as $part) {
+		if ($part === '..') {
+			array_pop($parts);
+		} elseif ($part !== '.') {
+			$parts[] = $part;
+		}
+	}
+	return implode('/', $parts);
+}
+
+function filehostPathsOverlap(string $first, string $second): bool
+{
+	[$one, $two] = array_map(static function (string $path): string {
+		$real = filehostRealPath($path) . '/';
+		return DIRECTORY_SEPARATOR === '\\' ? strtolower($real) : $real;
+	}, [$first, $second]);
+	return str_starts_with($one, $two) || str_starts_with($two, $one);
+}
+
+/** @return list<array{0: string, 1: string}>|null */
+function filehostDefinitions(string $source): ?array
+{
+	try {
+		$tokens = array_values(array_filter(
+			token_get_all($source, TOKEN_PARSE),
+			static fn(array|string $token): bool => !is_array($token)
+				|| !in_array($token[0], [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT], true)
+		));
+	} catch (ParseError) {
+		return null;
+	}
+	$text = static fn(int $index): string => is_array($tokens[$index] ?? '') ? $tokens[$index][1] : (string) ($tokens[$index] ?? '');
+	$found = [];
+	$depth = 0;
+	foreach ($tokens as $index => $token) {
+		$depth += match (is_array($token) ? $token[0] : $token) {
+			'{', T_CURLY_OPEN, T_DOLLAR_OPEN_CURLY_BRACES => 1,
+			'}' => -1,
+			default => 0,
+		};
+		if (is_array($token) && in_array($token[0], [T_ENDIF, T_ENDFOR, T_ENDFOREACH, T_ENDWHILE, T_ENDSWITCH, T_ENDDECLARE], true)) {
+			return null;
+		}
+		if (strtolower(ltrim($text($index), '\\')) !== 'define' || $text($index + 1) !== '(') {
+			continue;
+		}
+		$before = $index === 0 ? ';' : $text($index - 1);
+		if ($depth !== 0 || !(in_array($before, [';', '}'], true) || str_starts_with($before, '<?'))) {
+			return null;
+		}
+		$value = '';
+		$open = 1;
+		for ($i = $index + 4; $open > 0 && isset($tokens[$i]); $i++) {
+			$open += ['(' => 1, ')' => -1][$text($i)] ?? 0;
+			$value .= $open > 0 ? $text($i) : '';
+		}
+		$found[] = [trim($text($index + 2), "'\""), $value];
+	}
+	return $found;
+}
+
+function filehostWriteLocalConstant(string $name, string $value, ?string $file = null, ?string &$problem = null): bool
+{
+	$problem = 'save';
 	$file ??= PROJECT_ROOT . '/config/config.local.php';
 	$current = @file_get_contents($file);
 	if ($current === false) {
 		return false;
 	}
-	// var_export() writes a PHP string literal that is exact for any input (quotes, backslashes,
-	// newlines). The replacement goes through a callback: as a preg_replace() replacement string
-	// a `$0` or `\1` in the value was expanded, splicing the old define into the new one and
-	// leaving config.local.php unparsable — every page then failed until it was fixed by hand.
 	$line = "define('" . $name . "', " . var_export($value, true) . ');';
 	$pattern = "/^[ \t]*define\s*\(\s*['\"]" . preg_quote($name, '/') . "['\"].*$/m";
 	$updated = preg_match($pattern, $current)
@@ -42,18 +190,40 @@ function filehostWriteLocalConstant(string $name, string $value, ?string $file =
 	if (!is_string($updated)) {
 		return false;
 	}
-	// Publish atomically where the directory allows it, so a failed write cannot leave half a
-	// configuration behind; otherwise (config/ not writable, only the file) write in place.
+	$others = static fn(?array $definitions): array => array_values(array_filter(
+		$definitions ?? [],
+		static fn(array $definition): bool => $definition[0] !== $name
+	));
+	$before = filehostDefinitions($current);
+	$after = filehostDefinitions($updated);
+	$written = array_values(array_filter($after ?? [], static fn(array $definition): bool => $definition[0] === $name));
+	if ($before === null || $written !== filehostDefinitions("<?php\n" . $line) || $others($before) !== $others($after)) {
+		$problem = 'unusual';
+		return false;
+	}
 	$temp = $file . '.tmp.' . bin2hex(random_bytes(6));
-	if (@file_put_contents($temp, $updated, LOCK_EX) === strlen($updated)) {
+	$umask = umask(0077);
+	$complete = @file_put_contents($temp, $updated, LOCK_EX) === strlen($updated);
+	umask($umask);
+	if ($complete) {
 		$mode = @fileperms($file);
 		if ($mode !== false) {
 			@chmod($temp, $mode & 0777);
 		}
 		if (@rename($temp, $file)) {
+			filehostForgetCompiled($file);
 			return true;
 		}
 	}
 	@unlink($temp);
-	return @file_put_contents($file, $updated, LOCK_EX) !== false;
+	$written = @file_put_contents($file, $updated, LOCK_EX) !== false;
+	filehostForgetCompiled($file);
+	return $written;
+}
+
+function filehostForgetCompiled(string $file): void
+{
+	if (function_exists('opcache_invalidate')) {
+		@opcache_invalidate($file, true);
+	}
 }

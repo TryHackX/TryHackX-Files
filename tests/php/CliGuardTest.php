@@ -4,11 +4,6 @@ use PHPUnit\Framework\TestCase;
 
 require_once dirname(__DIR__, 2) . '/src/includes/CliGuard.php';
 
-/**
- * Maintenance scripts run as root leave files the services cannot read (a restored upload, a
- * repaired manifest, a quarantine copy). The guard refuses root and names the account to use;
- * the decision is tested here with injected user ids.
- */
 final class CliGuardTest extends TestCase
 {
 	public function testRootIsRefusedWithTheCommandForTheStorageOwner(): void
@@ -22,15 +17,14 @@ final class CliGuardTest extends TestCase
 		$this->assertStringContainsString('--allow-root', $refusal);
 	}
 
-	/** Every script that writes runtime files or database state calls the guard before anything else. */
 	public function testEveryMaintenanceScriptCallsTheGuard(): void
 	{
-		$scripts = ['cleanup.php', 'file-quarantine.php', 'check-storage-integrity.php', 'mail-worker.php', 'migrate.php'];
+		$scripts = ['cleanup.php', 'file-quarantine.php', 'check-storage-integrity.php', 'mail-worker.php', 'migrate.php', 'set-setting.php'];
 		foreach ($scripts as $script) {
 			$source = (string) file_get_contents(dirname(__DIR__, 2) . '/scripts/' . $script);
 			$this->assertMatchesRegularExpression('/^CliGuard::refuseRoot\(/m', $source, $script);
 			$this->assertLessThan(
-				strpos($source, 'config.local.php'),
+				strpos($source, 'CliBootstrap::start()'),
 				strpos($source, 'CliGuard::refuseRoot('),
 				"$script checks for root before it loads the configuration"
 			);
@@ -88,7 +82,6 @@ final class CliGuardTest extends TestCase
 		$saved = [$_SERVER['argv'] ?? null, $_SERVER['argc'] ?? null];
 		$_SERVER['argv'] = ['scripts/file-quarantine.php', '--allow-root', 'restore', 'AbC123'];
 		try {
-			// --allow-root lets even root through, so this returns whoever runs the suite.
 			CliGuard::refuseRoot();
 			$this->assertSame(['scripts/file-quarantine.php', 'restore', 'AbC123'], $_SERVER['argv']);
 			$this->assertSame(3, $_SERVER['argc']);
@@ -108,7 +101,6 @@ final class CliGuardTest extends TestCase
 		}
 		$self = posix_getpwuid(posix_geteuid());
 		$this->assertIsArray($self);
-		// The bootstrap creates UPLOADS_DIR for this run, so it belongs to the account running it.
 		$this->assertSame($self['name'], CliGuard::serviceAccount());
 	}
 }

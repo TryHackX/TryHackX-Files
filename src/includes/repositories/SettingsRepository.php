@@ -1,25 +1,14 @@
 <?php
-/**
- * SettingsRepository.
- *
- * Owns the settings table plus request-local and cross-request caching. The persisted cache
- * is data-only JSON. All readers, writers and invalidators use one process lock, so an older
- * DB snapshot cannot be published after a newer setting was committed.
- */
+
 final class SettingsRepository
 {
 	private const CACHE_FORMAT_VERSION = 1;
 
-	/** All settings, cached for the whole request. */
 	private static ?array $cache = null;
+	private static bool $problemReported = false;
 
 	private static function dataDirectory(): string
 	{
-		// The production config normally defines DATA_DIR before this repository is loaded.
-		// The installer is deliberately self-contained, though, and writes default settings
-		// before config.local.php exists. From repositories/ the project root is three levels
-		// up; using ../../data accidentally targeted src/data and failed on a correctly
-		// read-only source tree under Debian.
 		return defined('DATA_DIR') ? DATA_DIR : dirname(__DIR__, 3) . '/data';
 	}
 
@@ -41,7 +30,7 @@ final class SettingsRepository
 	private static function ensureDataDirectory(): void
 	{
 		$directory = self::dataDirectory();
-		if (!is_dir($directory) && !mkdir($directory, 0700, true) && !is_dir($directory)) {
+		if (!is_dir($directory) && !@mkdir($directory, 0700, true) && !is_dir($directory)) {
 			throw new RuntimeException('Cannot create the settings cache directory.');
 		}
 		if (!is_dir($directory) || is_link($directory)) {
@@ -51,7 +40,6 @@ final class SettingsRepository
 
 	private static function protectFile(string $path): void
 	{
-		// chmod does not model Windows ACLs. The data directory ACL is authoritative there.
 		if (DIRECTORY_SEPARATOR === '\\') {
 			@chmod($path, 0600);
 			return;
@@ -72,7 +60,7 @@ final class SettingsRepository
 		$offset = 0;
 		$length = strlen($payload);
 		while ($offset < $length) {
-			$written = fwrite($handle, substr($payload, $offset));
+			$written = @fwrite($handle, substr($payload, $offset));
 			if ($written === false || $written === 0) {
 				throw new RuntimeException('Cannot write the settings cache.');
 			}
@@ -87,8 +75,6 @@ final class SettingsRepository
 	}
 
 	/**
-	 * Serialize every cache read/write/invalidation.
-	 *
 	 * @template T
 	 * @param callable():T $operation
 	 * @return T
@@ -97,10 +83,8 @@ final class SettingsRepository
 	{
 		self::ensureDataDirectory();
 		$lockPath = self::lockPath();
-		// Permissions are set when the lock file is created, not re-asserted on every request:
-		// chmod() is a metadata write, and this runs on every page view.
 		$created = !file_exists($lockPath);
-		$lock = fopen($lockPath, 'c+b');
+		$lock = @fopen($lockPath, 'c+b');
 		if ($lock === false) {
 			throw new RuntimeException('Cannot open the settings cache lock.');
 		}
@@ -129,7 +113,7 @@ final class SettingsRepository
 		if (!is_file($path) || is_link($path)) {
 			throw new RuntimeException($label . ' path is not a regular file.');
 		}
-		if (!unlink($path)) {
+		if (!@unlink($path)) {
 			throw new RuntimeException('Cannot remove ' . $label . '.');
 		}
 	}
@@ -151,7 +135,7 @@ final class SettingsRepository
 			throw new RuntimeException('Settings cache path is not a regular file.');
 		}
 
-		$raw = file_get_contents($path);
+		$raw = @file_get_contents($path);
 		if ($raw === false) {
 			throw new RuntimeException('Cannot read the settings cache.');
 		}
@@ -192,7 +176,7 @@ final class SettingsRepository
 
 		$target = self::cachePath();
 		$temp = $target . '.tmp.' . getmypid() . '.' . bin2hex(random_bytes(8));
-		$handle = fopen($temp, 'x+b');
+		$handle = @fopen($temp, 'x+b');
 		if ($handle === false) {
 			throw new RuntimeException('Cannot exclusively create a temporary settings cache.');
 		}
@@ -203,13 +187,11 @@ final class SettingsRepository
 			fclose($handle);
 			$handle = null;
 
-			// POSIX replaces atomically. On Windows the guarded fallback removes a previous
-			// target first; cooperating readers cannot observe the gap because they hold this lock.
-			if (!rename($temp, $target)) {
+			if (!@rename($temp, $target)) {
 				if (file_exists($target) || is_link($target)) {
 					self::removeRegularFile($target, 'previous settings cache');
 				}
-				if (!rename($temp, $target)) {
+				if (!@rename($temp, $target)) {
 					throw new RuntimeException('Cannot publish the settings cache atomically.');
 				}
 			}
@@ -224,71 +206,81 @@ final class SettingsRepository
 		}
 	}
 
-	/**
-	 * Load every setting once per request. A malformed cache is reported, discarded and
-	 * rebuilt from the database. The former executable PHP cache is never included.
-	 */
 	private static function load(): array
 	{
 		if (self::$cache !== null) {
 			return self::$cache;
 		}
 
-		// The common case — a published cache — is read under a SHARED lock, so concurrent
-		// requests no longer queue behind each other just to read settings. Writers and the
-		// rebuild below still take the exclusive lock, so a reader never sees a half-written
-		// file or an older snapshot published after a newer setting.
 		try {
 			$cached = self::withCacheLock(static function (): ?array {
 				return self::readCacheUnlocked();
 			}, LOCK_SH);
 		} catch (RuntimeException $e) {
-			$cached = null; // the exclusive path below reports and rebuilds a bad cache
+			$cached = null;
 		}
 		if ($cached !== null) {
 			return self::$cache = $cached;
 		}
 
-		return self::withCacheLock(static function (): array {
-			if (self::$cache !== null) {
-				return self::$cache;
-			}
-
-			self::removeRegularFile(self::legacyCachePath(), 'legacy settings cache');
-
-			try {
-				$cached = self::readCacheUnlocked();
-			} catch (RuntimeException $e) {
-				error_log('Settings cache rejected: ' . $e->getMessage());
-				self::removeRegularFile(self::cachePath(), 'invalid settings cache');
-				$cached = null;
-			}
-			if ($cached !== null) {
-				return self::$cache = $cached;
-			}
-
-			$pdo = Database::getInstance();
-			if (!$pdo) {
-				return [];
-			}
-
-			$table = Database::table('settings');
-			try {
-				$stmt = $pdo->query("SELECT * FROM `{$table}`");
-				$settings = [];
-				while ($row = $stmt->fetch()) {
-					$settings[$row['setting_key']] = $row['setting_value'];
-				}
-			} catch (PDOException $e) {
-				return [];
-			}
-
-			self::writeCacheUnlocked($settings);
-			return self::$cache = $settings;
-		});
+		try {
+			$settings = self::withCacheLock(static fn(): ?array => self::rebuildUnlocked());
+		} catch (RuntimeException $e) {
+			self::reportCacheProblem($e);
+			$settings = self::readDatabase();
+		}
+		if ($settings === null) {
+			return [];
+		}
+		return self::$cache = $settings;
 	}
 
-	/** Drop both request-local and persisted cache copies, reporting every I/O failure. */
+	private static function rebuildUnlocked(): ?array
+	{
+		try {
+			$cached = self::readCacheUnlocked();
+		} catch (RuntimeException $e) {
+			error_log('Settings cache rejected: ' . $e->getMessage());
+			self::removeRegularFile(self::cachePath(), 'invalid settings cache');
+			$cached = null;
+		}
+		if ($cached !== null) {
+			return $cached;
+		}
+		$settings = self::readDatabase();
+		if ($settings !== null) {
+			try {
+				self::removeRegularFile(self::legacyCachePath(), 'legacy settings cache');
+				self::writeCacheUnlocked($settings);
+			} catch (RuntimeException $e) {
+				self::reportCacheProblem($e);
+			}
+		}
+		return $settings;
+	}
+
+	private static function readDatabase(): ?array
+	{
+		$pdo = Database::getInstance();
+		if (!$pdo) {
+			return null;
+		}
+		try {
+			return $pdo->query('SELECT `setting_key`, `setting_value` FROM `' . Database::table('settings') . '`')
+				->fetchAll(PDO::FETCH_KEY_PAIR);
+		} catch (PDOException $e) {
+			return null;
+		}
+	}
+
+	private static function reportCacheProblem(RuntimeException $problem): void
+	{
+		if (!self::$problemReported) {
+			self::$problemReported = true;
+			error_log('Settings are read from the database on every request: ' . $problem->getMessage());
+		}
+	}
+
 	public static function invalidateCache(): void
 	{
 		self::withCacheLock(static function (): void {
@@ -296,14 +288,6 @@ final class SettingsRepository
 		});
 	}
 
-	/**
-	 * Drop only the request-local copy, so the next read reloads from the shared cache.
-	 *
-	 * A request lives for milliseconds, but a worker process lives for weeks: without this it
-	 * would answer from the settings it happened to read at start-up, and a mail transport
-	 * changed in the panel would not take effect until someone restarted the service.
-	 * Invalidating instead would delete the shared cache every web request depends on.
-	 */
 	public static function forgetLocalCache(): void
 	{
 		self::$cache = null;
@@ -315,9 +299,6 @@ final class SettingsRepository
 		return array_key_exists($key, $settings) ? $settings[$key] : $default;
 	}
 
-	/**
-	 * Read a secret setting, transparently decrypting it. Legacy plaintext is returned as-is.
-	 */
 	public static function getSecret(string $key, $default = null)
 	{
 		$raw = self::get($key, null);
@@ -328,7 +309,6 @@ final class SettingsRepository
 		return Crypto::decrypt((string) $raw);
 	}
 
-	/** Store a secret setting encrypted at rest. Empty value clears it. */
 	public static function setSecret(string $key, string $value): bool
 	{
 		require_once __DIR__ . '/../Crypto.php';
@@ -342,14 +322,17 @@ final class SettingsRepository
 			return false;
 		}
 
+		$store = static function () use ($pdo, $key, $value): bool {
+			$table = Database::table('settings');
+			$stmt = $pdo->prepare(
+				"INSERT INTO `{$table}` (`setting_key`, `setting_value`) VALUES (?, ?)
+				 ON DUPLICATE KEY UPDATE `setting_value` = VALUES(`setting_value`)"
+			);
+			return $stmt->execute([$key, $value]);
+		};
 		try {
-			return self::withCacheLock(static function () use ($pdo, $key, $value): bool {
-				$table = Database::table('settings');
-				$stmt = $pdo->prepare(
-					"INSERT INTO `{$table}` (`setting_key`, `setting_value`) VALUES (?, ?)
-					 ON DUPLICATE KEY UPDATE `setting_value` = VALUES(`setting_value`)"
-				);
-				$ok = $stmt->execute([$key, $value]);
+			return self::withCacheLock(static function () use ($store): bool {
+				$ok = $store();
 				if ($ok) {
 					self::invalidateUnlocked();
 				}
@@ -357,11 +340,95 @@ final class SettingsRepository
 			});
 		} catch (PDOException $e) {
 			return false;
+		} catch (RuntimeException $e) {
+			if (file_exists(self::cachePath()) || is_link(self::cachePath())) {
+				throw $e;
+			}
+			self::reportCacheProblem($e);
+			self::$cache = null;
+			return $store();
+		}
+	}
+
+	/**
+	 * @param array<string, string|int> $values
+	 * @param array<string, string> $secrets
+	 */
+	public static function setMany(array $values, array $secrets = [], ?SettingsHistory $history = null): bool
+	{
+		require_once __DIR__ . '/../Crypto.php';
+		foreach ($secrets as $key => $secret) {
+			$values[$key] = $secret === '' ? '' : Crypto::encrypt($secret);
+		}
+		$pdo = Database::getInstance();
+		if (!$pdo) {
+			return false;
+		}
+		$values = array_map('strval', $values);
+		$store = static function () use ($pdo, $values, $secrets, $history): void {
+			$pdo->beginTransaction();
+			try {
+				if ($history !== null) {
+					$before = $pdo->prepare(
+						'SELECT `setting_key`, `setting_value` FROM `' . Database::table('settings') . '`
+						 WHERE `setting_key` IN (' . implode(', ', array_fill(0, count($values), '?')) . ') FOR UPDATE'
+					);
+					$before->execute(array_keys($values));
+					$history->write($pdo, $before->fetchAll(PDO::FETCH_KEY_PAIR), $values, array_keys($secrets));
+				}
+				$stmt = $pdo->prepare(
+					'INSERT INTO `' . Database::table('settings') . '` (`setting_key`, `setting_value`) VALUES (?, ?)
+					 ON DUPLICATE KEY UPDATE `setting_value` = VALUES(`setting_value`)'
+				);
+				foreach ($values as $key => $value) {
+					$stmt->execute([$key, $value]);
+				}
+				$pdo->commit();
+			} catch (Throwable $e) {
+				if ($pdo->inTransaction()) {
+					$pdo->rollBack();
+				}
+				throw $e;
+			}
+		};
+		try {
+			self::withCacheLock(static function () use ($store): void {
+				$store();
+				self::invalidateUnlocked();
+			});
+			return true;
+		} catch (PDOException $e) {
+			error_log('Settings were not saved: ' . $e->getMessage());
+			return false;
+		} catch (RuntimeException $e) {
+			if (file_exists(self::cachePath()) || is_link(self::cachePath())) {
+				throw $e;
+			}
+			self::reportCacheProblem($e);
+			self::$cache = null;
+			try {
+				$store();
+				return true;
+			} catch (PDOException $e) {
+				return false;
+			}
 		}
 	}
 
 	public static function all(): array
 	{
 		return self::load();
+	}
+
+	/** @return list<string> */
+	public static function unreadableSecrets(): array
+	{
+		require_once __DIR__ . '/../Crypto.php';
+		return array_values(array_filter(
+			array_keys(self::load()),
+			static fn(string|int $key): bool => $key !== 'payu_access_token'
+				&& Crypto::isEncrypted((string) self::$cache[$key])
+				&& Crypto::decrypt((string) self::$cache[$key]) === ''
+		));
 	}
 }

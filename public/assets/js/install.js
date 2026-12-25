@@ -141,7 +141,7 @@
 		};
 	}
 
-	['db_host', 'db_name', 'db_user', 'db_pass', 'db_prefix'].forEach((id) => {
+	['db_host', 'db_name', 'db_user', 'db_pass', 'db_prefix', 'uploads_path', 'lock_uploads_path'].forEach((id) => {
 		$('#' + id).addEventListener('input', () => {
 			dbTested = false;
 			$('#toStep3').disabled = true;
@@ -164,7 +164,7 @@
 				alertBox.classList.add('ok', 'show');
 				alertBox.textContent = '✓ ' + result.message
 					+ (result.tables_exist
-						? ' Existing tables were found — their data will be preserved.'
+						? ' Existing tables were found. Their data and settings stay. A new encryption key is made, so saved SMTP, CAPTCHA and payment keys have to be typed again, unless you put the old APP_SECRET_KEY into config/config.local.php after the installation.'
 						: '')
 					+ (!result.db_exists ? ' The database will be created.' : '');
 			} else {
@@ -280,16 +280,17 @@
 		const alertBox = $('#install-alert');
 		const progress = $('#progressBar');
 
-		$('#retryActions').style.display = 'none';
+		$('#retryActions').hidden = true;
 		alertBox.classList.remove('show');
-		$('#success').style.display = 'none';
-		$('#installing').style.display = 'block';
+		$('#success').hidden = true;
+		$('#installing').hidden = false;
 		renderInstallTasks(tasksBox);
 
 		const payloads = {
 			default_settings: {
 				app_name: $('#app_name').value.trim(),
-				canonical_url: $('#canonical_url').value.trim()
+				canonical_url: $('#canonical_url').value.trim(),
+				timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || ''
 			},
 			create_admin: {
 				username: $('#adm_user').value.trim(),
@@ -299,6 +300,7 @@
 		};
 
 		let finalizeData = null;
+		let settingsData = null;
 		for (let index = 0; index < installSteps.length; index++) {
 			const step = installSteps[index];
 			const row = $('#task-' + step.id);
@@ -309,7 +311,11 @@
 			try {
 				const result = await apiPost(step.id, payloads[step.id] || {});
 				if (!result.success) {
+					$('#editDetailsBtn').dataset.back = String(result.step || 2);
 					throw new Error(result.error || 'Unknown error');
+				}
+				if (step.id === 'default_settings') {
+					settingsData = result;
 				}
 
 				row.classList.remove('running');
@@ -328,12 +334,21 @@
 				status.textContent = '✕';
 				alertBox.textContent = error instanceof Error ? error.message : String(error);
 				alertBox.classList.add('show');
-				$('#retryActions').style.display = 'flex';
+				$('#retryActions').hidden = false;
 				return;
 			}
 		}
 
-		showSuccess(finalizeData);
+		showSuccess(finalizeData, settingsData || {});
+	}
+
+	function mailSummary(settings) {
+		if (!settings.email_sender_valid) {
+			return '⚠ set the sender address in Settings > E-mail';
+		}
+		return settings.email_method === 'local'
+			? '✓ sent by the mail server of this machine'
+			: '⚠ check it in Settings > E-mail';
 	}
 
 	function summaryRow(labelText, valueText) {
@@ -346,13 +361,17 @@
 		return row;
 	}
 
-	function showSuccess(finalizeData) {
+	function showSuccess(finalizeData, settings) {
 		const db = dbConfig();
 		$('#summaryBox').replaceChildren(
-			summaryRow('Service', $('#app_name').value.trim() || 'TryHackX Files'),
+			summaryRow('Service', settings.app_name || $('#app_name').value.trim() || 'TryHackX Files'),
 			summaryRow('Database', db.name + ' @ ' + db.host),
 			summaryRow('Table prefix', db.prefix || '(none)'),
+			summaryRow('Uploads directory', db.uploads_path || 'uploads/ in the project'),
 			summaryRow('Administrator', $('#adm_user').value.trim()),
+			summaryRow('Space for each account', settings.account_quota_mb ? settings.account_quota_mb + ' MiB' : 'no limit'),
+			summaryRow('Settings', settings.kept ? 'kept from the database' : 'defaults'),
+			summaryRow('E-mail', mailSummary(settings)),
 			summaryRow(
 				'Python server',
 				finalizeData && finalizeData.python_reloaded
@@ -362,10 +381,10 @@
 		);
 
 		if (!finalizeData || !finalizeData.python_reloaded) {
-			$('#pythonHint').style.display = 'block';
+			$('#pythonHint').hidden = false;
 		}
-		$('#installing').style.display = 'none';
-		$('#success').style.display = 'block';
+		$('#installing').hidden = true;
+		$('#success').hidden = false;
 	}
 
 	$('#retryBtn').addEventListener('click', () => {

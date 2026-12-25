@@ -1,9 +1,5 @@
 <?php
 
-/**
- * GroupRepository: named limit profiles; exactly one default; members resolve to default
- * when unassigned or pointing at a deleted group.
- */
 final class GroupRepositoryTest extends RepoTestCase
 {
 	protected function setUp(): void
@@ -16,7 +12,7 @@ final class GroupRepositoryTest extends RepoTestCase
 
 	public function testDefaultGroupExists(): void
 	{
-		$def = Database::getDefaultGroup();
+		$def = GroupRepository::getDefault();
 		$this->assertIsArray($def);
 		$this->assertSame(1, (int) $def['is_default']);
 	}
@@ -65,7 +61,7 @@ final class GroupRepositoryTest extends RepoTestCase
 
 	public function testCannotDeleteDefaultButCanDeleteOther(): void
 	{
-		$def = Database::getDefaultGroup();
+		$def = GroupRepository::getDefault();
 		$this->assertFalse(Database::deleteGroup((int) $def['id'])['success']);
 
 		$id = (int) Database::saveGroup(null, ['name' => 'Temp'])['id'];
@@ -79,7 +75,7 @@ final class GroupRepositoryTest extends RepoTestCase
 		$pdo = Database::getInstance();
 		$defaults = (int) $pdo->query("SELECT COUNT(*) FROM `" . Database::table('groups') . "` WHERE `is_default` = 1")->fetchColumn();
 		$this->assertSame(1, $defaults);
-		$this->assertSame($id, (int) Database::getDefaultGroup()['id']);
+		$this->assertSame($id, (int) GroupRepository::getDefault()['id']);
 	}
 
 	public function testAssignUserResolvesGroupThenDefault(): void
@@ -94,7 +90,6 @@ final class GroupRepositoryTest extends RepoTestCase
 		$this->assertTrue(Database::setUserGroup($uid, $gid));
 		$this->assertSame('Assigned', Database::getUserGroup($uid)['name']);
 
-		// Clearing the group falls back to the default.
 		$this->assertTrue(Database::setUserGroup($uid, null));
 		$this->assertSame(1, (int) Database::getUserGroup($uid)['is_default']);
 	}
@@ -136,7 +131,7 @@ final class GroupRepositoryTest extends RepoTestCase
 	public function testModeratorAndPlanLimitsMergeInTheUsersFavour(): void
 	{
 		$pdo = Database::getInstance();
-		$default = Database::getDefaultGroup();
+		$default = GroupRepository::getDefault();
 		Database::saveGroup((int) $default['id'], [
 			'name' => 'Default',
 			'max_file_size_mb' => 100,

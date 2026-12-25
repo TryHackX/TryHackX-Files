@@ -12,6 +12,7 @@ final class RateLimiterTest extends RepoTestCase
 
 	public function testAtomicHitReturnsTheStoredCounterWithoutAReadRace(): void
 	{
+		self::awaitFreshWindow(RateLimiter::limitsFor('auth')[1]);
 		$first = RateLimiter::hit('test:atomic', 'auth');
 		$second = RateLimiter::hit('test:atomic', 'auth');
 
@@ -44,9 +45,9 @@ final class RateLimiterTest extends RepoTestCase
 		$this->assertGreaterThan(time(), $result['reset']);
 	}
 
-	/** Failure-only limits look before they count. */
 	public function testExceededPeeksWithoutCountingAndTripsAtTheLimit(): void
 	{
+		self::awaitFreshWindow(RateLimiter::limitsFor('login_account')[1]);
 		$this->assertFalse(RateLimiter::exceeded('acct:42', 'login_account'));
 		$this->assertFalse(RateLimiter::exceeded('acct:42', 'login_account'), 'looking costs nothing');
 		for ($i = 0; $i < 9; $i++) {
@@ -57,18 +58,12 @@ final class RateLimiterTest extends RepoTestCase
 		$this->assertTrue(RateLimiter::exceeded('acct:42', 'login_account'));
 		$this->assertFalse(RateLimiter::exceeded('acct:43', 'login_account'), 'per account');
 
-		// A row left over from an earlier window does not count.
 		$table = Database::table('rate_limits');
 		Database::getInstance()->exec("UPDATE `{$table}` SET `window_start` = `window_start` - 900");
 		$this->assertFalse(RateLimiter::exceeded('acct:42', 'login_account'));
 		$this->assertGreaterThan(0, RateLimiter::secondsLeft('login_account'));
 	}
 
-	/**
-	 * Credential-checking actions are counted per action and per network, so a sign-up form
-	 * checking a username as it is typed never spends the budget a sign-in needs, and an
-	 * IPv6 /64 is one client.
-	 */
 	public function testApiBucketsSeparateAuthActionsAndGroupIpv6Networks(): void
 	{
 		$this->assertSame('ip:203.0.113.9|user_login', RateLimiter::bucketFor('203.0.113.9', 'auth', 'user_login'));
@@ -83,10 +78,6 @@ final class RateLimiterTest extends RepoTestCase
 		);
 	}
 
-	/**
-	 * Wrong sign-in passwords are counted for the account and for the account as seen from one
-	 * network. A network that used up its guesses says nothing about any other network.
-	 */
 	public function testSignInFailuresFromOneNetworkLeaveOtherNetworksAlone(): void
 	{
 		$account = AuthController::loginAccountBucket(42);
@@ -100,6 +91,7 @@ final class RateLimiterTest extends RepoTestCase
 			'one IPv6 /64 is one network'
 		);
 
+		self::awaitFreshWindow(RateLimiter::limitsFor('login_account')[1]);
 		for ($i = 0; $i < 10; $i++) {
 			RateLimiter::hit($account, 'login_account');
 			RateLimiter::hit($attacker, 'login_account');
@@ -109,13 +101,8 @@ final class RateLimiterTest extends RepoTestCase
 		$this->assertFalse(RateLimiter::exceeded($owner, 'login_account'));
 	}
 
-	/**
-	 * Nothing a stranger can cause ever refuses the right password: with a captcha configured
-	 * every limit asks for it, and without one only the exhausted network is turned away.
-	 */
 	public function testTheSignInGateNeverLetsAStrangerLockTheAccount(): void
 	{
-		// [captcha configured, account limit, network limit, per-address captcha rule] => gate
 		$cases = [
 			[false, false, false, false, 'open'],
 			[false, true, false, false, 'open'],

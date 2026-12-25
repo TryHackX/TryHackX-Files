@@ -57,7 +57,16 @@ jobs:
         run: composer analyse
 
       - name: Compile Python
-        run: python3 -m compileall -q upload_server.py tests/python
+        run: python3 -m compileall -q upload_server.py sidecar scripts/thumbnail_worker.py tests/python
+
+      - name: Use Node 24
+        run: |
+          node_bin="$(find "${RUNNER_TOOL_CACHE}/node" -maxdepth 3 -type d -path '*/24.*/x64/bin' | sort -V | tail -n1)"
+          if [ -z "${node_bin}" ]; then
+            echo "The runner image has no Node 24" >&2
+            exit 1
+          fi
+          echo "${node_bin}" >> "${GITHUB_PATH}"
 
       - name: Test shared browser UI helpers
         run: node --test tests/js/*.test.js
@@ -77,6 +86,9 @@ jobs:
       - name: Test the Debian installer's re-run decisions
         run: bash tests/shell/install-debian-test.sh
 
+      - name: Test the annotations of failures
+        run: bash tests/shell/gh-annotate-test.sh
+
       - name: Validate Compose model
         env:
           MYSQL_ROOT_PASSWORD: ci-root-password
@@ -91,7 +103,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 8.1 is the declared minimum. MariaDB 11.4 is the oldest LTS covered, 11.8 is the
+        # 8.1 is the declared minimum, 8.2 with MariaDB 10.11 is Debian 12. MariaDB 11.8 is the
         # production server, MySQL 8.4 the other family.
         php: ['8.1', '8.4', '8.5', '8.6']
         database:
@@ -112,6 +124,11 @@ jobs:
           - php: '8.1'
             phpunit_version: '10.5.66'
             phpunit_sha256: 42bcac97bbf9fb1aecf5a7d6a1b37123a11e7e295458978f0e268999f6d9e50f
+          - php: '8.2'
+            database: mariadb-10.11
+            database_image: mariadb:10.11
+            phpunit_version: '10.5.66'
+            phpunit_sha256: 42bcac97bbf9fb1aecf5a7d6a1b37123a11e7e295458978f0e268999f6d9e50f
           - php: '8.4'
             phpunit_version: '12.5.39'
             phpunit_sha256: cf9a68e3e294257fac2da235c2dcfef29efd90462cafd67941ef32f52142dfce
@@ -121,6 +138,9 @@ jobs:
           - php: '8.6'
             phpunit_version: '12.5.39'
             phpunit_sha256: cf9a68e3e294257fac2da235c2dcfef29efd90462cafd67941ef32f52142dfce
+          - php: '8.5'
+            database: mariadb-11.8
+            order: reverse
           - database: mysql-8.4
             database_image: mysql:8.4
           - database: mariadb-11.4
@@ -184,16 +204,33 @@ jobs:
           TEST_DB_NONCE="$(php -r 'echo bin2hex(random_bytes(12));')"
           export TEST_DB_NONCE
           export TEST_DB_NAME="filehost_ci_test_${TEST_DB_NONCE}"
-          php tools/phpunit.phar -c tests/php/phpunit.xml
+          php tools/phpunit.phar -c tests/php/phpunit.xml --order-by=${{ matrix.order || 'default' }}
 
   python-upload-server:
-    name: pytest (Python ${{ matrix.python }})
+    name: pytest (Python ${{ matrix.python }}, ${{ matrix.database_image }})
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        python: ['3.11', '3.13', '3.14']
+        include:
+          - python: '3.11'
+            database_image: mariadb:10.11
+          - python: '3.13'
+            database_image: mysql:8.4
+          - python: '3.13'
+            database_image: mariadb:11.4
+          - python: '3.14'
+            database_image: mariadb:11.8
+
+    services:
+      database:
+        image: ${{ matrix.database_image }}
+        env:
+          MYSQL_ROOT_PASSWORD: root
+          MYSQL_ROOT_HOST: "%"
+        ports:
+          - 3306:3306
 
     steps:
       - name: Check out repository
@@ -214,9 +251,36 @@ jobs:
 
       - name: Run Ruff
         if: matrix.python == '3.14'
-        run: python -m ruff check upload_server.py tests/python
+        run: python -m ruff check .
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@c91f2a269170e088f7ac26baf75b2ed61772ce8a # 2.41.0
+        with:
+          php-version: '8.6'
+          extensions: mbstring, pdo_mysql, openssl
+          coverage: none
+          tools: none
+        env:
+          fail-fast: true
+
+      - name: Wait for SQL server
+        run: |
+          for attempt in {1..60}; do
+            if php -r 'new PDO("mysql:host=127.0.0.1;port=3306;charset=utf8mb4", "root", "root", [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);' 2>/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "SQL service did not become ready" >&2
+          exit 1
 
       - name: Run pytest
+        env:
+          REQUIRE_TEST_DB: '1'
+          TEST_DB_HOST: 127.0.0.1
+          TEST_DB_USER: root
+          TEST_DB_PASS: root
+          ALLOW_DESTRUCTIVE_TEST_DB: "YES"
         run: python -m pytest tests/python -q
 
   docker-smoke:
@@ -234,7 +298,7 @@ jobs:
       MYSQL_PASSWORD: ci-app-password
       HTTP_PORT: '8080'
       FILEHOST_CANONICAL_URL: http://localhost:8080
-      FILEHOST_INSTALL_TOKEN: ci-bootstrap-token-not-used-by-cli-smoke
+      FILEHOST_INSTALL_TOKEN: ci-only-5f0c1d7e9b3a48c6a2d4e8f1b7096c35
       FILEHOST_INSTALL_ALLOW_IPS: 172.16.0.0/12
       FILEHOST_DOWNLOAD_LEASE_SECONDS: '5'
       FILEHOST_CI_SMOKE: '1'
@@ -264,22 +328,18 @@ jobs:
             exit 1
           fi
 
-      - name: Bootstrap fresh schema
+      - name: Install through the browser wizard
+        run: bash tests/smoke/install-wizard.sh
+
+      - name: Apply the settings of this test
         run: |
-          if ! output="$(docker compose exec --no-TTY --user www-data \
-            -e FILEHOST_CI_BOOTSTRAP=1 \
-            -e FILEHOST_DB_HOST=db \
-            -e FILEHOST_DB_USER="${MYSQL_USER}" \
-            -e FILEHOST_DB_PASS="${MYSQL_PASSWORD}" \
-            -e FILEHOST_DB_NAME="${MYSQL_DATABASE}" \
-            -e FILEHOST_DB_PREFIX=fh_ \
-            -e FILEHOST_CANONICAL_URL="${FILEHOST_CANONICAL_URL}" \
-            app php scripts/ci-bootstrap-install.php 2>&1)"; then
-            printf '%s\n' "${output}"
-            bash tests/smoke/gh-annotate.sh error "Docker smoke: schema bootstrap failed" "${output}"
+          status=0
+          output="$(docker compose exec --no-TTY --user www-data app php < tests/smoke/ci-settings.php 2>&1)" || status=$?
+          printf '%s\n' "${output}"
+          if [ "${status}" -ne 0 ]; then
+            bash tests/smoke/gh-annotate.sh error "Docker smoke: settings (exit ${status})" "${output}"
             exit 1
           fi
-          printf '%s\n' "${output}"
           docker compose restart app
 
       - name: Wait for page and readiness
@@ -306,6 +366,39 @@ jobs:
 
       - name: Exercise upload and interrupted-download lifecycle
         run: bash tests/smoke/docker-transfer.sh
+
+      - name: Use Node 24
+        run: |
+          node_bin="$(find "${RUNNER_TOOL_CACHE}/node" -maxdepth 3 -type d -path '*/24.*/x64/bin' | sort -V | tail -n1)"
+          if [ -z "${node_bin}" ]; then
+            echo "The runner image has no Node 24" >&2
+            exit 1
+          fi
+          echo "${node_bin}" >> "${GITHUB_PATH}"
+
+      - name: Walk the pages in a real browser
+        env:
+          FILEHOST_BROWSER_URL: http://localhost:8080
+          FILEHOST_BROWSER_USER: browser
+          FILEHOST_BROWSER_PASSWORD: Browser-walk-1
+        run: |
+          status=0
+          output="$(node tests/browser/pages.js 2>&1)" || status=$?
+          printf '%s\n' "${output}"
+          if [ "${status}" -ne 0 ]; then
+            bash tests/smoke/gh-annotate.sh error "Browser walk (exit ${status})" "${output}"
+            exit 1
+          fi
+
+      - name: Run the housekeeping
+        run: |
+          status=0
+          output="$(docker compose exec --no-TTY --user www-data app php scripts/cleanup.php 2>&1)" || status=$?
+          printf '%s\n' "${output}"
+          if [ "${status}" -ne 0 ]; then
+            bash tests/smoke/gh-annotate.sh error "Docker smoke: housekeeping (exit ${status})" "${output}"
+            exit 1
+          fi
 
       - name: Verify relational integrity
         run: |

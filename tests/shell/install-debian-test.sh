@@ -98,6 +98,8 @@ check "the re-rendered upload unit keeps User=" filehost "$(unit_value "$work/un
 check "the re-rendered mail unit keeps Group=" filehost "$(unit_value "$work/units/filehost-mail-worker.service" Group)"
 check "the application directory is filled in" /var/www/filehost \
     "$(unit_value "$work/units/filehost-upload.service" WorkingDirectory)"
+check "a killed thumbnail process does not stop the upload service" continue \
+    "$(unit_value "$work/units/filehost-upload.service" OOMPolicy)"
 check "no placeholder is left" 0 "$(cat "$work"/units/*.service | grep -c '__[A-Z_]*__' || true)"
 render_units /home/alice/filehost filehost filehost "$work/units" "$repo/scripts" 2>/dev/null
 check "below /home the unit keeps the home directory readable" read-only \
@@ -114,8 +116,15 @@ printf '%s\n' '<?php' "define('UPLOADS_PATH', '/mnt/storage/uploads');" "define(
     > "$work/site/config/config.local.php"
 write_storage_dropin "$work/site" "$work/dropin" >/dev/null
 check "storage outside the application directory is opened" \
-    "ReadWritePaths=-/mnt/storage/uploads -$work/site/data2" \
+    "ReadWritePaths=\"-/mnt/storage/uploads\"
+ReadWritePaths=\"-$work/site/data2\"" \
     "$(grep '^ReadWritePaths=' "$work/dropin/10-storage.conf")"
+printf '%s\n' '<?php' "define('UPLOADS_PATH', '/mnt/my disk/100% files');" "define('DATA_PATH', '/mnt/it\\'s data');" \
+    > "$work/site/config/config.local.php"
+warnings="$(write_storage_dropin "$work/site" "$work/dropin" 2>&1 >/dev/null)"
+check "a space and a percent sign stay one path" 'ReadWritePaths="-/mnt/my disk/100%% files"' \
+    "$(grep '^ReadWritePaths=' "$work/dropin/10-storage.conf")"
+check "a path a unit cannot name is refused aloud" 1 "$(grep -c 'DATA_PATH contains a quotation mark' <<< "$warnings")"
 printf '%s\n' '<?php' > "$work/site/config/config.local.php"
 write_storage_dropin "$work/site" "$work/dropin" >/dev/null
 check "the drop-in is removed when the storage moves back" no "$(outcome test -e "$work/dropin/10-storage.conf")"

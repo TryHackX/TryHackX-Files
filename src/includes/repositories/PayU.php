@@ -1,48 +1,20 @@
 <?php
-/**
- * PayU REST client (pt 10) — the first *real* payment integration in this project.
- *
- * Everything else under premium is provider-agnostic on purpose: a plan carries a link or a
- * block of HTML, and fulfilment happens through the token-authenticated `premium_activate`
- * endpoint. That works for a Stripe Payment Link or a PayPal.me address, and it does not work
- * for PayU, because PayU has no link to paste: the shop must register the order server-side
- * (OAuth + signed JSON) and only then send the buyer to the URL that call hands back.
- *
- * So this class is the missing half, and only that half:
- *   - `accessToken()`  — OAuth client_credentials, cached for the life of the token;
- *   - `createOrder()`  — POST /api/v2_1/orders, returning where to send the buyer;
- *   - `verifyNotification()` — the `OpenPayu-Signature` check on the callback.
- *
- * It does not decide anything about who gets what: `PaymentController` maps a verified,
- * completed notification back to a row in `payments` and calls `PlanRepository::grant()`, the
- * same fulfilment path the admin's "grant by hand" button uses.
- *
- * Amounts are integers in the currency's minor unit (grosze, stotinki, cents) — PayU's own
- * convention, and the only safe one. No float ever touches a price here.
- *
- * Sandbox: https://developers.payu.com/europe/pl/docs/testing/sandbox/ — the public test POSs
- * are per-currency (300746 is PLN, 404815 is BGN, 491057 is RON), so the plan's currency has
- * to match the POS or PayU rejects the order.
- */
+
 final class PayU
 {
 	private const HOST_SANDBOX = 'https://secure.snd.payu.com';
 	private const HOST_LIVE    = 'https://secure.payu.com';
 
-	/** Transport timeouts: a checkout the buyer is waiting on must fail fast, not hang. */
-	private const CONNECT_TIMEOUT = 5;
-	private const TIMEOUT = 15;
+	private const LANGUAGES = ['pl', 'en', 'cs', 'de', 'es', 'it', 'nl', 'pt', 'sk'];
 
-	/** Credentials as configured in Ustawienia → Premium → wtyczki płatności. */
+	private const REFUND_EXISTS = '9108';
+
 	public static function config(): array
 	{
 		$v = PaymentPlugins::values('payu', true);
 		$posId = trim((string) ($v['pos_id'] ?? ''));
 		return [
 			'pos_id' => $posId,
-			// The OAuth client_id is the POS id for a standard POS; kept as its own field
-			// because PayU does issue separate ones (OAuth "private" clients), and because
-			// leaving it implicit is how the two get pasted into each other's boxes.
 			'client_id' => trim((string) ($v['client_id'] ?? '')) ?: $posId,
 			'client_secret' => trim((string) ($v['client_secret'] ?? '')),
 			'md5' => trim((string) ($v['md5'] ?? '')),
@@ -59,9 +31,6 @@ final class PayU
 
 	private static function host(): string
 	{
-		// The request-level tests run the app (FH_TEST_MODE, which only the test runner sets and
-		// which also swaps in the throwaway database) against a stand-in for the PayU API on a
-		// loopback port. Nothing else can move the API host.
 		if (getenv('FH_TEST_MODE') === '1') {
 			$testHost = (string) getenv('TEST_PAYU_HOST');
 			if (preg_match('#\Ahttp://127\.0\.0\.1:\d{2,5}\z#', $testHost) === 1) {
@@ -71,13 +40,6 @@ final class PayU
 		return self::config()['sandbox'] ? self::HOST_SANDBOX : self::HOST_LIVE;
 	}
 
-	/**
-	 * An OAuth access token, cached in the settings table until shortly before it expires.
-	 *
-	 * PayU's tokens last ~12 hours and the endpoint is rate-limited, so fetching one per
-	 * checkout would be both slow and rude. The cache is keyed to nothing but the credentials
-	 * in use; changing them writes new values, and the stale token simply stops verifying.
-	 */
 	public static function accessToken(bool $force = false): ?string
 	{
 		$c = self::config();
@@ -123,15 +85,7 @@ final class PayU
 		return $token;
 	}
 
-	/**
-	 * Register an order and get the URL to send the buyer to.
-	 *
-	 * `extOrderId` is our own `payments.ext_order_id` — it is what the notification carries
-	 * back, and the only thing that lets us tie a payment to a plan and a person. PayU treats
-	 * it as unique per POS, so it is generated fresh per attempt.
-	 *
-	 * @return array{success: bool, redirectUri?: string, orderId?: string, error?: string}
-	 */
+	/** @return array{success: bool, redirectUri?: string, orderId?: string, error?: string} */
 	public static function createOrder(array $order): array
 	{
 		$token = self::accessToken();
@@ -154,7 +108,7 @@ final class PayU
 				'email' => (string) $order['buyer_email'],
 				'firstName' => (string) ($order['buyer_name'] ?? ''),
 				'lastName' => (string) ($order['buyer_name'] ?? ''),
-				'language' => (string) ($order['language'] ?? 'pl'),
+				'language' => self::language((string) ($order['language'] ?? 'pl')),
 			],
 			'products' => [[
 				'name' => mb_substr((string) $order['description'], 0, 255),
@@ -168,13 +122,12 @@ final class PayU
 			'POST',
 			json_encode($payload, JSON_UNESCAPED_UNICODE),
 			['Content-Type: application/json', 'Authorization: Bearer ' . $token],
-			false // 302 is the success case here — never follow it
+			false
 		);
 
 		$data = json_decode((string) $res['body'], true) ?: [];
 		$code = (string) ($data['status']['statusCode'] ?? '');
 
-		// PayU answers a successful create with 302 (and the body still carries the JSON).
 		if (in_array($res['status'] ?? 0, [200, 201, 302], true) && $code === 'SUCCESS' && !empty($data['redirectUri'])) {
 			return [
 				'success' => true,
@@ -183,7 +136,6 @@ final class PayU
 			];
 		}
 
-		// An expired cached token shows up as 401; one retry with a fresh one, then give up.
 		if (($res['status'] ?? 0) === 401 && empty($order['_retried'])) {
 			self::accessToken(true);
 			$order['_retried'] = true;
@@ -197,17 +149,6 @@ final class PayU
 		];
 	}
 
-	/**
-	 * Ask PayU what became of an order.
-	 *
-	 * The notification is the *fast* path, not the reliable one: it is an inbound HTTP call to
-	 * our server, so a firewall, a private address or an hour of downtime is enough to lose it,
-	 * and the buyer is left having paid for nothing. Polling asks the question from our side,
-	 * where nothing has to be reachable — which is also what makes the whole flow testable on
-	 * `localhost`, where PayU cannot possibly call back.
-	 *
-	 * @return array|null the order (status, totalAmount, currencyCode, extOrderId), or null
-	 */
 	public static function orderStatus(string $orderId): ?array
 	{
 		$token = self::accessToken();
@@ -241,15 +182,6 @@ final class PayU
 		return $order;
 	}
 
-	/**
-	 * Collect the money on an order PayU is holding.
-	 *
-	 * A POS with "automatic collection" switched off parks paid orders at
-	 * `WAITING_FOR_CONFIRMATION`: the buyer has paid, but the shop has to say it accepts the
-	 * order before the funds move. Since the thing being sold here is granted automatically the
-	 * moment the payment lands, leaving that hanging would mean handing over a plan for money
-	 * we never took — so the capture happens first and the grant follows it.
-	 */
 	public static function captureOrder(string $orderId): bool
 	{
 		$token = self::accessToken();
@@ -272,26 +204,17 @@ final class PayU
 		return $ok;
 	}
 
-	/**
-	 * Refund a completed order, in full or (with `$amountMinor`) in part.
-	 *
-	 * POST /api/v2_1/orders/{orderId}/refunds — the shop-initiated give-back, used when a paid
-	 * ad is rejected in review. PayU processes the refund asynchronously (the response carries
-	 * `status: PENDING` for the refund itself); SUCCESS here means "accepted for processing",
-	 * which for this project's purposes is the moment the money stops being ours.
-	 *
-	 * @return array{success: bool, refundId?: string, status?: string, error?: string}
-	 */
-	public static function refund(string $orderId, string $description, ?int $amountMinor = null): array
+	/** @return array{success: bool, unknown?: bool, refundId?: string, status?: string, error?: string} */
+	public static function refund(string $orderId, string $description, string $extRefundId): array
 	{
 		$token = self::accessToken();
 		if ($token === null || $orderId === '') {
 			return ['success' => false, 'error' => 'oauth'];
 		}
-		$refund = ['description' => mb_substr($description !== '' ? $description : 'Refund', 0, 255)];
-		if ($amountMinor !== null && $amountMinor > 0) {
-			$refund['amount'] = (string) $amountMinor;
-		}
+		$refund = [
+			'description' => mb_substr($description !== '' ? $description : 'Refund', 0, 255),
+			'extRefundId' => $extRefundId,
+		];
 		$call = fn(string $bearer) => self::request(
 			self::host() . '/api/v2_1/orders/' . rawurlencode($orderId) . '/refunds',
 			'POST',
@@ -300,7 +223,6 @@ final class PayU
 		);
 		$res = $call($token);
 		if (($res['status'] ?? 0) === 401) {
-			// An expired cached token shows up as 401; one retry with a fresh one, then give up.
 			$fresh = self::accessToken(true);
 			if ($fresh !== null) {
 				$res = $call($fresh);
@@ -317,24 +239,68 @@ final class PayU
 			];
 		}
 		self::log('refund_failed', $orderId . ': HTTP ' . ($res['status'] ?? 0) . ' ' . substr((string) $res['body'], 0, 300));
+		$status = (int) ($res['status'] ?? 0);
 		return [
 			'success' => false,
-			'error' => $data['status']['codeLiteral'] ?? ('http_' . ($res['status'] ?? 0)),
+			'unknown' => $status === 0 || $status >= 500 || (string) ($data['status']['code'] ?? '') === self::REFUND_EXISTS,
+			'error' => $data['status']['codeLiteral'] ?? ('http_' . $status),
 		];
 	}
 
-	/**
-	 * Verify the `OpenPayu-Signature` header against the raw notification body.
-	 *
-	 * The header looks like
-	 *   `sender=checkout;signature=<hash>;algorithm=MD5;content=DOCUMENT`
-	 * and the hash is over `<raw body><second MD5 key>`. The *raw* body matters: re-encoding
-	 * the decoded JSON changes the bytes and the signature stops matching, which is why the
-	 * caller passes `php://input` through untouched.
-	 *
-	 * Without this check the notification endpoint would be "anyone who knows the URL can grant
-	 * themselves a paid plan", so a failure here is fatal to the request, never a warning.
-	 */
+	/** @return array{state: string, refundId: string} */
+	public static function refundStatus(string $orderId, string $extRefundId, string $refundId, int $amountMinor): array
+	{
+		$token = self::accessToken();
+		$unknown = ['state' => 'unknown', 'refundId' => $refundId];
+		if ($token === null || $orderId === '') {
+			return $unknown;
+		}
+		$res = self::request(
+			self::host() . '/api/v2_1/orders/' . rawurlencode($orderId) . '/refunds',
+			'GET',
+			'',
+			['Authorization: Bearer ' . $token]
+		);
+		if ($res['status'] === 404) {
+			return ['state' => 'none', 'refundId' => ''];
+		}
+		$data = json_decode($res['body'], true);
+		if ($res['status'] !== 200 || !is_array($data)) {
+			self::log('refund_status_failed', $orderId . ': HTTP ' . $res['status']);
+			return $unknown;
+		}
+		$list = is_array($data['refunds'] ?? null) ? $data['refunds'] : $data;
+		$found = ['state' => 'none', 'refundId' => ''];
+		foreach ($list as $item) {
+			if (!is_array($item)) {
+				continue;
+			}
+			$id = (string) ($item['refundId'] ?? '');
+			$row = [
+				'state' => match (strtoupper((string) ($item['status'] ?? ''))) {
+					'FINALIZED' => 'done',
+					'CANCELED' => 'refused',
+					default => 'pending',
+				},
+				'refundId' => $id,
+			];
+			if (($extRefundId !== '' && (string) ($item['extRefundId'] ?? '') === $extRefundId)
+				|| ($refundId !== '' && $id === $refundId)) {
+				return $row;
+			}
+			if ($row['state'] !== 'refused' && (int) ($item['amount'] ?? 0) === $amountMinor) {
+				$found = $row;
+			}
+		}
+		return $found;
+	}
+
+	private static function language(string $language): string
+	{
+		$language = strtolower(substr($language, 0, 2));
+		return in_array($language, self::LANGUAGES, true) ? $language : 'en';
+	}
+
 	public static function verifyNotification(string $rawBody, string $signatureHeader): bool
 	{
 		$key = self::config()['md5'];
@@ -368,60 +334,16 @@ final class PayU
 		return $expected !== '' && hash_equals($expected, strtolower($supplied));
 	}
 
-	/**
-	 * One HTTP call. cURL when it is available, a stream context otherwise — the project has no
-	 * Composer and no guaranteed extensions, and a shared host without cURL is not exotic.
-	 *
-	 * @return array{status: int, body: string}
-	 */
+	/** @return array{status: int, body: string} */
 	private static function request(string $url, string $method, string $body, array $headers, bool $follow = true): array
 	{
-		if (function_exists('curl_init')) {
-			$ch = curl_init($url);
-			curl_setopt_array($ch, [
-				CURLOPT_CUSTOMREQUEST => $method,
-				CURLOPT_POSTFIELDS => $body,
-				CURLOPT_HTTPHEADER => $headers,
-				CURLOPT_RETURNTRANSFER => true,
-				CURLOPT_FOLLOWLOCATION => $follow,
-				CURLOPT_CONNECTTIMEOUT => self::CONNECT_TIMEOUT,
-				CURLOPT_TIMEOUT => self::TIMEOUT,
-				CURLOPT_SSL_VERIFYPEER => true,
-				CURLOPT_SSL_VERIFYHOST => 2,
-			]);
-			$out = curl_exec($ch);
-			$status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-			if ($out === false) {
-				self::log('transport_error', curl_error($ch));
-				$out = '';
-			}
-			return ['status' => $status, 'body' => (string) $out];
+		$res = ProviderHttp::send($url, $method, $body, $headers, $follow);
+		if ($res['error'] !== '') {
+			self::log('transport_error', $res['error']);
 		}
-
-		$ctx = stream_context_create(['http' => [
-			'method' => $method,
-			'header' => implode("\r\n", $headers),
-			'content' => $body,
-			'timeout' => self::TIMEOUT,
-			'follow_location' => $follow ? 1 : 0,
-			'ignore_errors' => true,
-		]]);
-		// Load-bearing, do not delete: PHP 8.5 deprecates the *implicit* locally scoped
-		// `$http_response_header` and raises the notice when this file is compiled, whether or
-		// not the stream branch ever runs. Declaring the variable first makes it an ordinary
-		// local, which the HTTP wrapper still fills in, on every supported PHP version.
-		$http_response_header = [];
-		$out = @file_get_contents($url, false, $ctx);
-		$status = 0;
-		foreach ($http_response_header as $line) {
-			if (preg_match('#^HTTP/\S+\s+(\d{3})#', $line, $m)) {
-				$status = (int) $m[1];
-			}
-		}
-		return ['status' => $status, 'body' => (string) $out];
+		return ['status' => $res['status'], 'body' => $res['body']];
 	}
 
-	/** Failures go to the audit log — a payment that did not happen must leave a trace. */
 	private static function log(string $event, string $detail): void
 	{
 		Database::logAudit('payu_' . $event, $detail);

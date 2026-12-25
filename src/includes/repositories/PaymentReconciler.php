@@ -1,36 +1,31 @@
 <?php
-/**
- * Turning a paid order into a granted plan — the one place that decides it.
- *
- * There are two ways to learn that an order was paid, and they must not disagree:
- *
- *   - the provider **tells** us (PayU's notification — fast, but an inbound call that a
- *     firewall, a private address or an hour of downtime can swallow);
- *   - we **ask** (polling the order — slower, but it works from behind anything, which is
- *     also the only way this flow can be exercised on a machine PayU cannot reach at all).
- *
- * Both end here. `fulfil()` re-checks the amount and the currency, claims the payment
- * atomically and grants the plan, so it does not matter which route arrives first, whether
- * both do, or how many times either repeats.
- *
- * Deliberately a repository rather than part of `PaymentController`: `scripts/cleanup.php`
- * runs the same reconciliation from cron and does not load the web controllers.
- */
+
 final class PaymentReconciler
 {
-	/** Provider statuses that mean "the buyer paid and we may keep it". */
 	private const PAID = ['COMPLETED'];
 
-	/** Paid, but the shop still has to accept the order before the funds move. */
 	private const HELD = ['WAITING_FOR_CONFIRMATION'];
 
-	/** Nothing more will happen to these. */
 	private const DEAD = ['CANCELED', 'REJECTED'];
 
-	/** How long to keep asking about an order nobody ever paid for. */
 	private const GIVE_UP_AFTER = 72 * 3600;
 
-	/** The immutable catalog row captured before the buyer was sent to the provider. */
+	private const UNKNOWN_GIVE_UP_AFTER = 7 * 86400;
+
+	private const SWEEP_LIMIT = 200;
+	private const SWEEP_SECONDS = 60;
+	private const SILENT_LIMIT = 3;
+	private const NOTICE_AFTER = 3600;
+
+	private const RENEWABLE = ['active', 'expired', 'pending', 'paused', 'rejected'];
+
+	public const PERMANENT = 'permanent:';
+
+	public static function isPermanentError(?string $error): bool
+	{
+		return $error !== null && str_starts_with($error, self::PERMANENT);
+	}
+
 	private static function snapshottedProduct(array $payment, string $expectedType): ?array
 	{
 		$snapshot = json_decode((string) ($payment['product_snapshot'] ?? ''), true);
@@ -42,28 +37,16 @@ final class PaymentReconciler
 		return $snapshot['product'];
 	}
 
-	/**
-	 * The add-on placements an ad order was priced with (see AdRepository::priceCheckout).
-	 * null for orders created before checkouts recorded them — those keep the old behaviour.
-	 *
-	 * @return list<int>|null
-	 */
+	/** @return list<int>|null */
 	private static function paidAdChildren(array $payment): ?array
 	{
-		$meta = json_decode((string) ($payment['meta'] ?? ''), true);
-		if (!is_array($meta) || !array_key_exists('children', $meta) || !is_array($meta['children'])) {
-			return null;
-		}
-		return array_values(array_map('intval', $meta['children']));
+		$children = PaymentRepository::meta($payment)['children'] ?? null;
+		return is_array($children) ? array_values(array_map('intval', $children)) : null;
 	}
 
-	/**
-	 * Bring one payment up to date with the provider.
-	 *
-	 * @return string the payment's status afterwards (PaymentRepository::* constants)
-	 */
-	public static function reconcile(array $payment): string
+	public static function reconcile(array $payment, bool &$silent = false): string
 	{
+		$silent = false;
 		$status = (string) ($payment['status'] ?? PaymentRepository::NEW);
 		if (in_array($status, [
 			PaymentRepository::COMPLETED,
@@ -71,406 +54,326 @@ final class PaymentReconciler
 			PaymentRepository::REFUNDING,
 			PaymentRepository::REFUNDED,
 		], true)) {
-			return $status; // terminal — nothing left to ask
+			return $status;
 		}
 		if ($status === PaymentRepository::PROCESSING
 			&& (int) ($payment['processing_expires_at'] ?? 0) > time()) {
-			return $status; // another worker still owns a live fulfilment lease
+			return $status;
 		}
 
-		$extOrderId = (string) $payment['ext_order_id'];
 		if ((string) ($payment['provider'] ?? '') === 'przelewy24') {
-			return self::reconcileP24($payment, $status);
+			return self::reconcileP24($payment, $status, $silent);
 		}
 		$orderId = (string) ($payment['provider_order_id'] ?? '');
 		if ($orderId === '') {
-			// The order never reached the provider, so there is nothing to poll. Let it lapse
-			// rather than asking about it forever.
-			if (time() - (int) $payment['created_at'] > self::GIVE_UP_AFTER) {
-				PaymentRepository::setStatus($extOrderId, PaymentRepository::CANCELED);
-				return PaymentRepository::CANCELED;
-			}
-			return $status;
+			return self::lapse($payment, self::GIVE_UP_AFTER, $status);
 		}
 
 		$order = PayU::orderStatus($orderId);
 		if ($order === null) {
-			return $status; // provider unreachable — try again next time, change nothing
+			$silent = true;
+			return self::lapse($payment, self::UNKNOWN_GIVE_UP_AFTER, $status);
 		}
 
 		$providerStatus = strtoupper((string) ($order['status'] ?? ''));
 
 		if (in_array($providerStatus, self::DEAD, true)) {
-			PaymentRepository::setStatus($extOrderId, PaymentRepository::CANCELED);
+			PaymentRepository::setStatus((string) $payment['ext_order_id'], PaymentRepository::CANCELED);
 			return PaymentRepository::CANCELED;
 		}
 
 		if (in_array($providerStatus, self::HELD, true)) {
-			// Take the money before handing over the goods; if the capture fails, leave the
-			// payment pending and try again rather than granting on a maybe.
 			if (!PayU::captureOrder($orderId)) {
+				if (self::age($payment) > self::UNKNOWN_GIVE_UP_AFTER) {
+					self::park($payment, 'capture_failed');
+				}
 				return $status;
 			}
 			$providerStatus = 'COMPLETED';
 		}
 
 		if (!in_array($providerStatus, self::PAID, true)) {
-			if (time() - (int) $payment['created_at'] > self::GIVE_UP_AFTER) {
-				PaymentRepository::setStatus($extOrderId, PaymentRepository::CANCELED);
-				return PaymentRepository::CANCELED;
-			}
-			PaymentRepository::setStatus($extOrderId, PaymentRepository::PENDING);
-			return PaymentRepository::PENDING;
+			PaymentRepository::setStatus((string) $payment['ext_order_id'], PaymentRepository::PENDING);
+			return self::lapse($payment, self::GIVE_UP_AFTER, PaymentRepository::PENDING);
 		}
 
-		if (self::fulfil($payment, (int) ($order['totalAmount'] ?? 0), (string) ($order['currencyCode'] ?? ''), 'poll')) {
-			return PaymentRepository::COMPLETED;
-		}
-
-		// `fulfil()` may have released a failed lease back to PENDING or found another
-		// worker already processing it. Return the persisted state, not the stale input row.
-		$fresh = PaymentRepository::byExtOrderId($extOrderId);
-		return (string) ($fresh['status'] ?? $status);
+		return self::settle($payment, (int) ($order['totalAmount'] ?? 0), (string) ($order['currencyCode'] ?? ''), 'poll', $status);
 	}
 
-	private static function reconcileP24(array $payment, string $status): string
+	private static function reconcileP24(array $payment, string $status, bool &$silent): string
 	{
 		$extOrderId = (string) $payment['ext_order_id'];
 		$order = P24::orderStatus($extOrderId);
 		if ($order === null) {
-			if (time() - (int) $payment['created_at'] > self::GIVE_UP_AFTER) {
-				PaymentRepository::setStatus($extOrderId, PaymentRepository::CANCELED);
-				return PaymentRepository::CANCELED;
-			}
-			return $status;
+			$silent = true;
+			return self::lapse($payment, self::GIVE_UP_AFTER, $status);
 		}
 		$providerStatus = (int) ($order['status'] ?? 0);
 		if ($providerStatus === 3) {
 			PaymentRepository::setStatus($extOrderId, PaymentRepository::CANCELED);
 			return PaymentRepository::CANCELED;
 		}
-		if ($providerStatus !== 2) {
-			if (time() - (int) $payment['created_at'] > self::GIVE_UP_AFTER) {
-				PaymentRepository::setStatus($extOrderId, PaymentRepository::CANCELED);
-				return PaymentRepository::CANCELED;
-			}
+		if (!in_array($providerStatus, [1, 2], true)) {
 			PaymentRepository::setStatus($extOrderId, PaymentRepository::PENDING);
-			return PaymentRepository::PENDING;
+			return self::lapse($payment, self::GIVE_UP_AFTER, PaymentRepository::PENDING);
 		}
 
 		$orderId = (int) ($order['orderId'] ?? 0);
 		$amount = (int) ($order['amount'] ?? 0);
 		$currency = strtoupper((string) ($order['currency'] ?? ''));
-		// A paid transaction that does not match the order is not something a later poll can
-		// change: it is parked for an operator instead of being asked about every sweep.
 		if ($orderId < 1 || $amount !== (int) $payment['amount_minor']
 			|| $currency !== strtoupper((string) $payment['currency'])) {
-			self::parkMismatch($payment, 'p24_poll_mismatch');
+			self::park($payment, 'p24_poll_mismatch');
 			return $status;
 		}
 		$knownOrderId = (int) ($payment['provider_order_id'] ?? 0);
 		if ($knownOrderId > 0 && $knownOrderId !== $orderId) {
-			self::parkMismatch($payment, 'p24_order_id_mismatch');
+			self::park($payment, 'p24_order_id_mismatch');
 			return $status;
 		}
 		if ($knownOrderId < 1) {
 			PaymentRepository::setProviderOrderId($extOrderId, (string) $orderId);
 			$payment['provider_order_id'] = (string) $orderId;
 		}
-		if (!P24::verifyTransaction($extOrderId, $orderId, $amount, $currency)) {
+		if ($providerStatus === 1 && !P24::verifyTransaction($extOrderId, $orderId, $amount, $currency)) {
 			return $status;
 		}
-		if (self::fulfil($payment, $amount, $currency, 'p24-poll')) {
+		return self::settle($payment, $amount, $currency, 'p24-poll', $status);
+	}
+
+	private static function age(array $payment): int
+	{
+		return time() - (int) $payment['created_at'];
+	}
+
+	private static function lapse(array $payment, int $after, string $status): string
+	{
+		if (self::age($payment) <= $after) {
+			return $status;
+		}
+		PaymentRepository::setStatus((string) $payment['ext_order_id'], PaymentRepository::CANCELED);
+		return PaymentRepository::CANCELED;
+	}
+
+	private static function settle(array $payment, int $amount, string $currency, string $via, string $status): string
+	{
+		if (self::fulfil($payment, $amount, $currency, $via)) {
 			return PaymentRepository::COMPLETED;
 		}
-		$fresh = PaymentRepository::byExtOrderId($extOrderId);
+		$fresh = PaymentRepository::byExtOrderId((string) $payment['ext_order_id']);
 		return (string) ($fresh['status'] ?? $status);
 	}
 
-	/**
-	 * Grant the plan behind a paid order — the single fulfilment path.
-	 *
-	 * @param string $via how we found out ('notify' or 'poll'), for the audit trail
-	 */
 	public static function fulfil(array $payment, int $paidMinor, string $currency, string $via): bool
 	{
 		$extOrderId = (string) $payment['ext_order_id'];
 
-		// Paid for one thing, charged for another: refuse rather than grant on a mismatch. No
-		// retry changes what the provider says was paid, so the order is parked for an operator
-		// (it leaves the sweep, which used to log it again every quarter hour).
 		if ($paidMinor < (int) $payment['amount_minor'] || strtoupper($currency) !== strtoupper((string) $payment['currency'])) {
-			$alreadyParked = self::isPermanentError($payment['fulfillment_last_error'] ?? null);
-			PaymentRepository::noteGrantError($extOrderId, self::PERMANENT . 'amount_or_currency_mismatch');
-			if (!$alreadyParked) {
-				Database::logAudit(
-					'payment_amount_mismatch',
-					$extOrderId . ': got ' . $paidMinor . ' ' . $currency
-						. ', expected ' . $payment['amount_minor'] . ' ' . $payment['currency'],
-					(int) $payment['user_id']
-				);
-			}
-			// The buyer is owed an explanation here more than anywhere else in this flow: money
-			// moved and nothing was granted, and the audit log is not somewhere they can look.
-			self::notifyFailedOnce($payment);
-			self::notifyStaffOnce($payment);
+			self::park(
+				$payment,
+				'amount_or_currency_mismatch',
+				'got ' . $paidMinor . ' ' . $currency . ', expected ' . $payment['amount_minor'] . ' ' . $payment['currency']
+			);
 			return false;
 		}
 
-		// The claim is what makes this safe to call from both routes at once: the UPDATE only
-		// matches while the payment is unfulfilled, so exactly one caller proceeds.
 		$pdo = Database::getInstance();
 		if (!$pdo || $pdo->inTransaction()) {
-			PaymentRepository::noteGrantError($extOrderId, 'transaction_unavailable');
+			GrantLedger::noteError($extOrderId, 'transaction_unavailable');
 			return false;
 		}
 
-		// Claim only elects a worker. The payment remains ungranted until the product mutation
-		// and `completeGrant()` commit together below.
-		$claim = PaymentRepository::claimForGrant($extOrderId);
-		if (($claim['state'] ?? '') === PaymentRepository::CLAIM_COMPLETED) {
+		$claim = GrantLedger::claim($extOrderId);
+		if (($claim['state'] ?? '') === GrantLedger::CLAIM_COMPLETED) {
 			return true;
 		}
-		if (($claim['state'] ?? '') !== PaymentRepository::CLAIM_ACQUIRED) {
-			if (($claim['state'] ?? '') === PaymentRepository::CLAIM_ERROR) {
-				PaymentRepository::noteGrantError($extOrderId, 'claim_failed');
+		if (($claim['state'] ?? '') !== GrantLedger::CLAIM_ACQUIRED) {
+			if (($claim['state'] ?? '') === GrantLedger::CLAIM_ERROR) {
+				GrantLedger::noteError($extOrderId, 'claim_failed');
 			}
 			return false;
 		}
 		$token = (string) ($claim['token'] ?? '');
 
 		try {
-			if (!$pdo->beginTransaction() || !PaymentRepository::lockGrant($extOrderId, $token)) {
+			if (!$pdo->beginTransaction() || !GrantLedger::lock($extOrderId, $token)) {
 				throw new RuntimeException('Unable to lock the payment fulfilment lease.');
 			}
 		} catch (Throwable $e) {
 			error_log('Payment fulfilment transaction failed for ' . $extOrderId . ': ' . $e->getMessage());
-			return self::finishGrant($pdo, $payment, $via, $token, false, 'transaction_start_failed');
+			return self::finishGrant($pdo, $payment, $via, $token, self::failed('transaction_start_failed'));
 		}
 
 		try {
-		self::lockProductTarget($pdo, $payment);
-		// An ad purchase (Faza 8): fulfilment is "into the review queue", not a group grant.
-		// The buyer paid for a placement the admin has not seen yet, so the goods here are
-		// pending status + a heads-up to the staff. A boost order is the exception: it
-		// strengthens an already-approved creative, nothing changes content-wise, so it
-		// applies immediately with no review round.
-		// Surcharge top-up for extra placements on an existing ad (runda 5): the new draft
-		// children go to the review queue; the live parent is untouched.
-		if (($payment['kind'] ?? '') === PaymentRepository::KIND_AD_ADDON) {
-			$adId = (int) ($payment['ad_id'] ?? 0);
-			$detail = $payment['provider'] . ' (' . $via . '), ad #' . $adId . ', order ' . $extOrderId;
-			$ok = $adId > 0 && AdRepository::markAddonsPaid($adId, self::paidAdChildren($payment));
-			if (!$ok) {
-				return self::finishGrant(
-					$pdo, $payment, $via, $token, false,
-					self::adFailureReason($adId, 'addons', self::paidAdChildren($payment), 'ad_addons_failed'),
-					null,
-					['ad_payment_orphan', $detail]
-				);
-			}
-			Database::logAudit('ad_addons_paid', $detail, (int) $payment['user_id']);
-			$ad = AdRepository::get($adId);
-			$afterCommit = static function () use ($payment, $ad, $extOrderId, $adId): void {
-				Notifications::send((int) $payment['user_id'], 'ad.paid', [
-					'subject' => (string) ($ad['name'] ?? $extOrderId),
-					'link' => (defined('APP_URL') ? APP_URL : '') . '/panel.php?tab=myads',
-				]);
-				Notifications::sendMany(Notifications::staffIds(), 'ad.submitted', [
-					'subject' => (string) ($ad['name'] ?? ('#' . $adId)),
-					'link' => (defined('APP_URL') ? APP_URL : '') . '/panel.php?tab=moderate&mstab=ads&astab=queue',
-				]);
+			self::lockProductTarget($pdo, $payment);
+			$delivery = match ((string) ($payment['kind'] ?? PaymentRepository::KIND_PURCHASE)) {
+				PaymentRepository::KIND_AD_ADDON => self::deliverAdAddons($payment, $via),
+				PaymentRepository::KIND_AD => self::deliverAd($payment, $via),
+				default => self::deliverPlan($payment, $via),
 			};
-			return self::finishGrant($pdo, $payment, $via, $token, true, '', $afterCommit);
-		}
-
-		if (($payment['kind'] ?? '') === PaymentRepository::KIND_AD) {
-			$adId = (int) ($payment['ad_id'] ?? 0);
-			$detail = $payment['provider'] . ' (' . $via . '), ad #' . $adId . ', order ' . $extOrderId;
-			$package = self::snapshottedProduct($payment, 'ad_package');
-			if (!$package && !empty($payment['package_id'])) {
-				// Compatibility only for orders created before schema v43.
-				$package = AdRepository::packageGet((int) $payment['package_id']);
-			}
-
-			if ($package && ($package['kind'] ?? 'placement') === 'boost') {
-				$ok = $adId > 0 && AdRepository::applyBoost($adId, $package);
-				if (!$ok) {
-					return self::finishGrant(
-						$pdo, $payment, $via, $token, false,
-						self::adFailureReason($adId, 'root', null, 'ad_boost_failed'),
-						null,
-						['ad_payment_orphan', $detail]
-					);
-				}
-				Database::logAudit('ad_boost_applied', $detail, (int) $payment['user_id']);
-				$ad = AdRepository::get($adId);
-				$afterCommit = static function () use ($payment, $ad, $extOrderId): void {
-					Notifications::send((int) $payment['user_id'], 'ad.boosted', [
-						'subject' => (string) ($ad['name'] ?? $extOrderId),
-						'data' => ['until' => date('d.m.Y', (int) ($ad['boost_until'] ?? time()))],
-						'link' => (defined('APP_URL') ? APP_URL : '') . '/panel.php?tab=myads',
-					]);
-				};
-				return self::finishGrant($pdo, $payment, $via, $token, true, '', $afterCommit);
-			}
-
-			// Renewal (runda 4): the ad already ran once — the same creative needs no second
-			// review, so the paid days apply immediately (extend a live ad, revive one that
-			// expired within the grace window).
-			$adNow = AdRepository::get($adId);
-			if ($adNow && in_array($adNow['status'], ['active', 'expired'], true)
-				&& $package && ($package['kind'] ?? 'placement') === 'placement') {
-				// Add-ons the buyer dropped in the renewal modal (runda 6): they were left
-				// out of the price at checkout, so they leave the purchase now — before the
-				// remaining group gets its new clock.
-				$meta = json_decode((string) ($payment['meta'] ?? ''), true) ?: [];
-				foreach ((array) ($meta['drop'] ?? []) as $dropId) {
-					$child = AdRepository::get((int) $dropId);
-					if ($child && (int) ($child['parent_ad_id'] ?? 0) === $adId) {
-						AdRepository::delete((int) $dropId);
-					}
-				}
-				// Exactly the placements the renewal was priced with (a draft or rejected one is
-				// neither charged nor renewed); null for orders that predate recording them.
-				$ok = AdRepository::renew($adId, $package, self::paidAdChildren($payment));
-				if (!$ok) {
-					return self::finishGrant(
-						$pdo, $payment, $via, $token, false,
-						self::adFailureReason($adId, 'renewable', null, 'ad_renew_failed'),
-						null,
-						['ad_payment_orphan', $detail]
-					);
-				}
-				Database::logAudit('ad_renewed', $detail, (int) $payment['user_id']);
-				$fresh = AdRepository::get($adId);
-				$afterCommit = static function () use ($payment, $adNow, $fresh, $extOrderId): void {
-					Notifications::send((int) $payment['user_id'], 'ad.renewed', [
-						'subject' => (string) ($adNow['name'] ?? $extOrderId),
-						'data' => ['until' => date('d.m.Y', (int) ($fresh['ends_at'] ?? time()))],
-						'link' => (defined('APP_URL') ? APP_URL : '') . '/panel.php?tab=myads',
-					]);
-				};
-				return self::finishGrant($pdo, $payment, $via, $token, true, '', $afterCommit);
-			}
-
-			$ok = $adId > 0 && AdRepository::markPaid($adId, $package ?: [], self::paidAdChildren($payment));
-			if (!$ok) {
-				// A second order for a draft the first already paid, a draft deleted after its
-				// unpaid order was cancelled and then paid late: nothing left to deliver into.
-				return self::finishGrant(
-					$pdo, $payment, $via, $token, false,
-					self::adFailureReason($adId, 'draft', null, 'ad_mark_paid_failed'),
-					null,
-					['ad_payment_orphan', $detail]
-				);
-			}
-			Database::logAudit('ad_payment_completed', $detail, (int) $payment['user_id']);
-			// `ad.paid`, not the plan-flavoured `payment.completed`: the buyer's next step
-			// is a review queue, not an active subscription, and the copy must say so.
-			$ad = AdRepository::get($adId);
-			$afterCommit = static function () use ($payment, $ad, $adId): void {
-				Notifications::send((int) $payment['user_id'], 'ad.paid', [
-					'subject' => (string) ($ad['name'] ?? ('#' . $adId)),
-					'link' => (defined('APP_URL') ? APP_URL : '') . '/panel.php?tab=myads',
-				]);
-				Notifications::sendMany(Notifications::staffIds(), 'ad.submitted', [
-					'subject' => (string) ($ad['name'] ?? ('#' . $adId)),
-					'link' => (defined('APP_URL') ? APP_URL : '') . '/panel.php?tab=ads&astab=queue',
-				]);
-			};
-			return self::finishGrant($pdo, $payment, $via, $token, true, '', $afterCommit);
-		}
-
-		$plan = self::snapshottedProduct($payment, 'plan');
-		if (!$plan) {
-			// Compatibility only for orders created before schema v43.
-			$plan = PlanRepository::get((int) $payment['plan_id']);
-		}
-		if (!$plan) {
-			return self::finishGrant(
-				$pdo, $payment, $via, $token, false, self::PERMANENT . 'plan_missing', null,
-				['payment_plan_missing', $extOrderId]
-			);
-		}
-		// The group the plan sold was deleted after checkout. No retry can bring it back, so
-		// this is recorded once for an operator to settle (grant by hand or refund) instead of
-		// failing — and telling the buyer — on every sweep for ever.
-		$targetGroup = !empty($plan['group_id']) ? GroupRepository::getById((int) $plan['group_id']) : null;
-		if (!$targetGroup || ($targetGroup['slug'] ?? null) === 'moderator') {
-			return self::finishGrant($pdo, $payment, $via, $token, false, self::PERMANENT . 'plan_group_missing');
-		}
-		// The buyer deleted the account with the order open (the payment row keeps no user
-		// then): there is nobody to grant the plan to, now or on any later sweep.
-		if ((int) ($payment['user_id'] ?? 0) <= 0 || !Database::getUserById((int) $payment['user_id'])) {
-			return self::finishGrant($pdo, $payment, $via, $token, false, self::PERMANENT . 'buyer_gone');
-		}
-
-			$result = PlanRepository::grant(
-				(int) $payment['user_id'],
-				$plan,
-				null,
-				$extOrderId
-			);
-		// The promo code the checkout priced in (runda 9) is spent HERE, with the goods —
-		// counting it at checkout would let abandoned carts eat the cap.
-		$meta = json_decode((string) ($payment['meta'] ?? ''), true) ?: [];
-		if (!empty($result['success']) && !empty($meta['promo'])) {
-			$promoCommitted = PromoCodeRepository::commitReservation($extOrderId);
-			if (!$promoCommitted && empty($payment['product_snapshot'])) {
-				// Orders predating v43 had no reservation row; retain forward compatibility
-				// while making every new checkout use the atomic reservation protocol.
-				$promoCommitted = PromoCodeRepository::redeem((string) $meta['promo']);
-			}
-			if (!$promoCommitted) {
-				$result = ['success' => false, 'error' => 'promo_reservation_failed'];
-			}
-		}
-		$detail = $payment['provider'] . ' (' . $via . '), plan #' . $plan['id'] . ', order ' . $extOrderId
-			. (!empty($meta['promo']) ? ', code ' . $meta['promo'] : '');
-		if (empty($result['success'])) {
-			return self::finishGrant(
-				$pdo, $payment, $via, $token, false, 'plan_grant_failed', null,
-				['payment_grant_failed', $detail]
-			);
-		}
-		Database::logAudit('payment_completed', $detail, (int) $payment['user_id']);
-
-		$afterCommit = !empty($result['success'])
-			? static function () use ($payment, $plan, $result): void {
-				Notifications::send(
-					(int) $payment['user_id'],
-					'payment.completed',
-					[
-						'subject' => (string) $plan['name'],
-						'data' => [
-							'until' => !empty($result['expires_at']) ? date('d.m.Y', (int) $result['expires_at']) : __('mail.plan_no_expiry'),
-						],
-						'link' => (defined('APP_URL') ? APP_URL : '') . '/panel.php?tab=premium',
-					]
-				);
-			}
-			: null;
-		return self::finishGrant(
-			$pdo,
-			$payment,
-			$via,
-			$token,
-			!empty($result['success']),
-			'plan_grant_failed',
-			$afterCommit
-		);
 		} catch (Throwable $e) {
 			error_log('Payment fulfilment failed for ' . $extOrderId . ': ' . $e->getMessage());
-			return self::finishGrant($pdo, $payment, $via, $token, false, 'internal_error');
+			$delivery = self::failed('internal_error');
 		}
+		return self::finishGrant($pdo, $payment, $via, $token, $delivery);
 	}
 
 	/**
-	 * Serialize distinct paid orders that mutate the same account or ad. The payment-row lock
-	 * handles webhook retries; this second lock prevents two legitimate purchases from losing
-	 * an extension when both read the same product state at once.
+	 * @param array{0: string, 1: string}|array{} $audit
+	 * @return array{ok: bool, error: string, audit: array{0: string, 1: string}|array{}, after: ?callable}
 	 */
+	private static function failed(string $error, array $audit = []): array
+	{
+		return ['ok' => false, 'error' => $error, 'audit' => $audit, 'after' => null];
+	}
+
+	/** @return array{ok: bool, error: string, audit: array{}, after: ?callable} */
+	private static function delivered(callable $after): array
+	{
+		return ['ok' => true, 'error' => '', 'audit' => [], 'after' => $after];
+	}
+
+	private static function panelLink(string $tab): string
+	{
+		return filehostUrl('/panel.php?tab=' . $tab);
+	}
+
+	/** @return array{ok: bool, error: string, audit: array{0: string, 1: string}|array{}, after: ?callable} */
+	private static function deliverPlan(array $payment, string $via): array
+	{
+		$extOrderId = (string) $payment['ext_order_id'];
+		$userId = (int) ($payment['user_id'] ?? 0);
+		$plan = self::snapshottedProduct($payment, 'plan');
+		if (!$plan) {
+			return self::failed(self::PERMANENT . 'plan_missing', ['payment_plan_missing', $extOrderId]);
+		}
+		$targetGroup = !empty($plan['group_id']) ? GroupRepository::getById((int) $plan['group_id']) : null;
+		if (!$targetGroup || ($targetGroup['slug'] ?? null) === 'moderator') {
+			return self::failed(self::PERMANENT . 'plan_group_missing');
+		}
+		if ($userId <= 0 || !Database::getUserById($userId)) {
+			return self::failed(self::PERMANENT . 'buyer_gone');
+		}
+
+		$promo = (string) (PaymentRepository::meta($payment)['promo'] ?? '');
+		$detail = $payment['provider'] . ' (' . $via . '), plan #' . $plan['id'] . ', order ' . $extOrderId
+			. ($promo !== '' ? ', code ' . $promo : '');
+		$result = PlanRepository::grant($userId, $plan, null, $extOrderId);
+		if (!empty($result['success']) && $promo !== '' && !PromoCodeRepository::commitReservation($extOrderId)) {
+			return self::failed('promo_reservation_failed', ['payment_grant_failed', $detail]);
+		}
+		if (empty($result['success']) || !PaymentRepository::mergeMeta($extOrderId, ['_grant' => $result['interval'] ?? null])) {
+			return self::failed('plan_grant_failed', ['payment_grant_failed', $detail]);
+		}
+		Database::logAudit('payment_completed', $detail, $userId);
+
+		$expires = (int) ($result['expires_at'] ?? 0);
+		return self::delivered(static function () use ($userId, $plan, $expires): void {
+			Notifications::send($userId, 'payment.completed', [
+				'subject' => (string) $plan['name'],
+				'data' => Notifications::until($expires),
+				'link' => self::panelLink('premium'),
+			]);
+		});
+	}
+
+	/** @return array{ok: bool, error: string, audit: array{0: string, 1: string}|array{}, after: ?callable} */
+	private static function deliverAdAddons(array $payment, string $via): array
+	{
+		$extOrderId = (string) $payment['ext_order_id'];
+		$adId = (int) ($payment['ad_id'] ?? 0);
+		$detail = $payment['provider'] . ' (' . $via . '), ad #' . $adId . ', order ' . $extOrderId;
+		$children = self::paidAdChildren($payment);
+		$paidUntil = PaymentRepository::meta($payment)['paid_until'] ?? null;
+		if ($adId < 1 || !AdLifecycle::markAddonsPaid($adId, $children, is_int($paidUntil) ? $paidUntil : null)) {
+			return self::failed(
+				self::adFailureReason($adId, 'addons', $children, 'ad_addons_failed'),
+				['ad_payment_orphan', $detail]
+			);
+		}
+		Database::logAudit('ad_addons_paid', $detail, (int) $payment['user_id']);
+		return self::delivered(self::announceForReview($payment, AdRepository::get($adId)));
+	}
+
+	/** @return array{ok: bool, error: string, audit: array{0: string, 1: string}|array{}, after: ?callable} */
+	private static function deliverAd(array $payment, string $via): array
+	{
+		$adId = (int) ($payment['ad_id'] ?? 0);
+		$detail = $payment['provider'] . ' (' . $via . '), ad #' . $adId . ', order ' . $payment['ext_order_id'];
+		$package = self::snapshottedProduct($payment, 'ad_package');
+		if ($package && ($package['kind'] ?? 'placement') === 'boost') {
+			return self::deliverAdBoost($payment, $package, $adId, $detail);
+		}
+		$ad = AdRepository::get($adId);
+		if ($ad && $package && $ad['ends_at'] !== null && in_array($ad['status'], self::RENEWABLE, true)) {
+			return self::deliverAdRenewal($payment, $package, $ad, $detail);
+		}
+
+		if ($adId < 1 || !AdLifecycle::markPaid($adId, $package ?: [], self::paidAdChildren($payment))) {
+			return self::failed(self::adFailureReason($adId, 'draft', null, 'ad_mark_paid_failed'), ['ad_payment_orphan', $detail]);
+		}
+		Database::logAudit('ad_payment_completed', $detail, (int) $payment['user_id']);
+		return self::delivered(self::announceForReview($payment, AdRepository::get($adId)));
+	}
+
+	/** @return array{ok: bool, error: string, audit: array{0: string, 1: string}|array{}, after: ?callable} */
+	private static function deliverAdBoost(array $payment, array $package, int $adId, string $detail): array
+	{
+		if ($adId < 1 || !AdLifecycle::applyBoost($adId, $package)) {
+			return self::failed(self::adFailureReason($adId, 'root', null, 'ad_boost_failed'), ['ad_payment_orphan', $detail]);
+		}
+		Database::logAudit('ad_boost_applied', $detail, (int) $payment['user_id']);
+		$ad = AdRepository::get($adId) ?? [];
+		return self::delivered(static function () use ($payment, $ad): void {
+			Notifications::send((int) $payment['user_id'], 'ad.boosted', [
+				'subject' => (string) ($ad['name'] ?? $payment['ext_order_id']),
+				'data' => Notifications::until((int) ($ad['boost_until'] ?? time())),
+				'link' => self::panelLink('myads'),
+			]);
+		});
+	}
+
+	/** @return array{ok: bool, error: string, audit: array{0: string, 1: string}|array{}, after: ?callable} */
+	private static function deliverAdRenewal(array $payment, array $package, array $ad, string $detail): array
+	{
+		$adId = (int) $ad['id'];
+		if ($ad['status'] === 'expired') {
+			foreach ((array) (PaymentRepository::meta($payment)['drop'] ?? []) as $dropId) {
+				$child = AdRepository::get((int) $dropId);
+				if ($child && (int) ($child['parent_ad_id'] ?? 0) === $adId) {
+					AdRepository::delete((int) $dropId);
+				}
+			}
+		}
+		if (!AdLifecycle::renew($adId, $package, self::paidAdChildren($payment))) {
+			return self::failed(self::adFailureReason($adId, 'renewable', null, 'ad_renew_failed'), ['ad_payment_orphan', $detail]);
+		}
+		Database::logAudit('ad_renewed', $detail, (int) $payment['user_id']);
+		$until = (int) (AdRepository::get($adId)['ends_at'] ?? time());
+		return self::delivered(static function () use ($payment, $ad, $until): void {
+			Notifications::send((int) $payment['user_id'], 'ad.renewed', [
+				'subject' => (string) $ad['name'],
+				'data' => Notifications::until($until),
+				'link' => self::panelLink('myads'),
+			]);
+		});
+	}
+
+	private static function announceForReview(array $payment, ?array $ad): callable
+	{
+		return static function () use ($payment, $ad): void {
+			$name = (string) ($ad['name'] ?? $payment['ext_order_id']);
+			Notifications::send((int) $payment['user_id'], 'ad.paid', [
+				'subject' => $name,
+				'link' => self::panelLink('myads'),
+			]);
+			Notifications::tellStaff('ad.submitted', [
+				'subject' => $name,
+				'link' => self::panelLink('moderate&mstab=ads&astab=queue'),
+			]);
+		};
+	}
+
 	private static function lockProductTarget(PDO $pdo, array $payment): void
 	{
 		$kind = (string) ($payment['kind'] ?? PaymentRepository::KIND_PURCHASE);
@@ -491,24 +394,13 @@ final class PaymentReconciler
 			return;
 		}
 
-		$planId = (int) ($payment['plan_id'] ?? 0);
-		if ($planId > 0) {
-			$snapshotPlan = self::snapshottedProduct($payment, 'plan');
-			$groupId = (int) ($snapshotPlan['group_id'] ?? 0);
-			if ($groupId <= 0) {
-				$planStmt = $pdo->prepare(
-					"SELECT `group_id` FROM `" . Database::table('plans') . "` WHERE `id` = ?"
-				);
-				$planStmt->execute([$planId]);
-				$groupId = (int) ($planStmt->fetchColumn() ?: 0);
-			}
-			if ($groupId > 0) {
-				$groupStmt = $pdo->prepare(
-					"SELECT `id` FROM `" . Database::table('groups') . "` WHERE `id` = ? FOR UPDATE"
-				);
-				$groupStmt->execute([$groupId]);
-				$groupStmt->fetchColumn();
-			}
+		$groupId = (int) (self::snapshottedProduct($payment, 'plan')['group_id'] ?? 0);
+		if ($groupId > 0) {
+			$groupStmt = $pdo->prepare(
+				"SELECT `id` FROM `" . Database::table('groups') . "` WHERE `id` = ? FOR UPDATE"
+			);
+			$groupStmt->execute([$groupId]);
+			$groupStmt->fetchColumn();
 		}
 		$stmt = $pdo->prepare("SELECT `id` FROM `" . Database::table('users') . "`
 			WHERE `id` = ? FOR UPDATE");
@@ -516,37 +408,21 @@ final class PaymentReconciler
 		$stmt->fetchColumn();
 	}
 
-	/**
-	 * Commit a successful product mutation together with the terminal payment state, or roll
-	 * everything back and release this worker's lease for a retry.
-	 *
-	 * @param array{0: string, 1: string}|array{} $failAudit an audit line [action, details]
-	 *        describing a failure. Written after the rollback: inside the fulfilment
-	 *        transaction it was rolled back with everything else and never seen.
-	 */
-	private static function finishGrant(
-		PDO $pdo,
-		array $payment,
-		string $via,
-		string $token,
-		bool $success,
-		string $error,
-		?callable $afterCommit = null,
-		array $failAudit = []
-	): bool {
+	/** @param array{ok: bool, error: string, audit: array{0: string, 1: string}|array{}, after: ?callable} $delivery */
+	private static function finishGrant(PDO $pdo, array $payment, string $via, string $token, array $delivery): bool
+	{
 		$extOrderId = (string) $payment['ext_order_id'];
+		$error = $delivery['error'];
 
-		if ($success) {
+		if ($delivery['ok']) {
 			try {
-				if (!PaymentRepository::completeGrant($extOrderId, $token)) {
+				if (!GrantLedger::complete($extOrderId, $token)) {
 					$error = 'finalize_failed';
 				} elseif ($pdo->commit()) {
-					if ($afterCommit !== null) {
+					if ($delivery['after'] !== null) {
 						try {
-							$afterCommit();
+							$delivery['after']();
 						} catch (Throwable $e) {
-							// Fulfilment is already durable; notification failure must not
-							// turn a successful payment into a retry and grant twice.
 							error_log('Payment success notification failed for ' . $extOrderId . ': ' . $e->getMessage());
 						}
 					}
@@ -568,51 +444,45 @@ final class PaymentReconciler
 			}
 		}
 
-		// A commit can fail ambiguously after reaching the server. Never turn a payment back
-		// into PENDING if the durable row says the transaction did in fact complete.
 		$fresh = PaymentRepository::byExtOrderId($extOrderId);
 		if ($fresh && (string) ($fresh['status'] ?? '') === PaymentRepository::COMPLETED
 			&& $fresh['granted_at'] !== null) {
 			return true;
 		}
 
-		// If rollback itself failed the connection may still own the row lock. Leave the
-		// recoverable lease alone; its TTL is safer than mutating it in an uncertain tx.
 		if ($pdo->inTransaction()) {
 			return false;
 		}
 
-		if (!PaymentRepository::failGrant($extOrderId, $token, $error)) {
-			return false; // stale owner: another worker now controls the retry
+		if (!GrantLedger::fail($extOrderId, $token, $error)) {
+			return false;
 		}
 
-		if (count($failAudit) === 2) {
-			Database::logAudit((string) $failAudit[0], (string) $failAudit[1], (int) $payment['user_id']);
+		$userId = (int) ($payment['user_id'] ?? 0) ?: null;
+		if (count($delivery['audit']) === 2) {
+			Database::logAudit((string) $delivery['audit'][0], (string) $delivery['audit'][1], $userId);
 		}
+		$permanent = self::isPermanentError($error);
 		Database::logAudit(
-			self::isPermanentError($error) ? 'payment_fulfillment_stuck' : 'payment_fulfillment_failed',
+			$permanent ? 'payment_fulfillment_stuck' : 'payment_fulfillment_failed',
 			$payment['provider'] . ' (' . $via . '), order ' . $extOrderId . ', reason ' . $error,
-			(int) $payment['user_id']
+			$userId
 		);
-		self::notifyFailedOnce($payment);
-		if (self::isPermanentError($error)) {
+		if ($permanent) {
+			self::notifyHeldOnce($payment);
 			self::notifyStaffOnce($payment);
+			return false;
+		}
+		$paidAt = (int) (PaymentRepository::meta($fresh ?? $payment)['_paid_at'] ?? 0);
+		if ($paidAt < 1) {
+			PaymentRepository::mergeMeta($extOrderId, ['_paid_at' => time()]);
+		} elseif (time() - $paidAt >= self::NOTICE_AFTER) {
+			self::notifyHeldOnce($payment);
 		}
 		return false;
 	}
 
-	/**
-	 * Why an ad order could not be delivered. Permanent when the ad is gone or no longer in a
-	 * state the order can be delivered into — a second order for a draft the first already
-	 * paid, a renewal paid after the live ad was edited, a top-up whose placements are not
-	 * drafts any more: those used to be retried every quarter hour for ever. Otherwise (the
-	 * state still fits, the write failed) $transient, and the sweep tries again.
-	 *
-	 * Runs inside the fulfilment transaction, after lockProductTarget() locked the family.
-	 *
-	 * @param string $deliverableWhen 'draft' | 'renewable' | 'addons' | 'root'
-	 * @param list<int>|null $childIds the placements an add-on top-up was priced with
-	 */
+	/** @param list<int>|null $childIds */
 	private static function adFailureReason(int $adId, string $deliverableWhen, ?array $childIds, string $transient): string
 	{
 		if ($adId <= 0) {
@@ -623,7 +493,7 @@ final class PaymentReconciler
 			return $transient;
 		}
 		try {
-			$stmt = $pdo->prepare("SELECT `status`, `parent_ad_id` FROM `" . Database::table('ads') . "` WHERE `id` = ?");
+			$stmt = $pdo->prepare("SELECT `status`, `parent_ad_id`, `ends_at` FROM `" . Database::table('ads') . "` WHERE `id` = ?");
 			$stmt->execute([$adId]);
 			$ad = $stmt->fetch(PDO::FETCH_ASSOC);
 			if (!$ad || !empty($ad['parent_ad_id'])) {
@@ -632,7 +502,7 @@ final class PaymentReconciler
 			if ($deliverableWhen === 'draft') {
 				$deliverable = $ad['status'] === 'draft';
 			} elseif ($deliverableWhen === 'renewable') {
-				$deliverable = in_array($ad['status'], ['active', 'expired'], true);
+				$deliverable = $ad['ends_at'] !== null && in_array($ad['status'], self::RENEWABLE, true);
 			} elseif ($deliverableWhen === 'addons') {
 				$params = [$adId];
 				$only = '';
@@ -656,96 +526,91 @@ final class PaymentReconciler
 		}
 	}
 
-	/** Park an order whose provider-side payment does not match it, telling everyone once. */
-	private static function parkMismatch(array $payment, string $reason): void
+	private static function park(array $payment, string $reason, string $detail = ''): void
 	{
+		$extOrderId = (string) $payment['ext_order_id'];
 		if (!self::isPermanentError($payment['fulfillment_last_error'] ?? null)) {
 			Database::logAudit(
-				'payment_amount_mismatch',
-				(string) $payment['ext_order_id'] . ': ' . $reason,
-				(int) $payment['user_id']
+				str_ends_with($reason, '_mismatch') ? 'payment_amount_mismatch' : 'payment_held',
+				$extOrderId . ': ' . ($detail !== '' ? $detail : $reason),
+				(int) ($payment['user_id'] ?? 0) ?: null
 			);
 		}
-		PaymentRepository::noteGrantError((string) $payment['ext_order_id'], self::PERMANENT . $reason);
-		self::notifyFailedOnce($payment);
+		GrantLedger::noteError($extOrderId, self::PERMANENT . $reason);
+		self::notifyHeldOnce($payment);
 		self::notifyStaffOnce($payment);
 	}
 
-	/**
-	 * Tell the administrators — once per order — that money arrived for something that cannot
-	 * be delivered, so they can deliver it by hand or refund it. The order has left the sweep.
-	 */
 	private static function notifyStaffOnce(array $payment): void
 	{
 		$extOrderId = (string) $payment['ext_order_id'];
 		try {
-			Notifications::sendMany(Notifications::adminIds(), 'payment.stuck', [
+			Notifications::tellStaff('payment.stuck', [
 				'subject' => $extOrderId,
 				'group' => 'payment.stuck:' . $extOrderId,
 				'once' => true,
-				'link' => (defined('APP_URL') ? APP_URL : '') . '/panel.php?tab=premium',
+				'link' => self::panelLink('premium&ptab=payments&order=' . rawurlencode($extOrderId)),
 			]);
 		} catch (Throwable $e) {
 			error_log('Stuck payment notification failed for ' . $extOrderId . ': ' . $e->getMessage());
 		}
 	}
 
-	/** Prefix of a fulfilment error no retry can fix; such orders leave the sweep. */
-	public const PERMANENT = 'permanent:';
-
-	public static function isPermanentError(?string $error): bool
-	{
-		return $error !== null && str_starts_with($error, self::PERMANENT);
-	}
-
-	/**
-	 * Tell the buyer that a paid order did not go through — once per order. A sweep every
-	 * quarter hour and a provider retrying its callback must not turn one problem into a bell
-	 * and an e-mail every few minutes.
-	 */
-	private static function notifyFailedOnce(array $payment): void
+	private static function notifyHeldOnce(array $payment): void
 	{
 		$extOrderId = (string) $payment['ext_order_id'];
-		$tab = in_array($payment['kind'] ?? '', [PaymentRepository::KIND_AD, PaymentRepository::KIND_AD_ADDON], true)
-			? 'myads'
-			: 'premium';
+		$isAd = in_array($payment['kind'] ?? '', [PaymentRepository::KIND_AD, PaymentRepository::KIND_AD_ADDON], true);
 		try {
-			Notifications::send((int) $payment['user_id'], 'payment.failed', [
-				'subject' => $extOrderId,
-				'group' => 'payment.failed:' . $extOrderId,
+			Notifications::send((int) ($payment['user_id'] ?? 0), 'payment.held', [
+				'subject' => PaymentRefunds::subject($payment),
+				'data' => ['amount' => PaymentRefunds::amountLabel($payment)],
+				'group' => 'payment.held:' . $extOrderId,
 				'once' => true,
-				'link' => (defined('APP_URL') ? APP_URL : '') . '/panel.php?tab=' . $tab,
+				'link' => self::panelLink($isAd ? 'myads' : 'premium'),
 			]);
 		} catch (Throwable $e) {
-			error_log('Payment failure notification failed for ' . $extOrderId . ': ' . $e->getMessage());
+			error_log('Held payment notification failed for ' . $extOrderId . ': ' . $e->getMessage());
 		}
 	}
 
-	/**
-	 * Reconcile every payment still in flight — the cron half.
-	 *
-	 * This is the safety net that makes a lost notification a delay rather than a lost sale.
-	 *
-	 * @return array{checked: int, completed: int, canceled: int}
-	 */
-	public static function sweepPending(): array
+	public static function retry(array $payment): string
 	{
-		$out = ['checked' => 0, 'completed' => 0, 'canceled' => 0];
+		$extOrderId = (string) $payment['ext_order_id'];
+		GrantLedger::clearError($extOrderId);
+		$fresh = PaymentRepository::byExtOrderId($extOrderId);
+		return $fresh ? self::reconcile($fresh) : PaymentRepository::NEW;
+	}
+
+	/** @return array{checked: int, completed: int, canceled: int, refunds: int, skipped: int} */
+	public static function sweepPending(int $budgetSeconds = self::SWEEP_SECONDS): array
+	{
+		$out = ['checked' => 0, 'completed' => 0, 'canceled' => 0, 'refunds' => 0, 'skipped' => 0];
 		$pdo = Database::getInstance();
 		if (!$pdo) {
 			return $out;
 		}
+		$deadline = microtime(true) + max(1, $budgetSeconds);
+		$silence = [];
+
+		foreach (RefundLedger::toCheck() as $row) {
+			$provider = (string) $row['provider'];
+			if (microtime(true) >= $deadline || ($silence[$provider] ?? 0) >= self::SILENT_LIMIT) {
+				$out['skipped']++;
+				continue;
+			}
+			$answer = PaymentRefunds::check($row);
+			$silence[$provider] = $answer === 'unknown' ? ($silence[$provider] ?? 0) + 1 : 0;
+			$out['refunds'] += $answer === 'done' ? 1 : 0;
+		}
 
 		try {
-			// An order parked with a permanent error is an operator's job now (see fulfil());
-			// polling it again would only fail again.
 			$stmt = $pdo->prepare("SELECT * FROM `" . Database::table('payments') . "`
 				WHERE `granted_at` IS NULL AND (
 					`status` IN (?, ?)
 					OR (`status` = ? AND (`processing_expires_at` IS NULL OR `processing_expires_at` <= ?))
 				)
 				AND (`fulfillment_last_error` IS NULL OR `fulfillment_last_error` NOT LIKE ?)
-				ORDER BY `created_at` ASC LIMIT 200");
+				ORDER BY `updated_at` ASC, `id` ASC LIMIT " . self::SWEEP_LIMIT);
 			$stmt->execute([
 				PaymentRepository::NEW,
 				PaymentRepository::PENDING,
@@ -759,8 +624,16 @@ final class PaymentReconciler
 		}
 
 		foreach ($rows as $row) {
+			$provider = (string) $row['provider'];
+			if (microtime(true) >= $deadline || ($silence[$provider] ?? 0) >= self::SILENT_LIMIT) {
+				$out['skipped']++;
+				continue;
+			}
 			$out['checked']++;
-			$status = self::reconcile($row);
+			$silent = false;
+			$status = self::reconcile($row, $silent);
+			$silence[$provider] = $silent ? ($silence[$provider] ?? 0) + 1 : 0;
+			PaymentRepository::touch((string) $row['ext_order_id']);
 			if ($status === PaymentRepository::COMPLETED) {
 				$out['completed']++;
 			} elseif ($status === PaymentRepository::CANCELED) {

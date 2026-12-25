@@ -1,18 +1,22 @@
 <?php
-/**
- * PHPUnit bootstrap for the repository test suite (Faza 5 · #4).
- *
- * Stands up just enough of the app to exercise the repository layer against a real, throwaway
- * MySQL schema (the SQL is MySQL-specific — backticks, ON DUPLICATE KEY, FROM_UNIXTIME — so a
- * real server is used, not sqlite). DB coordinates are env-overridable so the same tests run
- * locally (WAMP) and in CI (MySQL service). The web layer (config.php, sessions, i18n) is NOT
- * loaded; the few global functions the repositories call are stubbed here so tests stay DB-only.
- */
 
 error_reporting(E_ALL);
 ini_set('display_errors', '1');
+$phpErrorLog = __DIR__ . '/.phpunit.cache/php-error.' . getmypid() . '.log';
+if (!is_dir(dirname($phpErrorLog))) {
+	@mkdir(dirname($phpErrorLog), 0700, true);
+}
+foreach (glob(dirname($phpErrorLog) . '/php-error.*.log') ?: [] as $oldLog) {
+	if ((int) @filemtime($oldLog) < time() - 3600) {
+		@unlink($oldLog);
+	}
+}
+file_put_contents($phpErrorLog, '');
+ini_set('log_errors', '1');
+ini_set('error_log', $phpErrorLog);
+define('TEST_ERROR_LOG', $phpErrorLog);
+unset($phpErrorLog, $oldLog);
 
-// --- Destructive test database: explicit, ephemeral and fail-closed ---
 $root = dirname(__DIR__, 2);
 require_once __DIR__ . '/TestDatabaseGuard.php';
 
@@ -24,6 +28,7 @@ $testDatabase = TestDatabaseGuard::validate([
 	'ALLOW_DESTRUCTIVE_TEST_DB' => $readEnvironment('ALLOW_DESTRUCTIVE_TEST_DB'),
 	'TEST_DB_NONCE' => $readEnvironment('TEST_DB_NONCE'),
 	'TEST_DB_HOST' => $readEnvironment('TEST_DB_HOST'),
+	'TEST_DB_PORT' => $readEnvironment('TEST_DB_PORT'),
 	'TEST_DB_ALLOWED_HOSTS' => $readEnvironment('TEST_DB_ALLOWED_HOSTS'),
 	'TEST_DB_USER' => $readEnvironment('TEST_DB_USER'),
 	'TEST_DB_PASS' => $readEnvironment('TEST_DB_PASS'),
@@ -37,14 +42,15 @@ define('DB_PASS', $testDatabase['pass']);
 define('DB_NAME', $testDatabase['name']);
 define('DB_PREFIX', 'fh_');
 
-// Deterministic key so Crypto (encrypted settings, S12) round-trips in tests.
 define('APP_SECRET_KEY', 'test-secret-key-0123456789abcdef');
 define('APP_URL', 'http://localhost');
 define('APP_NAME', 'FileHostTest');
 define('FILEHOST_TESTING', true);
+define('TEST_PASSWORD_COST', 4);
 
 define('PROJECT_ROOT', $root);
-// Every run gets private cache/upload roots tied to the same validated nonce.
+define('APP_ROOT', $root . '/src');
+define('APP_VERSION', 'test');
 $tmpData = __DIR__ . '/.tmp-data-' . $testDatabase['nonce'];
 if (!is_dir($tmpData)) {
 	mkdir($tmpData, 0700, true);
@@ -55,8 +61,10 @@ if (!is_dir($tmpUploads)) {
 	mkdir($tmpUploads, 0700, true);
 }
 define('UPLOADS_DIR', $tmpUploads);
+define('TEST_HTTP_NONCE', $testDatabase['nonce']);
+define('TEST_HTTP_DATA', __DIR__ . '/.tmp-data-http-' . TEST_HTTP_NONCE);
+define('TEST_HTTP_UPLOADS', __DIR__ . '/.tmp-uploads-http-' . TEST_HTTP_NONCE);
 
-// Web-layer globals the repositories reference — stubbed so tests need no HTTP/session/i18n.
 if (!function_exists('__')) {
 	function __(string $key, array $params = []): string { return $key; }
 }
@@ -70,13 +78,11 @@ require_once $root . '/src/includes/SessionAuth.php';
 if (!function_exists('getCurrentUser')) {
 	function getCurrentUser(): ?array { return SessionAuth::current(); }
 }
-// FileManager::browse() is the query layer behind the all-files browser, so it is exercised
-// by the same DB-only tests as the repositories (it owns SQL, not HTTP).
-require_once $root . '/src/includes/FileManager.php';
+require_once $root . '/src/includes/Database.php';
+require_once $root . '/src/includes/FileStreamer.php';
+require_once $root . '/src/includes/DownloadRefusal.php';
+require_once $root . '/src/includes/CollectionUnlock.php';
 
-/**
- * Remove only the per-run test roots validated above. Symlinks are unlinked, never followed.
- */
 function removeEphemeralTestTree(string $path, string $nonce): void
 {
 	$parent = realpath(dirname($path));
@@ -114,7 +120,6 @@ function removeEphemeralTestTree(string $path, string $nonce): void
 	}
 }
 
-// Make sure the target database exists, then build a fresh schema for the whole run.
 try {
 	$dsn = 'mysql:host=' . DB_HOST . ';charset=utf8mb4';
 	$admin = new PDO($dsn, DB_USER, DB_PASS, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
@@ -124,8 +129,6 @@ try {
 	exit(1);
 }
 
-// Register immediately after creation so schema/migration/test failures still drop the exact
-// validated database. A hard-killed process can leave it behind, but the nonce prevents reuse.
 $cleanupDsn = $dsn;
 $cleanupUser = DB_USER;
 $cleanupPass = DB_PASS;
@@ -155,32 +158,20 @@ register_shutdown_function(static function () use (
 	}
 	removeEphemeralTestTree($cleanupData, $cleanupNonce);
 	removeEphemeralTestTree($cleanupUploads, $cleanupNonce);
+	fwrite(STDERR, "\nExpected errors of this run: " . TEST_ERROR_LOG . "\n");
 });
 
-$res = Database::createTables('fh_', true);
+$res = Database::createTables('fh_');
 if (empty($res['success'])) {
 	fwrite(STDERR, 'createTables failed: ' . ($res['error'] ?? 'unknown') . "\n");
 	exit(1);
 }
 
-// Drop any stale settings cache so schema_version is read from the fresh test DB (not a file
-// left by a previous run) — otherwise migrate() would think the DB is already up to date.
 Database::invalidateSettingsCache();
 
-// createTables() builds the original schema; later features (groups A8, collections, API keys,
-// webhooks, per-file options, encrypted secrets) are added by the versioned migrations — run
-// them so the test DB matches a fully-migrated production schema.
 Database::migrate();
 Database::invalidateSettingsCache();
 
-/**
- * Notification defaults for the whole suite: every type on, e-mail off.
- *
- * Several repositories now announce what they did (a lapsed plan, a quota grace period), and
- * some of those types are mailable and on by default. There is no SMTP here or in CI, so
- * leaving them on would have unrelated tests emit a `mail()` warning — which `failOnWarning`
- * turns into a failed run. Tests that need a different baseline call this again themselves.
- */
 function applyTestNotificationDefaults(): void
 {
 	$map = [];
@@ -191,5 +182,10 @@ function applyTestNotificationDefaults(): void
 }
 applyTestNotificationDefaults();
 
-// Shared test base class (PHPUnit does not autoload it).
 require_once __DIR__ . '/RepoTestCase.php';
+require_once __DIR__ . '/HttpTestCase.php';
+require_once __DIR__ . '/HttpSalesTestCase.php';
+require_once __DIR__ . '/AdTestCase.php';
+require_once __DIR__ . '/SalesTestCase.php';
+require_once __DIR__ . '/FakeProvider.php';
+RepoTestCase::rememberFreshInstall();

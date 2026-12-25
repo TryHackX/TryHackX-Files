@@ -1,17 +1,7 @@
 <?php
 
 require_once PROJECT_ROOT . '/src/includes/api/ApiSupport.php';
-require_once PROJECT_ROOT . '/src/includes/api/AuthController.php';
-require_once PROJECT_ROOT . '/src/includes/api/FileController.php';
-require_once PROJECT_ROOT . '/src/includes/api/AdminController.php';
-require_once PROJECT_ROOT . '/src/includes/api/ReportController.php';
 require_once PROJECT_ROOT . '/src/includes/Markdown.php';
-require_once PROJECT_ROOT . '/src/includes/api/PremiumController.php';
-require_once PROJECT_ROOT . '/src/includes/api/PaymentController.php';
-require_once PROJECT_ROOT . '/src/includes/api/P24Controller.php';
-require_once PROJECT_ROOT . '/src/includes/api/NotificationController.php';
-require_once PROJECT_ROOT . '/src/includes/api/AdsController.php';
-require_once PROJECT_ROOT . '/src/includes/api/RoutePolicy.php';
 
 final class ApiRoutePolicyTest extends RepoTestCase
 {
@@ -22,19 +12,13 @@ final class ApiRoutePolicyTest extends RepoTestCase
 		$this->routes = require PROJECT_ROOT . '/src/includes/api/routes.php';
 	}
 
-	public function testEveryControllerHandlerHasADeclarativeRouteAndAliasesAreExplicit(): void
+	public function testEveryControllerHandlerHasExactlyOneDeclarativeRoute(): void
 	{
-		$controllers = [
-			FileController::class,
-			AuthController::class,
-			AdminController::class,
-			ReportController::class,
-			PremiumController::class,
-			PaymentController::class,
-			P24Controller::class,
-			NotificationController::class,
-			AdsController::class,
-		];
+		$controllers = array_map(
+			static fn(string $file): string => basename($file, '.php'),
+			glob(PROJECT_ROOT . '/src/includes/api/*Controller.php') ?: []
+		);
+		$this->assertContains('LanguageController', $controllers);
 		$declaredHandlers = [];
 		foreach ($controllers as $controller) {
 			$reflection = new ReflectionClass($controller);
@@ -50,27 +34,14 @@ final class ApiRoutePolicyTest extends RepoTestCase
 			static fn(array $route): string => $route['handler'][0] . '::' . $route['handler'][1],
 			array_values($this->routes)
 		);
-		$counts = array_count_values($mappedHandlers);
-		$duplicates = array_filter($counts, static fn(int $count): bool => $count > 1);
-		$mappedHandlers = array_keys($counts);
 		sort($mappedHandlers);
-
-		$this->assertCount(
-			count($declaredHandlers),
-			array_diff_key($this->routes, ['__revert' => true]),
-			'The explicit config alias balances the internal __revert route excluded here'
-		);
 		$this->assertSame($declaredHandlers, $mappedHandlers);
-		$this->assertSame(['AuthController::handleConfig' => 2], $duplicates);
 	}
 
 	public function testFullMethodMatrixDefaultsToDenyAndReturnsAllowSet(): void
 	{
 		$methods = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'];
 		foreach ($this->routes as $action => $route) {
-			if ($action === '__revert') {
-				continue;
-			}
 			foreach ($methods as $method) {
 				$decision = ApiRoutePolicy::resolve($this->routes, $action, $method);
 				$expected = in_array($method, $route['methods'], true) ? 200 : 405;
@@ -81,19 +52,20 @@ final class ApiRoutePolicyTest extends RepoTestCase
 
 		$this->assertSame(404, ApiRoutePolicy::resolve($this->routes, 'not_declared', 'GET')['status']);
 		$this->assertSame(404, ApiRoutePolicy::resolve($this->routes, '', 'GET')['status']);
-		$this->assertSame(404, ApiRoutePolicy::resolve($this->routes, '__revert', 'DELETE')['status']);
-		$this->assertSame(200, ApiRoutePolicy::resolve($this->routes, '', 'DELETE')['status']);
+		$this->assertSame(404, ApiRoutePolicy::resolve($this->routes, '', 'DELETE')['status']);
 	}
 
 	public function testAllBrowserWritesAreCsrfProtectedUnlessExplicitlySelfAuthorising(): void
 	{
 		$explicitExceptions = [
-			'delete_link',       // one-time capability-bound form nonce
-			'premium_activate',  // shared bearer secret
-			'payu_notify',       // provider signature
-			'p24_notify',        // provider SHA-384 signature
-			'p24_refund_notify', // provider SHA-384 signature
-			'ad_track',          // opaque active-creative event, no account authority
+			'delete_link',
+			'user_verify_email_change',
+			'user_not_me',
+			'premium_activate',
+			'payu_notify',
+			'p24_notify',
+			'p24_refund_notify',
+			'ad_track',
 		];
 
 		foreach ($this->routes as $action => $route) {
@@ -134,40 +106,66 @@ final class ApiRoutePolicyTest extends RepoTestCase
 		$this->assertFalse(ApiRoutePolicy::reserveIdempotencyKey($route));
 	}
 
-	/**
-	 * Actions that hand out privileges, take accounts over or rewire payments and the page
-	 * policy need a password typed in the last few minutes — enforced by the route table, so a
-	 * session restored from a device cookie cannot reach them through the API either.
-	 */
-	public function testPrivilegeAndPaymentConfigurationRoutesRequireRecentAuthentication(): void
+	/** @param array<string, mixed> $route */
+	private static function describe(array $route): string
 	{
-		$sensitive = [
-			'admin_create_user',
-			'admin_update_user',
-			'admin_group_save',
-			'admin_set_user_group',
-			'admin_plan_save',
-			'admin_plan_grant',
-			'admin_premium_token',
-			'admin_payment_plugin_save',
-			'admin_ads_settings',
-			'admin_notification_broadcast',
+		return implode(' ', array_filter([
+			implode('|', $route['methods']),
+			$route['auth'] ? ($route['permission'] ?? 'account') : 'anyone',
+			$route['csrf'] ? 'csrf' : '',
+			$route['panel'] ? 'panel' : '',
+			$route['recent_auth'] ? 'password' : '',
+			$route['idempotency'] ? 'once' : '',
+			'rate:' . ($route['rate_limit'] ?? 'none'),
+		]));
+	}
+
+	public function testWhoMayCallWhatIsWrittenDown(): void
+	{
+		$expected = json_decode(
+			(string) file_get_contents(__DIR__ . '/fixtures/api-routes.json'),
+			true,
+			512,
+			JSON_THROW_ON_ERROR
+		);
+		$actual = array_map(self::describe(...), $this->routes);
+		ksort($actual);
+		$this->assertSame($expected, $actual, 'change tests/php/fixtures/api-routes.json only on purpose');
+	}
+
+	public function testEveryPermissionInTheTableExists(): void
+	{
+		foreach ($this->routes as $action => $route) {
+			if ($route['permission'] !== null && $route['permission'] !== 'admin') {
+				$this->assertSame([], array_diff(explode('|', $route['permission']), Permissions::all()), $action);
+			}
+		}
+	}
+
+	public function testPanelDataIsBehindThePanelPassword(): void
+	{
+		$shared = [
+			'list', 'file_facets', 'collection_facets', 'check_files_protected', 'create_collection_from_all',
+			'premium_overview', 'premium_payments', 'premium_refund_preview', 'premium_subscribers', 'premium_bulk_preview', 'premium_bulk_execute',
+			'get_reported_files', 'get_report_details', 'reject_report', 'close_report', 'delete_reported_file',
 		];
 		foreach ($this->routes as $action => $route) {
-			$this->assertSame(
-				in_array($action, $sensitive, true),
-				!empty($route['recent_auth']),
-				$action
-			);
-		}
-		foreach ($sensitive as $action) {
-			$this->assertSame(['POST'], $this->routes[$action]['methods'], $action);
-			$this->assertTrue($this->routes[$action]['auth'], $action);
-			$this->assertTrue($this->routes[$action]['csrf'], $action);
+			$expected = in_array($action, $shared, true)
+				|| (str_starts_with($action, 'admin_') && $action !== 'admin_ad_upload');
+			$this->assertSame($expected, $route['panel'], $action);
+			if ($route['recent_auth'] && $route['permission'] !== null) {
+				$this->assertTrue($route['panel'], $action);
+			}
 		}
 		$this->assertTrue($this->routes['user_reauth']['csrf']);
 		$this->assertTrue($this->routes['user_reauth']['auth']);
 		$this->assertSame('auth', $this->routes['user_reauth']['rate_limit']);
+	}
+
+	public function testAPanelRouteMustBeASignedInOne(): void
+	{
+		$this->expectException(LogicException::class);
+		ApiRoutePolicy::route([AuthController::class, 'handleConfig'], ['GET'], false, false, null, 'read', false, null, false, true);
 	}
 
 	public function testRecentAuthenticationOnlyFitsASignedInProtectedWrite(): void

@@ -1,31 +1,43 @@
-/**
- * Shared UI helpers (Faza 5 · #3).
- *
- * `FHUi.toast(message, options)` is the one toast renderer for public pages and the panel.
- * Independent messages stack; a stable `key` coalesces noisy autosave bursts, while `target`
- * anchors feedback at the control that caused it. Content is always assigned as text.
- *
- * Load after csrf_head and before the page script.
- */
 (function () {
 	'use strict';
 
 	var MAX_VISIBLE = 4;
+	var TYPES = {
+		success: 'fa-circle-check',
+		error: 'fa-circle-xmark',
+		copy: 'fa-copy',
+		info: 'fa-circle-info'
+	};
 	var stack = null;
 	var activeItems = [];
 
-	function template(explicitId) {
-		return (explicitId && document.getElementById(explicitId))
-			|| document.getElementById('toast')
-			|| document.getElementById('dlToast')
-			|| document.getElementById('notification');
+	function icon(name) {
+		var glyph = document.createElement('i');
+		glyph.className = 'fa-solid ' + name;
+		glyph.setAttribute('aria-hidden', 'true');
+		return glyph;
+	}
+
+	function node(tag, className, text) {
+		var element = document.createElement(tag);
+		if (className) element.className = className;
+		if (text !== undefined) window.FHLang.setText(element, text);
+		return element;
+	}
+
+	function button(className, title, iconName, handler) {
+		var element = node('button', className);
+		element.type = 'button';
+		window.FHLang.setTitle(element, title);
+		element.appendChild(icon(iconName));
+		element.addEventListener('click', function (event) { handler(element, event); });
+		return element;
 	}
 
 	function ensureStack() {
 		if (stack && stack.isConnected) return stack;
 		stack = document.createElement('div');
 		stack.className = 'toast-stack';
-		// Added at run time, so the live language switch must not expect it in a fresh page.
 		stack.setAttribute('data-fh-runtime', '');
 		document.body.appendChild(stack);
 		return stack;
@@ -51,36 +63,40 @@
 		else setTimeout(detach, 350);
 	}
 
-	function textNode(item) {
-		return item.querySelector('[id$="Text"]')
-			|| item.querySelector('[data-toast-text]')
-			|| item;
-	}
-
-	function applyType(item, type) {
-		['success', 'error', 'copy', 'info'].forEach(function (name) {
-			item.classList.remove(name);
-		});
-		item.classList.add(type);
-		item.setAttribute('role', type === 'error' ? 'alert' : 'status');
-		item.setAttribute('aria-live', type === 'error' ? 'assertive' : 'polite');
+	function buildItem() {
+		var item = node('div', 'toast-item');
+		item.setAttribute('data-fh-runtime', '');
 		item.setAttribute('aria-atomic', 'true');
 		item.setAttribute('tabindex', '0');
+		item.append(node('span', 'toast-icon'), node('span', 'toast-text'));
+		return item;
+	}
 
-		var icon = item.querySelector('.modern-notification-icon');
-		if (icon) {
-			var icons = {
-				success: 'fa-circle-check',
-				error: 'fa-circle-xmark',
-				copy: 'fa-copy',
-				info: 'fa-circle-info'
-			};
-			while (icon.firstChild) icon.removeChild(icon.firstChild);
-			var glyph = document.createElement('i');
-			glyph.className = 'fa-solid ' + (icons[type] || icons.info);
-			glyph.setAttribute('aria-hidden', 'true');
-			icon.appendChild(glyph);
-		}
+	function fill(item, type, message) {
+		Object.keys(TYPES).forEach(function (name) { item.classList.toggle(name, name === type); });
+		item.setAttribute('role', type === 'error' ? 'alert' : 'status');
+		item.setAttribute('aria-live', type === 'error' ? 'assertive' : 'polite');
+		item.querySelector('.toast-icon').replaceChildren(icon(TYPES[type]));
+		item.querySelector('.toast-text').textContent = message;
+	}
+
+	function offer(item, action) {
+		var old = item.querySelector('.toast-action');
+		if (old) old.remove();
+		if (!action) return;
+		var button = node('button', 'btn btn-sm toast-action', action.label);
+		button.type = 'button';
+		button.addEventListener('click', function () {
+			removeItem(item);
+			action.run();
+		});
+		item.append(button);
+	}
+
+	function lifetime(type, message, wanted, action) {
+		if (action) return 15000;
+		var base = Number(wanted) > 0 ? Number(wanted) : (type === 'error' ? 6000 : 2600);
+		return Math.min(12000, Math.max(base, 1500 + 60 * message.length));
 	}
 
 	function anchoredPosition(item, target) {
@@ -110,62 +126,52 @@
 	}
 
 	function toast(message, opts) {
-		// Older call sites pass the type as a bare string — toast(msg, 'error') — and some a
-		// third options object. Both still mean what they say instead of silently becoming "info".
 		if (typeof opts === 'string') opts = { type: opts };
 		opts = opts || {};
-		var tpl = template(opts.el);
-		if (!tpl) return;
 
-		var type = ['success', 'error', 'copy', 'info'].indexOf(opts.type) !== -1
-			? opts.type
-			: 'info';
+		var type = Object.prototype.hasOwnProperty.call(TYPES, opts.type) ? opts.type : 'info';
+		var text = String(message);
 		var key = typeof opts.key === 'string' ? opts.key.slice(0, 80) : '';
-		var duration = Number(opts.duration) > 0
-			? Number(opts.duration)
-			: (type === 'error' ? 4200 : 2600);
+		var duration = lifetime(type, text, opts.duration, opts.action);
+		var anchor = opts.target && typeof opts.target.getBoundingClientRect === 'function' ? opts.target : null;
 
 		if (key) {
 			for (var existingIndex = 0; existingIndex < activeItems.length; existingIndex++) {
 				var existing = activeItems[existingIndex];
 				if (existing.getAttribute('data-toast-key') === key && existing.parentNode) {
-					textNode(existing).textContent = String(message);
-					applyType(existing, type);
+					fill(existing, type, text);
+					offer(existing, opts.action);
 					scheduleRemoval(existing, duration);
 					return existing;
 				}
 			}
 		}
 
-		var item = tpl.cloneNode(true);
-		item.classList.remove('show');
-		item.classList.add('toast-item');
-		item.setAttribute('data-fh-runtime', '');
-		var itemText = textNode(item);
-		itemText.setAttribute('data-toast-text', '');
-		itemText.textContent = String(message);
-		applyType(item, type);
+		var item = buildItem();
+		fill(item, type, text);
+		offer(item, opts.action);
 		if (key) item.setAttribute('data-toast-key', key);
-		item.removeAttribute('id');
-		Array.prototype.forEach.call(item.querySelectorAll('[id]'), function (el) {
-			el.removeAttribute('id');
+		['mouseenter', 'focusin'].forEach(function (name) {
+			item.addEventListener(name, function () { clearTimeout(item._fhToastTimer); });
 		});
-		item.addEventListener('keydown', function (event) {
-			if (event.key === 'Escape') removeItem(item);
+		['mouseleave', 'focusout'].forEach(function (name) {
+			item.addEventListener(name, function () {
+				if (activeItems.indexOf(item) !== -1) scheduleRemoval(item, duration);
+			});
 		});
 
-		var host = opts.target ? document.body : ensureStack();
+		var host = anchor ? document.body : ensureStack();
 		host.appendChild(item);
 		activeItems.push(item);
 
-		if (opts.target) {
-			item.classList.add('floating-mode');
+		if (anchor) {
+			item.classList.add('is-anchored');
 			item.style.left = '-9999px';
 			item.style.top = '-9999px';
 			item.classList.add('show');
-			anchoredPosition(item, opts.target);
+			anchoredPosition(item, anchor);
 			var followTarget = function () {
-				if (item.parentNode) anchoredPosition(item, opts.target);
+				if (item.parentNode) anchoredPosition(item, anchor);
 			};
 			window.addEventListener('scroll', followTarget, { passive: true, capture: true });
 			window.addEventListener('resize', followTarget, { passive: true });
@@ -189,48 +195,39 @@
 	}
 
 	document.addEventListener('keydown', function (event) {
-		if (event.key === 'Escape' && activeItems.length) dismissLast();
+		if (event.key !== 'Escape' || !activeItems.length) return;
+		var focused = event.target && event.target.closest ? event.target.closest('.toast-item') : null;
+		if (focused && activeItems.indexOf(focused) !== -1) removeItem(focused);
+		else dismissLast();
 	});
 
-	/**
-	 * The one theme switch. The `theme` cookie is the single source of truth: the server reads it
-	 * to render `<body class="light">`, so nothing has to be re-applied from storage on load
-	 * (which is what used to flip the page back after the panel changed only the cookie).
-	 */
+	function confirmClick(control, ask, run) {
+		if (control._fhDisarm) {
+			control._fhDisarm();
+			run(control);
+			return;
+		}
+		var before = Array.prototype.slice.call(control.childNodes);
+		control.classList.add('is-armed');
+		control.replaceChildren(icon(ask.icon || 'fa-trash'), node('span', '', ask.text));
+		var timer = setTimeout(function () { control._fhDisarm(); }, 4000);
+		control._fhDisarm = function () {
+			clearTimeout(timer);
+			control._fhDisarm = null;
+			control.classList.remove('is-armed');
+			control.replaceChildren.apply(control, before);
+		};
+	}
+
 	function toggleTheme() {
-		document.body.classList.toggle('light');
-		var theme = document.body.classList.contains('light') ? 'light' : 'dark';
-		document.cookie = 'theme=' + theme + '; path=/; max-age=31536000; SameSite=Lax';
-		// Older builds also kept a copy in localStorage and let it override the cookie.
-		if (window.FHStorage) window.FHStorage.local.remove('theme');
-		syncThemeIcons();
+		var theme = window.FHTheme.next();
+		var name = window.t('theme.' + theme);
+		Array.prototype.forEach.call(document.querySelectorAll('[data-fh-action="toggle-theme"]'), function (button) {
+			button.title = window.t('nav.theme', { theme: name });
+		});
+		toast(window.t('nav.theme', { theme: name }), { key: 'theme' });
 		return theme;
 	}
-
-	/** Sun in the dark theme, moon in the light one — not every stylesheet carries that rule. */
-	function syncThemeIcons() {
-		if (!document.body || typeof document.querySelectorAll !== 'function') return;
-		var light = document.body.classList.contains('light');
-		Array.prototype.forEach.call(document.querySelectorAll('.sun'), function (el) {
-			el.style.display = light ? 'none' : 'block';
-		});
-		Array.prototype.forEach.call(document.querySelectorAll('.moon'), function (el) {
-			el.style.display = light ? 'block' : 'none';
-		});
-	}
-	if (document.readyState === 'loading') {
-		document.addEventListener('DOMContentLoaded', syncThemeIcons);
-	} else {
-		syncThemeIcons();
-	}
-
-	/**
-	 * Run `task` unless the same `key` is already running, and mark `control` busy meanwhile.
-	 *
-	 * The API does not de-duplicate writes, so a double click on "Create" used to create two
-	 * collections / API keys / reports. Returns the task's promise, or a resolved `undefined`
-	 * when the call was swallowed.
-	 */
 	var inFlight = Object.create(null);
 	function singleFlight(key, task, control) {
 		if (inFlight[key]) return Promise.resolve(undefined);
@@ -276,67 +273,115 @@
 		}
 	});
 
+	function passwordMeter(prefix, passId, confirmId) {
+		var at = function (id) { return document.getElementById(id); };
+		var pass = at(passId);
+		var confirm = at(confirmId);
+		if (!pass) return function () {};
+		var bar = at(prefix + 'PwdBar');
+		var note = at(prefix + 'PassMatch');
+		var rules = [
+			['Len', function (value) { return value.length >= (pass.minLength > 0 ? pass.minLength : 8); }],
+			['Upper', function (value) { return /[A-Z]/.test(value); }],
+			['Digit', function (value) { return /\d/.test(value); }],
+			['Spec', function (value) { return /[^a-zA-Z0-9]/.test(value); }]
+		];
+
+		function say(state) {
+			if (!confirm) return;
+			confirm.classList.toggle('success', state === 'ok');
+			confirm.classList.toggle('error', state === 'bad');
+			if (!note) return;
+			note.textContent = state === '' ? '' : state === 'ok' ? window.t('pwd.match_ok') : window.t('pwd.match_bad');
+			note.className = 'field-status' + (state === '' ? '' : ' show status-' + state);
+		}
+		function compare(finished) {
+			if (!confirm || !confirm.value) say('');
+			else if (confirm.value === pass.value) say('ok');
+			else say(finished || pass.value.indexOf(confirm.value) !== 0 ? 'bad' : '');
+		}
+		function rate() {
+			var met = rules.filter(function (rule) {
+				var ok = rule[1](pass.value);
+				var item = at(prefix + 'Req' + rule[0]);
+				if (item) item.classList.toggle('valid', ok);
+				return ok;
+			}).length;
+			if (bar) {
+				bar.style.width = (met / rules.length) * 100 + '%';
+				bar.style.backgroundColor = met <= 1 ? 'var(--danger)' : met === 2 ? 'var(--warning)' : 'var(--success)';
+			}
+			compare(true);
+		}
+
+		pass.addEventListener('input', rate);
+		if (at(prefix + 'Reqs')) pass.setAttribute('aria-describedby', prefix + 'Reqs');
+		if (confirm) {
+			confirm.addEventListener('input', function () { compare(false); });
+			confirm.addEventListener('change', function () { compare(true); });
+			if (note) {
+				note.setAttribute('role', 'status');
+				confirm.setAttribute('aria-describedby', note.id);
+			}
+		}
+		return function () {
+			if (bar) bar.style.width = '0%';
+			rules.forEach(function (rule) {
+				var item = at(prefix + 'Req' + rule[0]);
+				if (item) item.classList.remove('valid');
+			});
+			pass.classList.remove('error', 'success');
+			say('');
+		};
+	}
+
+	function press(control, on) {
+		control.classList.toggle('active', on);
+		control.setAttribute('aria-pressed', String(Boolean(on)));
+	}
+
+	function dismissable(overlay) {
+		var pressed = null;
+		var hide = function () { overlay.classList.remove('show'); };
+		overlay.addEventListener('mousedown', function (event) { pressed = event.target; });
+		overlay.addEventListener('mouseup', function (event) {
+			if (event.target === overlay && pressed === overlay) hide();
+			pressed = null;
+		});
+		document.addEventListener('keydown', function (event) {
+			if (event.key === 'Escape' && overlay.classList.contains('show')) hide();
+		});
+		return hide;
+	}
+
 	window.FHUi = window.FHUi || {};
 	window.FHUi.toast = toast;
-	window.FHUi.dismissLastToast = dismissLast;
+	window.FHUi.press = press;
+	window.FHUi.passwordMeter = passwordMeter;
 	window.FHUi.toggleTheme = toggleTheme;
 	window.FHUi.singleFlight = singleFlight;
-	// Kept as a global for the panel's command palette and its declarative actions.
+	window.FHUi.confirmClick = confirmClick;
+	window.FHUi.dismissable = dismissable;
+	window.FHUi.icon = icon;
+	window.FHUi.node = node;
+	window.FHUi.button = button;
 	window.toggleTheme = toggleTheme;
 })();
 
-/**
- * Live language switching (pkt 1).
- *
- * Clicking a language in the header used to reload the whole page. It now fetches the same URL
- * with `?lang=…`, and copies the translated text out of the response into the page that is
- * already open — so the upload queue, an open modal, scroll position and every bound event
- * handler survive the switch.
- *
- * Why copying text rather than swapping nodes: every page here is server-rendered, and the
- * scripts bind listeners to specific elements at load (drop zone, file input, search boxes).
- * Replacing those nodes would silently break them. Walking both trees in lockstep and writing
- * only text nodes and the handful of attributes that carry copy leaves the DOM identity — and
- * therefore the listeners — untouched.
- *
- * Where the two trees disagree the subtree is skipped rather than forced: the live page has
- * JS-rendered tables the freshly fetched one still shows as "Loading…", and those must not be
- * clobbered. They pick the new language up on their next refresh, because `window.I18N` is
- * swapped too. Anything unexpected falls back to a normal navigation, which always works.
- *
- * Nodes added at run time — the toast stack, the copy tip, the password prompt (all marked
- * `data-fh-runtime`), captcha and ad frames, whatever a browser extension inserts — exist only
- * in the live page. They are passed over when the two trees are lined up; comparing raw child
- * counts used to make the whole <body> look "different" after the first toast, so nothing below
- * it was translated any more.
- */
 (function () {
 	'use strict';
 
-	// Attributes that hold user-visible copy. `value` is deliberately absent: it would
-	// overwrite what someone has typed.
 	var TEXT_ATTRS = ['placeholder', 'title', 'aria-label', 'alt'];
-	// Walked into, never through: their content is code.
 	var SKIP_TAGS = { SCRIPT: 1, STYLE: 1 };
-	// Their copy attributes (a placeholder) follow the language; their content never does: it is
-	// what someone typed, or the default that typing replaces.
 	var VALUE_TAGS = { TEXTAREA: 1 };
-	// Not part of the comparison at all. The server puts no copy in them, and third-party
-	// widgets and the browser add them at run time.
 	var IGNORED_TAGS = { SCRIPT: 1, STYLE: 1, LINK: 1, NOSCRIPT: 1, TEMPLATE: 1, IFRAME: 1, INS: 1 };
 
-	/** Does this child belong to the server-rendered shape the two trees are compared on? */
 	function comparable(node) {
 		if (node.nodeType === 3) return /\S/.test(node.nodeValue || '');
 		if (node.nodeType !== 1 || IGNORED_TAGS[node.nodeName]) return false;
 		return !node.hasAttribute('data-fh-runtime');
 	}
 
-	/**
-	 * What a child is, for lining it up: element, id and leading class (scripts only append
-	 * classes). An id a script gave the node after load (`data-fh-runtime-id`: the dialog
-	 * headings named for aria-labelledby) is not in the server's copy, so it does not count.
-	 */
 	function identity(node) {
 		if (node.nodeType === 3) return '#text';
 		var leading = String(node.getAttribute('class') || '').trim().split(/\s+/)[0];
@@ -344,16 +389,6 @@
 		return node.nodeName + '#' + id + '.' + leading;
 	}
 
-	/**
-	 * Pair the live children with the freshly rendered ones: [[live, fresh], …], or null when the
-	 * two cannot be lined up.
-	 *
-	 * Same count: in order, as the page rendered them (a pair whose identity differs is left out
-	 * rather than written into the wrong element). Different counts: the shorter list has to fit
-	 * into the longer one in order — something was added at run time, or a script removed a
-	 * node — and the leftovers are passed over. Anything else is a subtree the page rendered
-	 * itself.
-	 */
 	function align(live, fresh) {
 		var liveKids = Array.prototype.filter.call(live.childNodes, comparable);
 		var freshKids = Array.prototype.filter.call(fresh.childNodes, comparable);
@@ -379,10 +414,6 @@
 		return pairs;
 	}
 
-	/**
-	 * "Loading…" is only ever a placeholder. Whatever the live page shows in its place by now —
-	 * a table, or "nothing here" — is newer than that text, so it is never copied over.
-	 */
 	function isPlaceholder(text) {
 		var loading = window.I18N && window.I18N['common.loading'];
 		return Boolean(loading) && String(text).trim() === loading;
@@ -390,7 +421,7 @@
 
 	function sync(live, fresh) {
 		if (live.nodeType === 3 && fresh.nodeType === 3) {
-			if (live.nodeValue !== fresh.nodeValue && !isPlaceholder(fresh.nodeValue)) {
+			if (live.nodeValue !== fresh.nodeValue && /\p{L}/u.test(fresh.nodeValue) && !isPlaceholder(fresh.nodeValue)) {
 				live.nodeValue = fresh.nodeValue;
 			}
 			return;
@@ -405,16 +436,11 @@
 		});
 		if (VALUE_TAGS[live.nodeName]) return;
 
-		// No pairing = a subtree the page rendered itself. Leave it alone.
 		var pairs = align(live, fresh);
 		if (!pairs) return;
 		pairs.forEach(function (pair) { sync(pair[0], pair[1]); });
 	}
 
-	/**
-	 * Accessible names the page derived from a `title` at load (icon-only buttons) are not in
-	 * the fetched page, so they are derived again from the title that has just been translated.
-	 */
 	function refreshDerivedLabels() {
 		Array.prototype.forEach.call(document.querySelectorAll('[data-fh-aria-from-title]'), function (el) {
 			var title = el.getAttribute('title');
@@ -426,12 +452,9 @@
 		var doc = new DOMParser().parseFromString(html, 'text/html');
 		var data = doc.getElementById('i18n-data');
 		if (!data || !doc.body) throw new Error('unexpected response');
-		// The top level of every page is server output. If even that cannot be lined up, the
-		// caller falls back to a normal navigation — before anything here was changed.
 		var top = align(document.body, doc.body);
 		if (!top) throw new Error('page structure changed');
 
-		// New dictionary first, so anything re-rendered afterwards is already translated.
 		window.I18N = JSON.parse(data.textContent);
 		window.LANG = doc.documentElement.getAttribute('lang') || window.LANG;
 		document.documentElement.setAttribute('lang', window.LANG);
@@ -439,7 +462,6 @@
 		top.forEach(function (pair) { sync(pair[0], pair[1]); });
 		refreshDerivedLabels();
 
-		// The switcher's own active state and links are pure server output — take them whole.
 		var freshSwitch = doc.querySelector('.lang-switch');
 		var liveSwitch = document.querySelector('.lang-switch');
 		if (freshSwitch && liveSwitch) liveSwitch.innerHTML = freshSwitch.innerHTML;
@@ -447,25 +469,89 @@
 		var title = doc.querySelector('title');
 		if (title) document.title = title.textContent;
 
-		// Drop ?lang= from the address bar: the choice now lives in the cookie, and a reload
-		// should not look like a fresh switch. A password-reset token (and the action that
-		// opens its form) never goes back into the address bar either: auth.js removed it on
-		// purpose, so the link cannot be shared or kept in history by accident.
+		cleanAddress(href);
+		document.dispatchEvent(new CustomEvent('fh:languagechange', { detail: { lang: window.LANG } }));
+	}
+
+	// A password-reset token never goes back into the address bar.
+	function cleanAddress(href) {
 		try {
 			var url = new URL(href, window.location.href);
 			['lang', 'token', 'action'].forEach(function (name) { url.searchParams.delete(name); });
 			window.history.replaceState({}, '', url.pathname + url.search + url.hash);
-		} catch (e) { /* address bar is cosmetic here */ }
-
-		document.dispatchEvent(new CustomEvent('fh:languagechange', { detail: { lang: window.LANG } }));
+		} catch (e) { }
 	}
 
-	window.FHLang = Object.freeze({ align: align, sync: sync, apply: apply });
+	var PICKED = 'pickedLanguage';
+	var userMeta = document.querySelector('meta[name="session-user"]');
+	var signedIn = Number(userMeta ? userMeta.getAttribute('content') : 0) > 0;
+	document.addEventListener('fh:signedin', function () { signedIn = true; });
+
+	function keepPicked() {
+		var picked = window.FHStorage ? window.FHStorage.session.get(PICKED) : null;
+		if (!picked) return;
+		window.FHStorage.session.remove(PICKED);
+		if (picked !== window.LANG) return;
+		cleanAddress(window.location.href);
+		if (signedIn && window.FHApi) {
+			window.FHApi.post('user_set_language', { language: picked }).catch(function () {});
+		}
+	}
+	if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', keepPicked);
+	else keepPicked();
+
+	function msg(key, params) {
+		return { key: key, params: params || null };
+	}
+
+	function textOf(value) {
+		if (value && typeof value === 'object' && value.key) return window.t(value.key, value.params || undefined);
+		return value === undefined || value === null ? '' : String(value);
+	}
+
+	var WRITTEN = { text: 'data-fh-i18n', title: 'data-fh-i18n-title', label: 'data-fh-i18n-label' };
+
+	function write(el, kind, value) {
+		var text = textOf(value);
+		if (kind === 'text') {
+			if (el.textContent !== text) el.textContent = text;
+		} else {
+			el.setAttribute(kind === 'label' ? 'aria-label' : 'title', text);
+		}
+		var attr = WRITTEN[kind];
+		if (value && typeof value === 'object' && value.key) {
+			el.setAttribute(attr, JSON.stringify([value.key, value.params]));
+		} else {
+			el.removeAttribute(attr);
+		}
+	}
+
+	document.addEventListener('fh:languagechange', function () {
+		Object.keys(WRITTEN).forEach(function (kind) {
+			Array.prototype.forEach.call(document.querySelectorAll('[' + WRITTEN[kind] + ']'), function (el) {
+				var entry = JSON.parse(el.getAttribute(WRITTEN[kind]));
+				write(el, kind, msg(entry[0], entry[1]));
+			});
+		});
+	});
+
+	window.FHLang = Object.freeze({
+		align: align,
+		sync: sync,
+		apply: apply,
+		msg: msg,
+		textOf: textOf,
+		setText: function (el, value) { write(el, 'text', value); },
+		setTitle: function (el, value) { write(el, 'title', value); },
+		setLabel: function (el, value) { write(el, 'label', value); }
+	});
 
 	document.addEventListener('click', function (e) {
 		var link = e.target.closest ? e.target.closest('.lang-switch .lang-opt') : null;
 		if (!link || e.metaKey || e.ctrlKey || e.shiftKey || e.button > 0) return;
 		if (link.classList.contains('active')) { e.preventDefault(); return; }
+		if (window.FHStorage) window.FHStorage.session.set(PICKED, link.getAttribute('hreflang'));
+		if (document.body.hasAttribute('data-lang-reload')) return;
 
 		e.preventDefault();
 		var href = link.getAttribute('href');
@@ -474,7 +560,7 @@
 				if (!r.ok) throw new Error('HTTP ' + r.status);
 				return r.text();
 			})
-			.then(function (html) { apply(html, href); })
+			.then(function (html) { apply(html, href); keepPicked(); })
 			.catch(function () { window.location.href = href; });
 	});
 })();

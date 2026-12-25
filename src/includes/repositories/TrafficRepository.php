@@ -1,15 +1,7 @@
 <?php
-/**
- * TrafficRepository (Faza 5 · #2).
- *
- * Transfer accounting (traffic_logs) feeding the admin dashboard: per-period totals,
- * per-day series, top IPs / top files, and the suspicious-IP heuristic. Extracted from
- * the Database god-object; the matching Database::* methods delegate here. Writes are on
- * the download/upload path; reads are admin-only.
- */
+
 final class TrafficRepository
 {
-	/** Total transferred bytes over the rolling window for $period (day/week/month/year). */
 	public static function stats(string $period = 'day'): int
 	{
 		$pdo = Database::getInstance();
@@ -64,30 +56,20 @@ final class TrafficRepository
 		}
 	}
 
-	/**
-	 * Bucket size => [MySQL format for grouping, PHP format for the seed keys, step expression].
-	 *
-	 * The gaps have to be filled in PHP rather than left to the query: a period with no traffic
-	 * produces no row at all, and a chart that silently skips those reads as if the quiet hours
-	 * never happened. Stepping goes through strtotime() rather than adding a fixed number of
-	 * seconds, so a DST switch shifts the boundary instead of sliding every later bucket.
-	 *
-	 * Both sides format the same timestamps — MySQL for grouping, PHP for the seed keys — so the
-	 * two must agree on the timezone. That was already true of the fixed 7-day series this
-	 * replaces; a MySQL session on a different zone would misalign either version.
-	 */
+	public const HOURLY_DAYS = 7;
+
 	private const BUCKETS = [
-		'hour'  => ['%Y-%m-%d %H:00', 'Y-m-d H:00', '+1 hour'],
-		'day'   => ['%Y-%m-%d', 'Y-m-d', '+1 day'],
-		'month' => ['%Y-%m', 'Y-m', '+1 month'],
+		'hour'  => ['Y-m-d H:00', '+1 hour'],
+		'day'   => ['Y-m-d', '+1 day'],
+		'month' => ['Y-m', '+1 month'],
 	];
 
-	/**
-	 * Upload/download totals between two timestamps, bucketed by hour/day/week/month (pt 5).
-	 *
-	 * This is what lets the dashboard chart offer selectable ranges the way a price chart does:
-	 * the same data, read at whatever resolution the chosen span deserves.
-	 */
+	public static function hourly(int $from, int $to): bool
+	{
+		return $to - $from <= self::HOURLY_DAYS * 86400 + 3600
+			&& $from >= Clock::startOf(self::detailDays() + 1);
+	}
+
 	public static function seriesRange(int $from, int $to, string $bucket = 'day'): array
 	{
 		$pdo = Database::getInstance();
@@ -97,23 +79,17 @@ final class TrafficRepository
 		if (!isset(self::BUCKETS[$bucket])) {
 			$bucket = 'day';
 		}
-		[$sqlFmt, $phpFmt, $stepExpr] = self::BUCKETS[$bucket];
+		[$phpFmt, $stepExpr] = self::BUCKETS[$bucket];
 		if ($to <= $from) {
 			$to = $from + 1;
 		}
 
 		$table = Database::table('traffic_logs');
 		try {
-			// The shift keeps these slot keys on the same clock as the PHP-generated ones below;
-			// without it the two disagree whenever MySQL and PHP sit in different timezones,
-			// and the newest bucket lands under a label the chart never draws.
-			$stmt = $pdo->prepare("SELECT FROM_UNIXTIME(`created_at` + ?, ?) AS slot, `transfer_type`, SUM(`transfer_size`) AS bytes
-				FROM `{$table}` WHERE `created_at` >= ? AND `created_at` <= ? GROUP BY slot, `transfer_type`");
-			$stmt->execute([Database::tzShiftSeconds(), $sqlFmt, $from, $to]);
+			$stmt = $pdo->prepare('SELECT FLOOR(`created_at` / ' . Clock::QUARTER . ") AS quarter, `transfer_type`, SUM(`transfer_size`) AS bytes
+				FROM `{$table}` WHERE `created_at` >= ? AND `created_at` <= ? GROUP BY quarter, `transfer_type`");
+			$stmt->execute([$from, $to]);
 
-			// Pre-seed every slot in the range so quiet periods render as zero-height bars. The
-			// first cursor is the *start* of the bucket $from falls in, so the leading bar is a
-			// whole one rather than a stub offset by however far into the hour the call landed.
 			$slots = [];
 			$anchor = $bucket === 'month' ? date('Y-m-01', $from) : date($phpFmt, $from);
 			$cursor = strtotime($anchor) ?: $from;
@@ -129,7 +105,7 @@ final class TrafficRepository
 			}
 
 			while ($row = $stmt->fetch()) {
-				$slot = (string) $row['slot'];
+				$slot = date($phpFmt, (int) $row['quarter'] * Clock::QUARTER);
 				if (isset($slots[$slot]) && in_array($row['transfer_type'], ['upload', 'download'], true)) {
 					$slots[$slot][$row['transfer_type']] += (int) $row['bytes'];
 				}
@@ -162,14 +138,6 @@ final class TrafficRepository
 		}
 	}
 
-	/**
-	 * Most-downloaded files (dashboard widget).
-	 *
-	 * With no window this reads the all-time counter on the file row — one cheap indexed
-	 * sort, and exact even for downloads that predate traffic logging. With a window it
-	 * counts download events in traffic_logs instead, which is the only place the *when*
-	 * of a download is recorded; files with no logged download in the window drop out.
-	 */
 	public static function topFiles(int $limit = 5, ?int $from = null, ?int $to = null): array
 	{
 		$pdo = Database::getInstance();
@@ -197,11 +165,13 @@ final class TrafficRepository
 				$params[] = $to;
 			}
 
-			$sql = "SELECT f.`id`, f.`original_name`, f.`size`, COUNT(*) AS `downloads`
+			$sql = "SELECT f.`id`, f.`original_name`, f.`size`,
+						FLOOR(SUM(t.`transfer_size`) / GREATEST(f.`size`, 1) + 0.1) AS `downloads`
 					FROM `{$logs}` t
 					JOIN `{$files}` f ON f.`id` = t.`file_id`
 					WHERE " . implode(' AND ', $where) . "
 					GROUP BY f.`id`, f.`original_name`, f.`size`
+					HAVING `downloads` > 0
 					ORDER BY `downloads` DESC
 					LIMIT {$limit}";
 			$stmt = $pdo->prepare($sql);
@@ -212,19 +182,12 @@ final class TrafficRepository
 		}
 	}
 
-	/** How many days of per-transfer detail the cleanup job keeps (`traffic_detail_days`). */
 	public static function detailDays(): int
 	{
 		return max(1, (int) Database::getSetting('traffic_detail_days', 30));
 	}
 
-	/**
-	 * The top-files periods worth offering: those the detailed log can still cover, since a
-	 * windowed ranking counts download events and older days survive only as totals.
-	 * period => its length in days (a month counted long, so 30 days of detail still offer it).
-	 *
-	 * @return array<string, int>
-	 */
+	/** @return array<string, int> */
 	public static function rankablePeriods(): array
 	{
 		$detailDays = self::detailDays();
@@ -234,7 +197,20 @@ final class TrafficRepository
 		);
 	}
 
-	/** IPs whose total transfer over the window exceeds $thresholdBytes (abuse heuristic). */
+	public const SUSPICIOUS_LIMIT = 200;
+
+	public static function countSuspiciousIPs(int $thresholdBytes, int $hours = 24): int
+	{
+		$pdo = Database::getInstance();
+		if (!$pdo) {
+			return 0;
+		}
+		$stmt = $pdo->prepare('SELECT COUNT(*) FROM (SELECT `ip_address` FROM `' . Database::table('traffic_logs') . '`
+			WHERE `created_at` > ? GROUP BY `ip_address` HAVING SUM(`transfer_size`) > ?) AS over_threshold');
+		$stmt->execute([time() - $hours * 3600, $thresholdBytes]);
+		return (int) $stmt->fetchColumn();
+	}
+
 	public static function suspiciousIPs(int $thresholdBytes, int $hours = 24): array
 	{
 		$pdo = Database::getInstance();
@@ -244,7 +220,7 @@ final class TrafficRepository
 		$table = Database::table('traffic_logs');
 		$startTime = time() - ($hours * 3600);
 		try {
-			$stmt = $pdo->prepare("SELECT `ip_address`, SUM(`transfer_size`) as total_traffic, COUNT(*) as request_count FROM `{$table}` WHERE `created_at` > ? GROUP BY `ip_address` HAVING total_traffic > ? ORDER BY total_traffic DESC");
+			$stmt = $pdo->prepare("SELECT `ip_address`, SUM(`transfer_size`) as total_traffic, COUNT(*) as request_count FROM `{$table}` WHERE `created_at` > ? GROUP BY `ip_address` HAVING total_traffic > ? ORDER BY total_traffic DESC LIMIT " . self::SUSPICIOUS_LIMIT);
 			$stmt->execute([$startTime, $thresholdBytes]);
 			return $stmt->fetchAll();
 		} catch (PDOException $e) {
@@ -252,14 +228,7 @@ final class TrafficRepository
 		}
 	}
 
-	/**
-	 * Move one complete old detail day into the durable aggregate, then prune it atomically.
-	 *
-	 * One day per cleanup run bounds lock time on a busy installation while guaranteeing a crash
-	 * can never leave the aggregate published without removing exactly the rows it represents.
-	 *
-	 * @return array{aggregated:int,deleted:int,daily_pruned:int}
-	 */
+	/** @return array{aggregated:int,deleted:int,daily_pruned:int} */
 	public static function aggregateAndPrune(int $detailDays = 30, int $dailyDays = 730): array
 	{
 		$out = ['aggregated' => 0, 'deleted' => 0, 'daily_pruned' => 0];
@@ -272,10 +241,6 @@ final class TrafficRepository
 		$detailCutoff = strtotime('today') - max(1, $detailDays) * 86400;
 		try {
 			$pdo->beginTransaction();
-			// The day is worked out in PHP and turned into a [start, end) range on the raw
-			// column, so both statements walk `idx_created` instead of computing a date for
-			// every row of the table — and the DELETE locks only the rows of that one day
-			// rather than everything it scanned, while downloads keep writing new rows.
 			$oldest = $pdo->prepare("SELECT MIN(`created_at`) FROM `{$logs}` WHERE `created_at` < ?");
 			$oldest->execute([$detailCutoff]);
 			$oldestAt = $oldest->fetchColumn();

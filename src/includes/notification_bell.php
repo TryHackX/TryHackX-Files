@@ -1,25 +1,13 @@
 <?php
-/**
- * The notification bell and its popover.
- *
- * Rendered inside the header on every page that has one, between the premium link and the theme
- * toggle. Markup only — behaviour lives in assets/js/notifications.js, which every page that
- * includes this must also load.
- *
- * Only shown to a signed-in account: a notification belongs to someone, and there is nothing to
- * poll for a visitor who is nobody.
- */
-if (!isset($_SESSION['user_id'])) {
-	return;
-}
-$__nbUrl = defined('APP_URL') ? APP_URL : '';
+
+$__nbUrl = filehostUrl();
 ?>
-<div class="notif-wrap" id="notifWrap">
+<div class="notif-wrap" id="notifWrap"<?= isset($_SESSION['user_id']) ? '' : ' hidden' ?>>
 	<button class="btn-icon notif-btn" id="notifBtn" type="button" aria-haspopup="dialog" aria-expanded="false"
-		title="<?= _h('notif.title') ?>">
-		<i class="fa-solid fa-bell"></i>
-		<?php /* Hidden until the first count arrives, so it cannot flash a "0" on every page load. */ ?>
-		<span class="notif-badge" id="notifBadge" hidden>0</span>
+		title="<?= _h('notif.title') ?>" aria-label="<?= _h('notif.title') ?>">
+		<i class="fa-solid fa-bell" aria-hidden="true"></i>
+		<?php ?>
+		<span class="notif-badge" id="notifBadge" aria-hidden="true" hidden>0</span>
 	</button>
 
 	<div class="notif-pop" id="notifPop" role="dialog" aria-label="<?= _h('notif.title') ?>" hidden>

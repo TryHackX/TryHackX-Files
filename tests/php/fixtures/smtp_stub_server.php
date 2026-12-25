@@ -1,21 +1,15 @@
 <?php
 
-/**
- * A one-connection SMTP server for the outbox transport tests.
- *
- * It binds an ephemeral loopback port, publishes it, speaks just enough of the protocol for one
- * message, and writes what it received as JSON. `rcptReply` lets a test make the server refuse a
- * recipient so the failure path can assert on the server's own words.
- *
- * usage: smtp_stub_server.php <portPath> <transcriptPath> [rcptReply]
- */
-
-if (PHP_SAPI !== 'cli' || $argc < 3 || $argc > 4) {
+if (PHP_SAPI !== 'cli' || $argc < 3 || $argc > 5) {
 	exit(64);
 }
 
 [$script, $portPath, $transcriptPath] = $argv;
-$rcptReply = $argc === 4 ? (string) $argv[3] : '250 2.1.5 Ok';
+$rcptReply = (string) ($argv[3] ?? '250 2.1.5 Ok');
+$confirm = (string) ($argv[4] ?? '0');
+
+$publish = static fn(string $path, string $content): bool =>
+	file_put_contents($path . '.new', $content) === strlen($content) && rename($path . '.new', $path);
 
 $errno = 0;
 $error = '';
@@ -25,7 +19,7 @@ if (!is_resource($server)) {
 }
 $name = (string) stream_socket_get_name($server, false);
 $port = (int) substr($name, (int) strrpos($name, ':') + 1);
-if ($port <= 0 || file_put_contents($portPath, (string) $port, LOCK_EX) === false) {
+if ($port <= 0 || !$publish($portPath, (string) $port)) {
 	exit(66);
 }
 
@@ -62,13 +56,16 @@ while (($line = fgets($client, 4096)) !== false) {
 			if (rtrim($dataLine, "\r\n") === '.') {
 				break;
 			}
-			// Undo the dot stuffing the client applied.
 			if (str_starts_with($dataLine, '..')) {
 				$dataLine = substr($dataLine, 1);
 			}
 			$body .= $dataLine;
 		}
 		$transcript['data'] = $body;
+		if ($confirm === 'drop') {
+			break;
+		}
+		usleep((int) ((float) $confirm * 1000000));
 		fwrite($client, "250 2.0.0 Ok: queued as STUB\r\n");
 		continue;
 	}
@@ -85,7 +82,7 @@ while (($line = fgets($client, 4096)) !== false) {
 
 fclose($client);
 fclose($server);
-if (file_put_contents($transcriptPath, json_encode($transcript), LOCK_EX) === false) {
+if (!$publish($transcriptPath, (string) json_encode($transcript))) {
 	exit(68);
 }
 exit(0);

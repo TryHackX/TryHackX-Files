@@ -1,102 +1,75 @@
 <?php
-// The message footer is translated; cron and the mail worker load this without config.php.
+
 require_once dirname(__DIR__) . '/Lang.php';
 
-/**
- * Durable transactional e-mail outbox.
- *
- * Request paths render and enqueue an immutable envelope. A CLI worker owns the slow SMTP/
- * mail() delivery, with a database lease, exponential retry and a terminal dead-letter state.
- */
 final class MailService
 {
-	private const DEFAULT_MAX_ATTEMPTS = 8;
 	public const DEFAULT_LEASE_SECONDS = 120;
+	public const KEEP_DAYS = 30;
+	public const RETRY_HOURS = 48;
+	private const RETRY_DELAY = 30;
+	private const RETRY_DELAY_MAX = 4 * 3600;
+	private const UNCONFIRMED_DELAY = 900;
 
-	/** Where the `local` transport submits when nothing overrides it. */
+	private const RECIPIENT = 'RCPT TO';
+	private const CONTENT = 'end of DATA';
+	private const REFUSED = 1;
+	private const UNCONFIRMED = 2;
+
 	private const DEFAULT_LOCAL_MTA = '127.0.0.1:25';
-	/** Loopback submission to this host's MTA: fail fast, the outbox owns the retry. */
 	private const LOCAL_MTA_CONNECT_TIMEOUT = 5;
 	private const LOCAL_MTA_IO_TIMEOUT = 15;
 	private const LOCAL_MTA_DEADLINE = 30;
-	/** A relay across the network may be slower, but never unbounded. */
 	private const SMTP_CONNECT_TIMEOUT = 10;
 	private const SMTP_IO_TIMEOUT = 30;
 	private const SMTP_DEADLINE = 60;
+	private const CONVERSATION_LIMIT = 110;
 
-	/** Resolved once per process; the kernel flag cannot be cleared once set. */
 	private static ?bool $noNewPrivileges = null;
 
-	/** How long a published worker snapshot is still evidence that the worker is alive. */
 	public const RUNTIME_FRESH_SECONDS = 120;
 
 	private static string $runtimeFingerprint = '';
 	private static int $runtimeWrittenAt = 0;
+	private static bool $senderReported = false;
 
-	/**
-	 * Render and enqueue an e-mail.
-	 *
-	 * A caller-provided idempotency key may be retried safely. Reusing it for different content
-	 * is rejected instead of silently dropping the newer message.
-	 */
 	public static function send(
 		string $to,
 		string $subject,
 		string $message,
 		?string $idempotencyKey = null,
-		?string $language = null
+		?string $language = null,
+		?int $expiresAt = null
 	): bool {
 		return self::enqueue(
 			self::renderEnvelope($to, $subject, $message, false, $language),
-			$idempotencyKey
+			$idempotencyKey,
+			$expiresAt
 		);
 	}
 
-	/**
-	 * Enqueue an application-authored HTML message.
-	 *
-	 * `send()` escapes its argument, which is right for anything that might carry user text but
-	 * wrong for the templates this project writes itself: an activation or password-reset mail
-	 * built as markup came out with its tags visible and its link not clickable. Those bodies
-	 * are ours, and every value interpolated into them is escaped where it is interpolated, so
-	 * they go out as the HTML they already are.
-	 *
-	 * Not to be used for anything an account holder typed — that is what `sendHtml()`, with its
-	 * sanitizer, exists for.
-	 */
 	public static function sendTemplate(
 		string $to,
 		string $subject,
 		string $html,
 		?string $idempotencyKey = null,
-		?string $language = null
+		?string $language = null,
+		?int $expiresAt = null
 	): bool {
 		return self::enqueue(
 			self::renderEnvelope($to, $subject, $html, true, $language),
-			$idempotencyKey
+			$idempotencyKey,
+			$expiresAt
 		);
 	}
 
-	/**
-	 * Enqueue an administrator-authored HTML message.
-	 *
-	 * The fragment is sanitized before it is frozen in the outbox. Scripts, remote images,
-	 * forms, event handlers, inline styles and unsafe links are deliberately not supported.
-	 */
-	public static function sendHtml(
-		string $to,
-		string $subject,
-		string $html,
-		?string $idempotencyKey = null,
-		?string $language = null
-	): bool {
-		return self::enqueue(
-			self::renderEnvelope($to, $subject, self::sanitizeHtmlFragment($html), true, $language),
-			$idempotencyKey
-		);
+	public static function button(string $link, string $label): string
+	{
+		$link = htmlspecialchars($link, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+		$label = htmlspecialchars($label, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+		return "<div style='text-align: center; margin: 32px 0;'><a href='{$link}' style='display: inline-block; padding: 12px 32px; background-color: #3182ce; color: white; text-decoration: none; border-radius: 6px; font-weight: 600; font-size: 16px; box-shadow: 0 2px 4px rgba(49,130,206,0.3);'>{$label}</a></div>";
 	}
 
-	/** A conservative HTML subset suitable for an e-mail body authored in the admin panel. */
 	public static function sanitizeHtmlFragment(string $html): string
 	{
 		$html = mb_substr($html, 0, 20000);
@@ -180,11 +153,7 @@ final class MailService
 		return $output;
 	}
 
-	/**
-	 * Whether a message was queued under any of these idempotency keys at or after $since.
-	 *
-	 * @param list<string> $idempotencyKeys
-	 */
+	/** @param list<string> $idempotencyKeys */
 	public static function queuedSince(array $idempotencyKeys, int $since): bool
 	{
 		$pdo = Database::getInstance();
@@ -213,7 +182,7 @@ final class MailService
 	}
 
 	/** @param array<string,string>|null $envelope */
-	private static function enqueue(?array $envelope, ?string $idempotencyKey): bool
+	private static function enqueue(?array $envelope, ?string $idempotencyKey, ?int $expiresAt): bool
 	{
 		if ($envelope === null) {
 			return false;
@@ -240,8 +209,8 @@ final class MailService
 				"INSERT INTO `{$table}`
 				 (`idempotency_key`,`content_hash`,`to_email`,`from_email`,`subject`,
 				  `subject_header`,`headers`,`html_body`,`status`,`attempts`,`max_attempts`,
-				  `next_attempt_at`,`created_at`,`updated_at`)
-				 VALUES (?,?,?,?,?,?,?,?,'pending',0,?,?,?,?)"
+				  `next_attempt_at`,`created_at`,`updated_at`,`expires_at`)
+				 VALUES (?,?,?,?,?,?,?,?,'pending',0,?,?,?,?,?)"
 			);
 			$stmt->execute([
 				$key,
@@ -252,10 +221,11 @@ final class MailService
 				$envelope['subject_header'],
 				$envelope['headers'],
 				$envelope['html_body'],
-				self::DEFAULT_MAX_ATTEMPTS,
+				self::attemptsWithin((int) Database::getSetting('email_retry_hours', self::RETRY_HOURS)),
 				$now,
 				$now,
 				$now,
+				$expiresAt,
 			]);
 			return true;
 		} catch (PDOException $e) {
@@ -277,21 +247,21 @@ final class MailService
 		}
 	}
 
-	/**
-	 * Claim and deliver one bounded batch.
-	 *
-	 * The optional delivery callable is dependency injection for repository tests. Production
-	 * workers omit it and use the configured transport. The optional progress callable runs
-	 * after every message, so a supervised worker can pet its watchdog inside a long batch
-	 * instead of looking wedged while it is making progress.
-	 *
-	 * The first failure of the batch is reported back in `error` so the caller can log one
-	 * line about it. Individual failures are never logged from here: a transport outage
-	 * affects every message in the queue at once, and one line per attempt is what filled
-	 * a journal with gigabytes the last time this path broke.
-	 *
-	 * @return array{claimed:int,sent:int,retried:int,dead:int,error?:string}
-	 */
+	private static function delay(int $attempt): int
+	{
+		return min(self::RETRY_DELAY_MAX, self::RETRY_DELAY * 2 ** max(0, min(20, $attempt - 1)));
+	}
+
+	public static function attemptsWithin(int $hours): int
+	{
+		$attempts = 1;
+		for ($waited = 0; $waited < $hours * 3600; $attempts++) {
+			$waited += self::delay($attempts);
+		}
+		return $attempts;
+	}
+
+	/** @return array{claimed:int,sent:int,retried:int,dead:int,error?:string} */
 	public static function processBatch(
 		string $workerId,
 		int $limit = 25,
@@ -299,51 +269,44 @@ final class MailService
 		?callable $delivery = null,
 		?callable $progress = null
 	): array {
+		$worker = hash('sha256', $workerId);
+		$lease = max(30, min(900, $leaseSeconds));
 		$result = ['claimed' => 0, 'sent' => 0, 'retried' => 0, 'dead' => 0];
-		$rows = self::claimBatch($workerId, $limit, $leaseSeconds);
+		[$rows, $result['dead']] = self::claimBatch($worker, max(1, min(100, $limit)), $lease);
 		$result['claimed'] = count($rows);
 		$firstError = '';
 		foreach ($rows as $row) {
-			$error = '';
+			$id = (int) $row['id'];
+			if (!self::beginAttempt($row, $worker, $lease)) {
+				continue;
+			}
+			$failure = null;
 			try {
-				$delivered = $delivery !== null
-					? (bool) $delivery($row)
-					: self::deliverFrozen($row);
-				if (!$delivered) {
-					$error = 'Mail transport returned failure.';
+				if (!($delivery !== null ? $delivery($row) : self::deliverFrozen($row))) {
+					$failure = new RuntimeException('Mail transport returned failure.');
 				}
 			} catch (Throwable $e) {
-				$delivered = false;
-				$error = get_class($e) . ': ' . $e->getMessage();
+				$failure = $e;
 			}
-
-			$state = self::finishAttempt(
-				(int) $row['id'],
-				(string) $row['lease_owner'],
-				$delivered,
-				$error
-			);
+			$state = self::finishAttempt($id, $worker, $failure);
 			if (isset($result[$state])) {
 				$result[$state]++;
 			}
-			if ($error !== '' && $firstError === '') {
-				$firstError = '#' . (int) $row['id'] . ' -> ' . (string) $row['to_email'] . ': ' . $error;
+			if ($failure !== null && $firstError === '') {
+				$firstError = '#' . $id . ': ' . get_class($failure) . ': ' . $failure->getMessage();
 			}
-			if ($progress !== null) {
-				$progress();
+			if ($progress !== null && $progress() === false) {
+				self::release($worker);
+				break;
 			}
 		}
 		if ($firstError !== '') {
-			$result['error'] = self::sanitizeError($firstError);
+			$result['error'] = preg_replace('/[^\s<>"\'@]+@[^\s<>"\'@]+/u', '***', self::sanitizeError($firstError)) ?? '';
 		}
 		return $result;
 	}
 
-	/**
-	 * Queue telemetry for CLI status and Prometheus.
-	 *
-	 * @return array{pending:int,sending:int,sent:int,dead:int,oldest_pending_age:int}
-	 */
+	/** @return array{pending:int,sending:int,sent:int,dead:int,oldest_pending_age:int} */
 	public static function stats(): array
 	{
 		$empty = ['pending' => 0, 'sending' => 0, 'sent' => 0, 'dead' => 0, 'oldest_pending_age' => 0];
@@ -353,19 +316,11 @@ final class MailService
 		}
 		try {
 			$table = Database::table('mail_outbox');
-			$rows = $pdo->query(
-				"SELECT `status`, COUNT(*) AS `count`, MIN(`created_at`) AS `oldest`
-				 FROM `{$table}` GROUP BY `status`"
-			)->fetchAll(PDO::FETCH_ASSOC);
-			$stats = $empty;
-			foreach ($rows as $row) {
-				$status = (string) $row['status'];
-				if (array_key_exists($status, $stats)) {
-					$stats[$status] = (int) $row['count'];
-				}
-				if ($status === 'pending' && $row['oldest'] !== null) {
-					$stats['oldest_pending_age'] = max(0, time() - (int) $row['oldest']);
-				}
+			$counted = $pdo->query("SELECT `status`, COUNT(*) FROM `{$table}` GROUP BY `status`")->fetchAll(PDO::FETCH_KEY_PAIR);
+			$stats = array_replace($empty, array_map('intval', array_intersect_key($counted, $empty)));
+			if ($stats['pending'] > 0) {
+				$oldest = (int) $pdo->query("SELECT MIN(`created_at`) FROM `{$table}` WHERE `status` = 'pending'")->fetchColumn();
+				$stats['oldest_pending_age'] = max(0, time() - $oldest);
 			}
 			return $stats;
 		} catch (Throwable $e) {
@@ -373,39 +328,112 @@ final class MailService
 		}
 	}
 
-	/** Keep operational history bounded without deleting live or dead-letter work. */
-	public static function pruneSent(int $retentionDays = 30): int
+	public static function forgetRecipient(PDO $pdo, string $email): void
+	{
+		if ($email === '') {
+			return;
+		}
+		$pdo->prepare(
+			"DELETE FROM `" . Database::table('mail_outbox') . "` WHERE `to_email` = ? AND `status` <> 'sending'"
+		)->execute([mb_strtolower($email)]);
+	}
+
+	public static function prune(): int
 	{
 		$pdo = Database::getInstance();
 		if (!$pdo) {
 			return 0;
 		}
+		$table = Database::table('mail_outbox');
+		$before = time() - self::KEEP_DAYS * 86400;
 		try {
-			$stmt = $pdo->prepare(
-				"DELETE FROM `" . Database::table('mail_outbox') . "`
-				 WHERE `status` = 'sent' AND `sent_at` < ?"
-			);
-			$stmt->execute([time() - max(1, min(3650, $retentionDays)) * 86400]);
-			return $stmt->rowCount();
+			$pruned = 0;
+			foreach (["`status` = 'sent' AND `sent_at` < ?", "`status` IN ('dead', 'expired') AND `updated_at` < ?"] as $old) {
+				$stmt = $pdo->prepare("DELETE FROM `{$table}` WHERE {$old}");
+				$stmt->execute([$before]);
+				$pruned += $stmt->rowCount();
+			}
+			return $pruned;
 		} catch (Throwable $e) {
 			return 0;
 		}
 	}
 
-	/** @return list<array<string,mixed>> */
-	private static function claimBatch(string $workerId, int $limit, int $leaseSeconds): array
+	public static function requeueDead(): int
+	{
+		$pdo = Database::getInstance();
+		if (!$pdo) {
+			return 0;
+		}
+		$table = Database::table('mail_outbox');
+		$now = time();
+		$pdo->prepare(
+			"UPDATE `{$table}` SET `status` = 'expired', `html_body` = '', `headers` = '', `updated_at` = ?
+			 WHERE `status` = 'dead' AND `expires_at` <= ?"
+		)->execute([$now, $now]);
+		$stmt = $pdo->prepare(
+			"UPDATE `{$table}` SET `status` = 'pending', `attempts` = 0, `next_attempt_at` = ?, `last_error` = NULL, `updated_at` = ?
+			 WHERE `status` = 'dead'"
+		);
+		$stmt->execute([$now, $now]);
+		return $stmt->rowCount();
+	}
+
+	/** @return array{waiting: int, oldest: int, sent_today: int, dead: int, failures: list<array<string, mixed>>} */
+	public static function overview(): array
+	{
+		$pdo = Database::getInstance();
+		$table = Database::table('mail_outbox');
+		if (!$pdo) {
+			throw new RuntimeException('No database connection for the mail outbox.');
+		}
+		$counts = $pdo->prepare(
+			"SELECT SUM(`status` IN ('pending', 'sending')) AS `waiting`,
+			        MIN(CASE WHEN `status` IN ('pending', 'sending') THEN `created_at` END) AS `oldest`,
+			        SUM(`status` = 'sent' AND `sent_at` >= ?) AS `sent_today`, SUM(`status` = 'dead') AS `dead`
+			 FROM `{$table}`"
+		);
+		$counts->execute([Clock::startOf(1)]);
+		$failures = $pdo->query(
+			"SELECT `id`, `to_email`, `subject`, `status`, `attempts`, `last_error`, `updated_at`, `next_attempt_at` FROM `{$table}`
+			 WHERE `status` = 'dead' OR (`status` = 'pending' AND `last_error` IS NOT NULL)
+			 ORDER BY `updated_at` DESC, `id` DESC LIMIT 10"
+		)->fetchAll(PDO::FETCH_ASSOC);
+		return array_map('intval', $counts->fetch(PDO::FETCH_ASSOC)) + ['failures' => $failures];
+	}
+
+	/** @return array{status: string, error: string}|null */
+	public static function state(string $idempotencyKey): ?array
+	{
+		$pdo = Database::getInstance();
+		if (!$pdo) {
+			return null;
+		}
+		$stmt = $pdo->prepare(
+			'SELECT `status`, `last_error` FROM `' . Database::table('mail_outbox') . '` WHERE `idempotency_key` = ?'
+		);
+		$stmt->execute([hash('sha256', $idempotencyKey)]);
+		$row = $stmt->fetch(PDO::FETCH_ASSOC);
+		return $row ? ['status' => (string) $row['status'], 'error' => (string) $row['last_error']] : null;
+	}
+
+	/** @return array{0: list<array<string,mixed>>, 1: int} */
+	private static function claimBatch(string $worker, int $limit, int $lease): array
 	{
 		$table = Database::table('mail_outbox');
-		$worker = hash('sha256', $workerId);
-		$limit = max(1, min(100, $limit));
 		$now = time();
-		$leaseUntil = $now + max(30, min(900, $leaseSeconds));
 		try {
 			return self::withLiveConnection(
-				/** @return list<array<string,mixed>> */
-				static function (PDO $pdo) use ($table, $worker, $limit, $now, $leaseUntil): array {
+				/** @return array{0: list<array<string,mixed>>, 1: int} */
+				static function (PDO $pdo) use ($table, $worker, $limit, $now, $lease): array {
 					try {
 						$pdo->beginTransaction();
+						$dead = $pdo->prepare(
+							"UPDATE `{$table}` SET `status` = 'dead', `lease_owner` = NULL, `lease_until` = NULL, `updated_at` = ?,
+							 `last_error` = 'The mail worker died while sending it.'
+							 WHERE `status` = 'sending' AND `lease_until` <= ? AND `attempts` >= `max_attempts`"
+						);
+						$dead->execute([$now, $now]);
 						$ids = $pdo->query(
 							"SELECT `id` FROM `{$table}`
 							 WHERE (`status` = 'pending' AND `next_attempt_at` <= {$now})
@@ -415,32 +443,23 @@ final class MailService
 						)->fetchAll(PDO::FETCH_COLUMN);
 						if ($ids === []) {
 							$pdo->commit();
-							return [];
+							return [[], $dead->rowCount()];
 						}
-						$placeholders = implode(',', array_fill(0, count($ids), '?'));
+						$in = implode(',', array_map('intval', $ids));
 						$claim = $pdo->prepare(
-							"UPDATE `{$table}` SET `status` = 'sending', `attempts` = `attempts` + 1,
-							 `lease_owner` = ?, `lease_until` = ?, `updated_at` = ?, `last_error` = NULL
-							 WHERE `id` IN ({$placeholders})"
+							"UPDATE `{$table}` SET `status` = 'sending', `lease_owner` = ?, `lease_until` = ?, `updated_at` = ?
+							 WHERE `id` IN ({$in})"
 						);
-						$claim->execute(
-							array_merge([$worker, $leaseUntil, $now], array_map('intval', $ids))
-						);
-						$read = $pdo->prepare(
-							"SELECT * FROM `{$table}` WHERE `id` IN ({$placeholders})
-							 AND `status` = 'sending' AND `lease_owner` = ? ORDER BY `id`"
-						);
-						$read->execute(array_merge(array_map('intval', $ids), [$worker]));
-						$rows = $read->fetchAll(PDO::FETCH_ASSOC);
+						$claim->execute([$worker, $now + $lease, $now]);
+						$rows = $pdo->query("SELECT * FROM `{$table}` WHERE `id` IN ({$in}) ORDER BY `id`")->fetchAll(PDO::FETCH_ASSOC);
 						$pdo->commit();
-						return $rows;
+						return [$rows, $dead->rowCount()];
 					} catch (Throwable $e) {
 						try {
 							if ($pdo->inTransaction()) {
 								$pdo->rollBack();
 							}
 						} catch (Throwable) {
-							// A dropped connection has already rolled the transaction back.
 						}
 						throw $e;
 					}
@@ -448,25 +467,55 @@ final class MailService
 			);
 		} catch (Throwable $e) {
 			error_log('Mail outbox claim failed: ' . $e->getMessage());
-			return [];
+			return [[], 0];
 		}
 	}
 
-	/** Return the result key used by processBatch(). */
-	private static function finishAttempt(
-		int $id,
-		string $worker,
-		bool $delivered,
-		string $error
-	): string {
+	/** @param array<string, mixed> $row */
+	private static function beginAttempt(array $row, string $worker, int $lease): bool
+	{
+		$table = Database::table('mail_outbox');
+		$now = time();
+		$expired = $row['expires_at'] !== null && (int) $row['expires_at'] <= $now;
+		$change = $expired
+			? "`status` = 'expired', `html_body` = '', `headers` = '', `lease_owner` = NULL, `lease_until` = NULL"
+			: '`attempts` = `attempts` + 1, `last_error` = NULL, `lease_until` = ' . ($now + $lease);
+		try {
+			$mine = self::withLiveConnection(static function (PDO $pdo) use ($table, $change, $now, $row, $worker): bool {
+				$stmt = $pdo->prepare(
+					"UPDATE `{$table}` SET {$change}, `updated_at` = ? WHERE `id` = ? AND `status` = 'sending' AND `lease_owner` = ?"
+				);
+				$stmt->execute([$now, (int) $row['id'], $worker]);
+				return $stmt->rowCount() === 1;
+			});
+			return $mine && !$expired;
+		} catch (Throwable $e) {
+			error_log('Mail outbox attempt failed: ' . $e->getMessage());
+			return false;
+		}
+	}
+
+	private static function release(string $worker): void
+	{
+		$table = Database::table('mail_outbox');
+		self::withLiveConnection(static function (PDO $pdo) use ($table, $worker): void {
+			$pdo->prepare(
+				"UPDATE `{$table}` SET `status` = 'pending', `lease_owner` = NULL, `lease_until` = NULL
+				 WHERE `status` = 'sending' AND `lease_owner` = ?"
+			)->execute([$worker]);
+		});
+	}
+
+	private static function finishAttempt(int $id, string $worker, ?Throwable $failure): string
+	{
 		$table = Database::table('mail_outbox');
 		$now = time();
 		try {
 			return self::withLiveConnection(
-				static function (PDO $pdo) use ($table, $now, $id, $worker, $delivered, $error): string {
-					if ($delivered) {
+				static function (PDO $pdo) use ($table, $now, $id, $worker, $failure): string {
+					if ($failure === null) {
 						$stmt = $pdo->prepare(
-							"UPDATE `{$table}` SET `status` = 'sent', `sent_at` = ?,
+							"UPDATE `{$table}` SET `status` = 'sent', `sent_at` = ?, `html_body` = '', `headers` = '',
 							 `lease_owner` = NULL, `lease_until` = NULL, `last_error` = NULL,
 							 `updated_at` = ?
 							 WHERE `id` = ? AND `status` = 'sending' AND `lease_owner` = ?"
@@ -484,9 +533,8 @@ final class MailService
 					if (!$row) {
 						return '';
 					}
-					$attempts = (int) $row['attempts'];
-					$dead = $attempts >= max(1, (int) $row['max_attempts']);
-					$delay = min(3600, 30 * (2 ** min(7, max(0, $attempts - 1))));
+					$dead = $failure->getCode() === self::REFUSED || (int) $row['attempts'] >= (int) $row['max_attempts'];
+					$delay = max(self::delay((int) $row['attempts']), $failure->getCode() === self::UNCONFIRMED ? self::UNCONFIRMED_DELAY : 0);
 					$update = $pdo->prepare(
 						"UPDATE `{$table}` SET `status` = ?, `next_attempt_at` = ?,
 						 `lease_owner` = NULL, `lease_until` = NULL, `last_error` = ?,
@@ -496,7 +544,7 @@ final class MailService
 					$update->execute([
 						$dead ? 'dead' : 'pending',
 						$dead ? $now : $now + $delay,
-						self::sanitizeError($error),
+						self::sanitizeError($failure->getMessage()),
 						$now,
 						$id,
 						$worker,
@@ -514,13 +562,7 @@ final class MailService
 	}
 
 	/**
-	 * Run one database operation, retrying once on a fresh connection if the server dropped it.
-	 *
-	 * A looping worker keeps its connection open between batches, so MySQL's `wait_timeout`
-	 * eventually closes an idle one. Losing the *result* of an attempt is worse than losing the
-	 * attempt: the row stays `sending` until its lease expires and is then delivered a second
-	 * time, so the recipient gets the message twice.
-	 *
+	 * One more try on a new connection: a lost result would send the letter again.
 	 * @template T
 	 * @param callable(PDO): T $operation
 	 * @return T
@@ -546,7 +588,6 @@ final class MailService
 		}
 	}
 
-	/** MySQL/MariaDB's "this connection is no longer usable" family. */
 	private static function isConnectionLost(PDOException $e): bool
 	{
 		if (in_array((int) ($e->errorInfo[1] ?? 0), [2006, 2013, 4031], true)) {
@@ -557,7 +598,6 @@ final class MailService
 			|| str_contains($message, 'Lost connection');
 	}
 
-	/** One log-safe and column-safe line: no control characters, bounded length. */
 	private static function sanitizeError(string $error): string
 	{
 		return mb_substr(
@@ -578,13 +618,20 @@ final class MailService
 	{
 		$from = trim((string) Database::getSetting(
 			'email_from',
-			'noreply@' . ($_SERVER['HTTP_HOST'] ?? 'localhost')
+			'noreply@' . (self::siteHost() ?: 'localhost')
 		));
 		$fromName = Database::getSetting(
 			'email_from_name',
-			defined('APP_NAME') ? APP_NAME : (defined('PRODUCT_NAME') ? PRODUCT_NAME : 'TryHackX Files')
+			filehostAppName()
 		);
-		if (!filter_var($to, FILTER_VALIDATE_EMAIL) || !filter_var($from, FILTER_VALIDATE_EMAIL)) {
+		if (!filter_var($from, FILTER_VALIDATE_EMAIL)) {
+			if (!self::$senderReported) {
+				self::$senderReported = true;
+				error_log('Mail not queued: the sender in the e-mail settings is not a valid address.');
+			}
+			return null;
+		}
+		if (!filter_var($to, FILTER_VALIDATE_EMAIL)) {
 			return null;
 		}
 		$subject = preg_replace('/[\r\n]+/', ' ', trim($subject)) ?? '';
@@ -593,15 +640,15 @@ final class MailService
 			return null;
 		}
 		$fromName = preg_replace('/[\r\n]+/', ' ', trim((string) $fromName)) ?? '';
-		$subjectHeader = '=?UTF-8?B?' . base64_encode($subject) . '?=';
-		$fromNameHeader = '=?UTF-8?B?' . base64_encode($fromName) . '?=';
+		$subjectHeader = self::encodedWords($subject);
+		$fromNameHeader = self::encodedWords($fromName);
 		$headers = "MIME-Version: 1.0\r\n";
 		$headers .= "Content-type: text/html; charset=UTF-8\r\n";
 		$headers .= "From: {$fromNameHeader} <{$from}>\r\n";
 		$headers .= "Reply-To: {$from}\r\n";
 		$headers .= 'X-Mailer: TryHackX-Files/' . (defined('APP_VERSION') ? APP_VERSION : '1.0');
 
-		$appNamePlain = defined('APP_NAME') ? APP_NAME : (defined('PRODUCT_NAME') ? PRODUCT_NAME : 'TryHackX Files');
+		$appNamePlain = filehostAppName();
 		$footerLanguage = self::footerLanguage($language);
 		$sentBy = htmlspecialchars(
 			Lang::translateFor($footerLanguage, 'mail.footer_sent_by', ['app' => "\u{1}"]),
@@ -648,11 +695,20 @@ final class MailService
 		];
 	}
 
-	/**
-	 * The language of the footer every message carries: the recipient's when the caller knows
-	 * it, otherwise the language of the request that wrote the mail, otherwise the
-	 * installation default (cron has no request).
-	 */
+	private static function encodedWords(string $text): string
+	{
+		$words = [''];
+		foreach (mb_str_split($text, 1, 'UTF-8') as $character) {
+			$last = count($words) - 1;
+			if (strlen($words[$last] . $character) > 45) {
+				$words[] = $character;
+			} else {
+				$words[$last] .= $character;
+			}
+		}
+		return implode("\r\n ", array_map(static fn(string $word): string => '=?UTF-8?B?' . base64_encode($word) . '?=', $words));
+	}
+
 	private static function footerLanguage(?string $language): string
 	{
 		$language = trim((string) $language);
@@ -665,17 +721,15 @@ final class MailService
 		return (string) Database::getSetting('default_language', 'pl');
 	}
 
-	/** Deliver an already-rendered row without re-entering the outbox. */
+	/** @param array<string, mixed> $row */
 	private static function deliverFrozen(array $row): bool
 	{
-		$to = (string) ($row['to_email'] ?? '');
-		$from = (string) ($row['from_email'] ?? '');
-		$subject = (string) ($row['subject_header'] ?? '');
-		$headers = (string) ($row['headers'] ?? '');
-		$body = (string) ($row['html_body'] ?? '');
+		$to = (string) $row['to_email'];
+		$from = (string) $row['from_email'];
+		$subject = (string) $row['subject_header'];
 		if (!filter_var($to, FILTER_VALIDATE_EMAIL)
 			|| !filter_var($from, FILTER_VALIDATE_EMAIL)
-			|| preg_match('/[\r\n]/', $to . $from) === 1) {
+			|| preg_match('/[\r\n]/', $to . $from . str_replace("\r\n ", '', $subject)) === 1) {
 			return false;
 		}
 		[$method, $refusal] = self::resolveTransport(
@@ -687,27 +741,21 @@ final class MailService
 			throw new RuntimeException($refusal);
 		}
 		if ($method === 'php') {
-			return @mail($to, $subject, $body, $headers, '-f' . $from);
+			return @mail($to, $subject, (string) $row['html_body'], $row['headers'] . "\r\n" . self::messageId($row), '-f' . $from);
 		}
-		self::submit(self::transport($method), $to, $from, $subject, $headers, $body);
+		self::submit(self::transport($method), $row);
 		return true;
 	}
 
+	private static function messageId(array $row): string
+	{
+		$domain = substr(strrchr((string) $row['from_email'], '@') ?: '@localhost', 1);
+		return 'Message-ID: <' . substr(hash('sha256', 'message:' . $row['idempotency_key']), 0, 32) . '@' . $domain . '>';
+	}
+
 	/**
-	 * Decide what `php` actually means on this host.
-	 *
-	 * `mail()` hands the message to whatever `sendmail_path` points at. With Postfix that is a
-	 * setgid `postdrop`, and `NoNewPrivileges` strips the setgid bit on exec: the helper then
-	 * cannot write to the maildrop, warns, sleeps ten seconds and tries again, forever. mail()
-	 * never returns. Other agents — msmtp, ssmtp, an exim that does not need the transition —
-	 * are perfectly happy under the same flag, so this cannot simply be forbidden.
-	 *
-	 * The administrator therefore chooses what should happen in that one combination. Nothing
-	 * here applies to `local` or `smtp`, and nothing applies off Linux or outside a hardened
-	 * service, where the flag is not set at all.
-	 *
-	 * @return array{0:string,1:string} the transport to use, or an empty transport and the
-	 *                                  reason to record against the message
+	 * NoNewPrivileges takes the setgid bit from Postfix's postdrop, and mail() then never returns.
+	 * @return array{0:string,1:string}
 	 */
 	public static function resolveTransport(
 		string $method,
@@ -729,25 +777,13 @@ final class MailService
 			. 'mail agent that needs no privilege transition.'];
 	}
 
-	/**
-	 * Where the worker leaves a snapshot of what it is actually doing.
-	 *
-	 * The panel cannot read this from its own process: `NoNewPrivileges` is a property of one
-	 * process tree, and PHP-FPM answers `0` while the worker answers `1`. Neither can it ask
-	 * the worker, which has no socket. So the worker writes what it sees into the data
-	 * directory it already owns, and the panel reads that file.
-	 */
 	private static function runtimePath(): string
 	{
 		$directory = defined('DATA_DIR') ? DATA_DIR : dirname(__DIR__, 3) . '/data';
 		return $directory . DIRECTORY_SEPARATOR . 'mail-worker.json';
 	}
 
-	/**
-	 * Publish what this worker sees, atomically and only when it is worth writing.
-	 *
-	 * @param array<string,mixed> $queue
-	 */
+	/** @param array<string,mixed> $queue */
 	public static function publishRuntime(array $queue, int $minimumIntervalSeconds = 30): void
 	{
 		$now = time();
@@ -786,11 +822,7 @@ final class MailService
 		self::$runtimeWrittenAt = $now;
 	}
 
-	/**
-	 * The worker's last published snapshot, or null when there is none to read.
-	 *
-	 * @return array<string,mixed>|null
-	 */
+	/** @return array<string,mixed>|null */
 	public static function runtime(): ?array
 	{
 		$path = self::runtimePath();
@@ -809,18 +841,12 @@ final class MailService
 		return $decoded;
 	}
 
-	/** What to do when `php` is configured on a host where `mail()` cannot work. */
 	public static function phpMailGuard(): string
 	{
 		$guard = strtolower(trim((string) Database::getSetting('email_php_mail_guard', 'fail')));
 		return in_array($guard, ['fail', 'local', 'off'], true) ? $guard : 'fail';
 	}
 
-	/**
-	 * Whether this process runs with `NoNewPrivileges` in effect.
-	 *
-	 * Read once: the flag is one-way and cannot be cleared for the life of the process.
-	 */
 	public static function noNewPrivileges(): bool
 	{
 		if (self::$noNewPrivileges === null) {
@@ -832,25 +858,13 @@ final class MailService
 		return self::$noNewPrivileges;
 	}
 
-	/**
-	 * The configured transport, normalized to one of `php`, `local` or `smtp`.
-	 *
-	 * `local` submits to the MTA already running on this host over loopback SMTP. It is the
-	 * only submission path a hardened unit can use: `NoNewPrivileges` strips the setgid bit
-	 * from Postfix's `postdrop`, and `mail()` then blocks *forever* inside a helper that
-	 * retries an unwritable maildrop every ten seconds — no error, no timeout, no delivery.
-	 */
 	public static function method(): string
 	{
 		$method = strtolower(trim((string) Database::getSetting('email_method', 'php')));
 		return in_array($method, ['php', 'local', 'smtp'], true) ? $method : 'php';
 	}
 
-	/**
-	 * Connection parameters for one transport.
-	 *
-	 * @return array{host:string,port:int,encryption:string,user:string,pass:string,connect:int,io:int,deadline:int}
-	 */
+	/** @return array{host:string,port:int,encryption:string,user:string,pass:string,connect:int,io:int,deadline:int} */
 	private static function transport(string $method): array
 	{
 		if ($method === 'local') {
@@ -878,14 +892,7 @@ final class MailService
 		];
 	}
 
-	/**
-	 * Where the local MTA listens.
-	 *
-	 * `FILEHOST_LOCAL_MTA=host:port` covers a container that reaches its relay under another
-	 * name; the default is this host's own SMTP port.
-	 *
-	 * @return array{0:string,1:int}
-	 */
+	/** @return array{0:string,1:int} */
 	private static function localMtaEndpoint(): array
 	{
 		$configured = trim((string) (getenv('FILEHOST_LOCAL_MTA') ?: ''));
@@ -906,22 +913,12 @@ final class MailService
 	}
 
 	/**
-	 * Hand one frozen message to an SMTP server.
-	 *
-	 * Every step is bounded — the connect, each read, each write and the conversation as a
-	 * whole — so a wedged server costs one message one attempt instead of stalling the worker.
-	 * Failures throw with the server's own reply, which the outbox stores in `last_error`.
-	 *
 	 * @param array{host:string,port:int,encryption:string,user:string,pass:string,connect:int,io:int,deadline:int} $transport
+	 * @param array<string, mixed> $row
 	 */
-	private static function submit(
-		array $transport,
-		string $to,
-		string $from,
-		string $subject,
-		string $headers,
-		string $body
-	): void {
+	private static function submit(array $transport, array $row): void
+	{
+		$from = (string) $row['from_email'];
 		if ($transport['host'] === '') {
 			throw new RuntimeException('SMTP host is not configured.');
 		}
@@ -932,7 +929,8 @@ final class MailService
 		$authority = (str_contains($transport['host'], ':')
 			? '[' . $transport['host'] . ']'
 			: $transport['host']) . ':' . $transport['port'];
-		$deadline = microtime(true) + $transport['deadline'];
+		$started = microtime(true);
+		$deadline = $started + $transport['deadline'];
 		$errno = 0;
 		$error = '';
 		$socket = @stream_socket_client(
@@ -968,26 +966,30 @@ final class MailService
 				self::command($socket, base64_encode($transport['pass']), [235], 'AUTH password', $deadline);
 			}
 			self::command($socket, 'MAIL FROM:<' . $from . '>', [250], 'MAIL FROM', $deadline);
-			self::command($socket, 'RCPT TO:<' . $to . '>', [250, 251], 'RCPT TO', $deadline);
+			self::command($socket, 'RCPT TO:<' . $row['to_email'] . '>', [250, 251], self::RECIPIENT, $deadline);
 			self::command($socket, 'DATA', [354], 'DATA', $deadline);
-			self::write($socket, self::dataPayload($to, $from, $subject, $headers, $body), $deadline);
-			self::expect($socket, [250], 'end of DATA', $deadline);
+			self::write($socket, self::dataPayload($row), $deadline);
+			$wait = max(self::LOCAL_MTA_IO_TIMEOUT, self::CONVERSATION_LIMIT - (int) (microtime(true) - $started));
+			stream_set_timeout($socket, $wait);
+			self::expect($socket, [250], self::CONTENT, microtime(true) + $wait);
+			stream_set_timeout($socket, 5);
 			try {
-				self::command($socket, 'QUIT', [221], 'QUIT', $deadline);
+				self::command($socket, 'QUIT', [221], 'QUIT', microtime(true) + 5);
 			} catch (RuntimeException) {
-				// The server already accepted the message; a rude goodbye is not a failure.
 			}
 		} finally {
 			fclose($socket);
 		}
 	}
 
-	/** A syntactically valid EHLO name, which strict servers insist on. */
+	private static function siteHost(): string
+	{
+		return defined('APP_URL') ? (string) (parse_url((string) APP_URL, PHP_URL_HOST) ?: '') : '';
+	}
+
 	private static function heloName(string $from): string
 	{
-		$host = defined('APP_URL')
-			? (string) (parse_url((string) APP_URL, PHP_URL_HOST) ?: '')
-			: '';
+		$host = self::siteHost();
 		if ($host === '') {
 			$host = (string) substr(strrchr($from, '@') ?: '', 1);
 		}
@@ -996,26 +998,14 @@ final class MailService
 			: 'localhost';
 	}
 
-	/**
-	 * The DATA block: RFC 5322 headers plus the frozen body.
-	 *
-	 * The stored body is 8-bit UTF-8 HTML whose lines can exceed the 998 octets SMTP allows —
-	 * a local `sendmail` accepted that, a server on a socket does not have to. Encoding it
-	 * here puts the very same bytes on the wire legally.
-	 */
-	private static function dataPayload(
-		string $to,
-		string $from,
-		string $subject,
-		string $headers,
-		string $body
-	): string {
-		$domain = substr(strrchr($from, '@') ?: '@localhost', 1);
+	private static function dataPayload(array $row): string
+	{
+		$body = (string) $row['html_body'];
 		$message = 'Date: ' . date(DATE_RFC2822) . "\r\n"
-			. 'Message-ID: <' . bin2hex(random_bytes(16)) . '@' . $domain . ">\r\n"
-			. "To: <{$to}>\r\n"
-			. "Subject: {$subject}\r\n"
-			. $headers;
+			. self::messageId($row) . "\r\n"
+			. "To: <{$row['to_email']}>\r\n"
+			. "Subject: {$row['subject_header']}\r\n"
+			. $row['headers'];
 		if (preg_match('/^Content-Transfer-Encoding:/mi', $message) !== 1) {
 			$message .= "\r\nContent-Transfer-Encoding: base64";
 			$body = chunk_split(base64_encode($body), 76, "\r\n");
@@ -1044,11 +1034,7 @@ final class MailService
 		self::expect($socket, $expected, $label, $deadline);
 	}
 
-	/**
-	 * Write every byte, or fail saying how far it got. A socket write is allowed to be short.
-	 *
-	 * @param resource $socket
-	 */
+	/** @param resource $socket */
 	private static function write($socket, string $payload, float $deadline): void
 	{
 		$offset = 0;
@@ -1068,8 +1054,6 @@ final class MailService
 	}
 
 	/**
-	 * Read one complete (possibly multi-line) reply and require its status code.
-	 *
 	 * @param resource $socket
 	 * @param list<int> $expected
 	 */
@@ -1088,19 +1072,16 @@ final class MailService
 					'SMTP %s got no reply (%s).',
 					$label,
 					empty($meta['timed_out']) ? 'connection closed' : 'timed out'
-				));
+				), $label === self::CONTENT ? self::UNCONFIRMED : 0);
 			}
 			$code = (int) substr($line, 0, 3);
 			$text[] = trim(substr($line, 4));
 			$continued = isset($line[3]) && $line[3] === '-';
 		} while ($continued);
 		if (!in_array($code, $expected, true)) {
-			throw new RuntimeException(sprintf(
-				'SMTP %s rejected: %d %s',
-				$label,
-				$code,
-				self::sanitizeError(trim(implode(' ', array_filter($text))))
-			));
+			$reply = self::sanitizeError(trim(implode(' ', array_filter($text))));
+			$final = $code >= 500 && ($label === self::CONTENT || ($label === self::RECIPIENT && !str_starts_with($reply, '5.7.')));
+			throw new RuntimeException(sprintf('SMTP %s rejected: %d %s', $label, $code, $reply), $final ? self::REFUSED : 0);
 		}
 	}
 }

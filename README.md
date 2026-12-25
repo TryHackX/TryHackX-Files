@@ -34,7 +34,7 @@ into memory.
 - permanent full access for every administrator account, including the installer-created owner;
 - two-factor authentication, API keys, webhooks and durable notifications/e-mail outbox;
 - abuse reporting, IP/e-mail/name bans and maintenance mode;
-- optional recoverable deleted-file quarantine with checksums and operator restore/purge;
+- a trash for deleted files, with restoring in the panel for the staff and for the accounts themselves;
 - automatic retention, quota enforcement, payment reconciliation and cleanup;
 - image/video thumbnails with resource caps;
 - PL, EN, ES and ZH application translations plus validated custom JSON languages;
@@ -75,10 +75,11 @@ against the exact supported schema version.
 
 ### Requirements
 
-- PHP 8.1+ with `pdo_mysql`, `curl`, `mbstring`, `openssl`, preferably `fileinfo`, and `gd`
-  (with WebP) for advertisement banner cropping;
+- PHP 8.1+ with `pdo_mysql`, `curl`, `mbstring`, `openssl`, `xml` (class `DOMDocument`: messages to all users
+  written in HTML), preferably `fileinfo`, and `gd` (with WebP) for cropping advertisement banners;
 - MySQL 8.0.1+ or MariaDB 10.6+: the e-mail outbox uses `SELECT ... FOR UPDATE SKIP LOCKED`,
-  which older servers reject. CI runs MySQL 8.4 and MariaDB 11.4 and 11.8;
+  which older servers reject. CI runs MySQL 8.4 and MariaDB 10.11, 11.4 and 11.8; older ones are accepted
+  but not tested;
 - Python 3.11+;
 - Apache 2.4 with the modules listed above.
 
@@ -96,8 +97,8 @@ scripts\start-mail-worker.bat
 ```
 
 The first script creates `venv`, installs hash-verified dependencies from
-`requirements-lock.txt` and starts the loopback server on port 8001. Do not start a second copy
-of `upload_server.py`.
+`requirements-lock.txt` (again whenever an upgrade changes that file) and starts the loopback server on
+port 8001. Do not start a second copy of `upload_server.py`.
 
 For production-like use, run both commands through Windows services or Task Scheduler. To enable
 minimal logging for both launchers, copy the local environment template once:
@@ -140,9 +141,16 @@ The secret can be claimed by one IP-bound session for at most one hour. Successf
 `config/config.local.php` and `data/install.lock`; either file closes the installer. Remove the
 bootstrap environment variables after setup.
 
+An installation that stopped half-way (a closed browser, a lost session, a restarted server) can be
+started again: delete `data/install.bootstrap.claim`, open `/install.php` and go through the wizard
+once more with the same database and administrator. The error log of PHP says when that file, or
+an address missing from `FILEHOST_INSTALL_ALLOW_IPS`, is the reason for a "Not found".
+
 Reinstallation is an offline recovery operation: stop services, back up database/storage/config,
 then move installer state out of the project deliberately. The wizard never overwrites an
-existing local configuration.
+existing local configuration. A database that already belongs to an installation keeps its accounts
+and settings, and only missing settings are added. The wizard makes a new `APP_SECRET_KEY`: put the
+old one back into `config/config.local.php`, or type the SMTP, CAPTCHA and payment keys again.
 
 ## Configuration
 
@@ -157,9 +165,19 @@ define('DB_PREFIX', 'fh_');
 define('APP_CANONICAL_URL', 'https://files.example.com');
 ```
 
-The canonical URL is mandatory and protects redirects, security e-mails and origin validation.
-Behind a reverse proxy, configure `TRUSTED_PROXIES` narrowly and retain the canonical scheme,
-host and port.
+The canonical URL is mandatory and protects redirects, security e-mails and origin validation. A request
+whose scheme, host or port differs from it gets **421 Misdirected Request**.
+
+Behind a reverse proxy that ends HTTPS every request arrives as plain HTTP, so the whole site answers 421
+until the proxy is named in the same file:
+
+```php
+define('TRUSTED_PROXIES', '172.18.0.1');
+```
+
+List the exact addresses your proxy connects from, separated by commas; ranges do not work. Name only your
+own proxy: whoever is on this list can claim any visitor address. The proxy has to send
+`X-Forwarded-Proto: https` and the original `Host`. With Docker see [docs/DOCKER.md](docs/DOCKER.md).
 
 Database secrets are encrypted with a stable `APP_SECRET_KEY` of at least 32 bytes. Production
 should supply it through a secret manager or preserve the installer-generated value. Back it up:
@@ -181,9 +199,8 @@ FILEHOST_MINIMAL_LOGS=1
 On Windows, put it in the ignored `scripts\filehost-env.bat` described above. On Debian, set it
 in `/etc/default/filehost` and restart both systemd services. In Docker only, place it in `.env`.
 
-It disables uvicorn access logs and routine startup/request/mail-batch messages. Warnings and
-errors remain. The main benefit is less console/journal I/O and a cleaner production log; memory
-or throughput improvement is expected to be small and should be measured.
+It silences routine messages about the start, downloads and mail batches. Warnings and errors remain.
+Requests are logged by Apache, never by the upload server.
 
 ### Other environment variables
 
@@ -201,9 +218,9 @@ Operating-system environment variables. Where to set them depends on who reads t
 | `FILEHOST_DB_POOL_MAX` | `20` | upload server | Size of its database connection pool (5-100). |
 | `FILEHOST_DB_ACQUIRE_TIMEOUT` | `10` | upload server | Seconds a request waits for a free pooled connection before it is answered with 503 (1-120). |
 | `FILEHOST_IO_THREADS` | `64` | upload server | Threads for the file I/O of all transfers (8-256). |
-| `FILEHOST_THUMB_WORKERS`, `FILEHOST_THUMB_MAX_INPUT_BYTES`, `FILEHOST_THUMB_MAX_SOURCE_PIXELS` | see `.env.example` | upload server | Caps for the thumbnail workers that parse untrusted media. |
+| `FILEHOST_THUMB_WORKERS`, `FILEHOST_THUMB_MAX_INPUT_BYTES`, `FILEHOST_THUMB_MAX_SOURCE_PIXELS`, `FILEHOST_THUMB_MAX_MEMORY_MB` | see `.env.example` | upload server | Caps for the thumbnail workers that parse untrusted media. |
 | `FILEHOST_DOWNLOAD_LEASE_SECONDS` | `120` | upload server | Lease for interrupted-download recovery (5-600). |
-| `APP_ENV` / `FILEHOST_ENV` | `production` | PHP, web and CLI | Only `dev`, `development`, `local` or `test` allow the file fallback `data/.appkey` for `APP_SECRET_KEY`; keep the default on a real installation and supply the key explicitly. Set it for web PHP as well as for the services, or the two disagree about the key. |
+| `APP_ENV` | `production` | PHP, web and CLI | Only `dev`, `development`, `local` or `test` allow the file fallback `data/.appkey` for `APP_SECRET_KEY`; keep the default on a real installation and supply the key explicitly. Set it for web PHP as well as for the services, or the two disagree about the key. |
 
 `FILEHOST_SERVICE_USER`, `FILEHOST_SERVICE_GROUP`, `FILEHOST_PHP_SAPI`, `FILEHOST_INSTALL_DB`,
 `FILEHOST_UNITS_ONLY` and `FILEHOST_CHANGE_ACCOUNT` are switches of the Debian installer, given on
@@ -225,61 +242,21 @@ queued application e-mail.
 | Local mail server | SMTP to `127.0.0.1:25` | this host runs Postfix, Exim or another MTA |
 | SMTP (external server) | SMTP to the configured relay | mail leaves through a provider |
 
-Prefer **Local mail server** over `mail()` wherever an MTA runs on the same host. `mail()` reaches
-Postfix through the setgid `postdrop` helper, and the hardened `filehost-mail-worker` unit sets
-`NoNewPrivileges=true`, which strips that bit on exec: `postdrop` then warns about an unwritable
-maildrop and sleeps ten seconds in a loop that never ends, so `mail()` never returns.
-`FILEHOST_LOCAL_MTA=host:port` moves the local submission endpoint when the MTA is not on this
-host's port 25.
-
-Settings → E-mail shows what the worker actually reports — its last pass, its PHP version and
-whether its sandbox is strict or relaxed — because the panel process cannot read that itself:
-`no_new_privs` belongs to one process tree and PHP-FPM is not that tree. When `PHP mail()` is
-selected, a safeguard decides what happens on a host where it cannot work: report an error
-(default), divert to the local mail server, or call `mail()` anyway for an agent that needs no
-setgid helper.
-
-To use `PHP mail()` with a setgid helper the sandbox has to go, and only root can do that — the
-kernel flag is one-way for the life of a process and the unit belongs to root, so a panel button
-would mean letting the web user rewrite a root-owned unit. Run this from the application
-directory instead; it rewrites the drop-in, reloads and restarts the service by itself:
-
-```bash
-sudo bash scripts/mail-worker-hardening.sh status
-```
-
-`relaxed` drops `NoNewPrivileges`, `strict` restores the shipped hardening, and `status` reports
-both the configured flag and the one the running worker actually has.
-
-The preferred Debian setup is the long-running `filehost-mail-worker` systemd service installed
-by `scripts/install-debian.sh`. As an alternative, disable that service and place this entry in
-`/etc/cron.d/filehost-mail-worker` (system cron format, including the `www-data` account):
-
-```cron
-* * * * * www-data /usr/bin/php /var/www/filehost/scripts/mail-worker.php --limit=100 --quiet
-```
-
-Use one mode or the other, not both. Multiple workers are lease-safe, but duplicate schedulers
-only add avoidable polling.
+Prefer **Local mail server** over `mail()` wherever a mail server runs on the same machine; in the sandbox of
+the mail service `mail()` cannot work with Postfix. Why, how to loosen the sandbox, and how to run the worker
+from cron instead: [docs/DEBIAN.md](docs/DEBIAN.md#5-start-services).
 
 ### Cleanup
 
-Run the shared cleanup job every 15 minutes, or enable its internal scheduler in the panel. On
-Debian, put it in `/etc/cron.d/filehost-cleanup` (system cron format, with the account field; use
-your dedicated account instead of `www-data` if you configured one):
+The upload server runs the shared cleanup job every 15 minutes on a new installation
+(**Settings → System**). It expires tokens, recovers abandoned leases, enforces quotas and retention,
+reconciles payments, sends warnings and purges expired quarantine objects. Every step runs on its own; the
+panel shows which one failed. To run it from cron instead, see
+[docs/DEBIAN.md](docs/DEBIAN.md#6-cleanup-and-health).
 
-```cron
-*/15 * * * * www-data /usr/bin/php /var/www/filehost/scripts/cleanup.php >/dev/null
-```
-
-Cleanup expires tokens, recovers abandoned leases, enforces quotas/retention, reconciles payments,
-sends warnings and purges expired quarantine objects.
-
-Run every maintenance script as the service account (`sudo -u www-data php scripts/...`), never
-as root: what a script creates as root (quarantine copies, restored uploads, repaired manifests)
-can no longer be read by the upload service. `cleanup.php`, `file-quarantine.php`, `mail-worker.php`
-and `check-storage-integrity.php --repair-missing` refuse root and print the command to use
-instead; `--allow-root` overrides that for a deliberate run.
+Maintenance scripts always run as the service account (`sudo -u www-data php scripts/...`), never as root:
+what a script creates as root can no longer be read by the upload service. The scripts that write files refuse
+root and print the command to use.
 
 ## Payments and sales documents
 
@@ -329,11 +306,12 @@ existing account.
 public/                 only Apache DocumentRoot; pages, browser API and assets
 src/                    application bootstrap, repositories, controllers and views
 config/                 private installation configuration
-docs/                   deployment, storage, migration, testing and roadmap
+docs/                   deployment, storage, migration, releases and roadmap
 docker/                 optional image, Apache and Supervisor configuration
 scripts/                workers, cleanup, integrity checks and Debian installer
 tests/                  PHPUnit, pytest, Node and smoke tests
-upload_server.py        FastAPI upload/download service
+upload_server.py        FastAPI upload/download service: its start and list of addresses
+sidecar/                the parts of that service: uploads, downloads, ZIPs, thumbnails, webhooks
 requirements-lock.txt   hash-locked Python runtime dependencies
 uploads/                private runtime file bytes
 data/                   private runtime state and generated cache
@@ -344,8 +322,11 @@ data/                   private runtime state and generated cache
 - [Native Debian deployment](docs/DEBIAN.md)
 - [Upgrade and rollback](docs/MIGRATION.md)
 - [Storage and multi-disk layout](docs/STORAGE.md)
+- [API for programs and ShareX](docs/API.md)
+- [Payments and advertising: rules of the code](docs/PAYMENTS.md)
+- [Places in the code that are easy to break](docs/PITFALLS.md)
 - [Przelewy24 integration](docs/P24.md)
-- [Testing and release gates](docs/TESTING.md)
+- [Tests](tests/README.md)
 - [Release procedure](docs/RELEASING.md)
 - [Docker status and usage](docs/DOCKER.md)
 - [Open roadmap](docs/ROADMAP.md)

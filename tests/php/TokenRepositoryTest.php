@@ -1,8 +1,5 @@
 <?php
 
-/**
- * TokenRepository: anti-abuse upload tokens and single-use, IP-bound download tokens.
- */
 final class TokenRepositoryTest extends RepoTestCase
 {
 	protected function setUp(): void
@@ -15,15 +12,21 @@ final class TokenRepositoryTest extends RepoTestCase
 		$token = Database::createUploadToken('192.0.2.1', null);
 		$this->assertNotEmpty($token);
 		$this->assertTrue(Database::verifyUploadToken($token, '192.0.2.1'));
-		$this->assertFalse(Database::verifyUploadToken($token, '192.0.2.99')); // wrong IP
+		$this->assertFalse(Database::verifyUploadToken($token, '192.0.2.99'));
 		$this->assertFalse(Database::verifyUploadToken('bogus', '192.0.2.1'));
 	}
 
-	/**
-	 * The upload token is what files are attributed by, so it follows whoever signs in in the
-	 * tab: an anonymous one is claimed, another account's one is replaced (keeping its upload
-	 * session), and signing out removes the token of the account that left.
-	 */
+	public function testAnUploadTokenWorksInTheWholeNetwork(): void
+	{
+		$token = (string) Database::createUploadToken('2001:db8:5:6::1', null);
+		foreach (['2001:db8:5:6::1' => true, '2001:db8:5:6:aaaa::9' => true, '2001:db8:5:7::1' => false, '192.0.2.1' => false] as $ip => $valid) {
+			$this->assertSame($valid, Database::verifyUploadToken($token, $ip), $ip);
+			$this->assertSame($valid, Database::getTokenInfo($token, $ip) !== null, $ip);
+		}
+		Database::getInstance()->exec('UPDATE `' . Database::table('upload_tokens') . '` SET `created_at` = 1');
+		$this->assertFalse(Database::verifyUploadToken($token, '2001:db8:5:6::1'));
+	}
+
 	public function testUploadTokenFollowsTheAccountSignedInInTheTab(): void
 	{
 		$ids = [];
@@ -42,13 +45,11 @@ final class TokenRepositoryTest extends RepoTestCase
 			return $value === false || $value === null ? null : (int) $value;
 		};
 
-		// An anonymous token is simply claimed: the page keeps it.
 		$guest = Database::createUploadToken('192.0.2.7', null);
 		$this->assertNull(TokenRepository::handOverOnLogin($guest, $first, '192.0.2.7'));
 		$this->assertSame($first, $owner($guest));
 		$this->assertNull(TokenRepository::handOverOnLogin($guest, $first, '192.0.2.7'), 'already this account\'s');
 
-		// Someone else signs in in the same tab: a new token for them, same upload session.
 		Database::getInstance()->exec(
 			"UPDATE `" . Database::table('upload_tokens') . "` SET `files_count` = 3 WHERE `token` = '" . $guest . "'"
 		);
@@ -60,11 +61,9 @@ final class TokenRepositoryTest extends RepoTestCase
 		$this->assertSame(3, (int) Database::getTokenInfo($handed['token'], '192.0.2.7')['files_uploaded']);
 		$this->assertGreaterThan(time(), $handed['expires_at']);
 
-		// Not from this address, or unknown: left alone for the page to replace the usual way.
 		$this->assertNull(TokenRepository::handOverOnLogin($guest, $next, '192.0.2.99'));
 		$this->assertNull(TokenRepository::handOverOnLogin('bogus', $next, '192.0.2.7'));
 
-		// Signing out removes only the leaving account's token.
 		$this->assertFalse(TokenRepository::forgetForUser($handed['token'], $first));
 		$this->assertTrue(TokenRepository::forgetForUser($handed['token'], $next));
 		$this->assertNull($owner($handed['token']));
@@ -79,11 +78,6 @@ final class TokenRepositoryTest extends RepoTestCase
 		$this->assertArrayHasKey('files_remaining', $info);
 	}
 
-	/**
-	 * A download token is issued here and consumed by the upload server's /download endpoint
-	 * (single use, same address — covered by the Python tests), so what matters on this side is
-	 * the row it finds: unused, for this file and this exact address, fresh on every request.
-	 */
 	public function testDownloadTokenIsIssuedUnusedForOneFileAndAddress(): void
 	{
 		$this->insertFile('tok_file_1');

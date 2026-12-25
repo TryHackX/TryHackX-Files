@@ -4,6 +4,7 @@
 	const t = (key, params) => window.t(key, params);
 	const esc = window.FHUtil.esc;
 	const jsArg = window.FHUtil.jsArg;
+	const { formatSize, formatDate } = window.FHUtil;
 	const showModal = (id) => window.showModal(id);
 	const closeModal = (id) => window.closeModal(id);
 	const showNotification = (message, type = 'success', anchor = null) =>
@@ -14,17 +15,11 @@
 	const resetManageUserPasswordValidation = () =>
 		window.FHPanelCore.resetManageUserPasswordValidation();
 
-	// The panel's shared helper. The local copy set the colour class without `show`, and an
-	// .auth-message stays display:none until shown, so none of this module's messages appeared.
 	const flashMessage = (...args) => window.flashMessage(...args);
-	/* ------------------------------------------------------------------ *
-	 * User groups (A8) — CRUD + assigning a user to a group
-	 * ------------------------------------------------------------------ */
 	let groupsList = [];
 
-	// Bandwidth is stored in the DB as bytes/s computed as value × 1024^n (matching the
-	// Settings → Limits controller, whose "Kb/Mb/Gb" labels are really binary multipliers).
 	const BW_MULT = { Kb: 1024, Mb: 1024 * 1024, Gb: 1024 * 1024 * 1024 };
+	const BW_LABEL = { Kb: 'KiB/s', Mb: 'MiB/s', Gb: 'GiB/s' };
 	function bandwidthToBytes(val, unit) {
 		const v = parseFloat(val) || 0;
 		if (v <= 0) return 0;
@@ -37,11 +32,6 @@
 		if (b >= BW_MULT.Mb && b % BW_MULT.Mb === 0) return { val: b / BW_MULT.Mb, unit: 'Mb' };
 		return { val: Math.round(b / BW_MULT.Kb), unit: 'Kb' };
 	}
-	/**
-	 * Sizes are stored in whole MiB. These convert between that and the MiB/GiB/TiB the form
-	 * shows, so a 5 TiB group limit isn't typed as "5242880" (pt 17). Mirrors the unit
-	 * selectors already used for the system-wide limits in Settings → Storage.
-	 */
 	const MB_MULT = { MB: 1, GB: 1024, TB: 1024 * 1024 };
 	const QUOTA_MULT = { GB: 1024 ** 3, TB: 1024 ** 4 };
 	function mbToUnit(mb) {
@@ -70,24 +60,25 @@
 		const b = Number(bytes) || 0;
 		if (b === 0) return '∞';
 		const u = bytesToBandwidth(b);
-		return u.val + ' ' + u.unit;
+		return u.val + ' ' + BW_LABEL[u.unit];
 	}
 
-	// The permission catalogue (key → label) ships with the group list so the form and the
-	// preview render from the server's definition rather than a copy that can drift.
 	let permCatalog = {
 		file: {}, filter: {}, collection: {}, cfilter: {}, myfiles: {}, mfilter: {},
-		mycoll: {}, mcfilter: {}, ui: {}, ads: {}, moderation: {}, premium: {}, staffOnly: []
+		mycoll: {}, mcfilter: {}, ui: {}, ads: {}, moderation: {}, premium: {}, staffOnly: [], depends: {}
 	};
+	const PERM_SECTIONS = [
+		['file', 'panel.grp.perms_title'], ['filter', 'panel.grp.filters_title'],
+		['collection', 'panel.grp.coll_title'], ['cfilter', 'panel.grp.cfilters_title'],
+		['myfiles', 'panel.grp.my_title'], ['mfilter', 'panel.grp.mfilters_title'],
+		['mycoll', 'panel.grp.mycoll_title'], ['mcfilter', 'panel.grp.mcfilters_title'],
+		['ui', 'panel.grp.ui_title'], ['ads', 'panel.grp.ads_title'],
+		['moderation', 'panel.grp.moderation_title'], ['premium', 'panel.grp.premium_staff_title']
+	];
 
-	/** Human label for a permission key, from whichever catalogue section defines it. */
 	function permLabel(p) {
-		return permCatalog.file[p] || permCatalog.filter[p]
-			|| permCatalog.collection[p] || permCatalog.cfilter[p]
-			|| permCatalog.myfiles[p] || permCatalog.mfilter[p]
-			|| permCatalog.mycoll[p] || permCatalog.mcfilter[p]
-			|| permCatalog.ui[p]
-			|| permCatalog.ads[p] || permCatalog.moderation[p] || permCatalog.premium[p] || p;
+		const section = PERM_SECTIONS.find(([name]) => permCatalog[name] && permCatalog[name][p]);
+		return section ? permCatalog[section[0]][p] : p;
 	}
 	let groupsPage = 1;
 	const groupsPerPage = 10;
@@ -100,17 +91,15 @@
 				groupsList = d.groups || [];
 				if (d.catalog) permCatalog = d.catalog;
 				renderSettingsGroups();
-			} else if (tbody) {
-				tbody.innerHTML = `<tr><td colspan="7" class="empty">${esc(t('panel.grp.load_error'))}</td></tr>`;
+				return true;
 			}
+			if (tbody) tbody.innerHTML = `<tr><td colspan="7" class="empty">${esc(t('panel.grp.load_error'))}</td></tr>`;
 		} catch (e) {
 			if (tbody) tbody.innerHTML = `<tr><td colspan="7" class="empty">${esc(t('common.connection_error'))}</td></tr>`;
 		}
+		return false;
 	}
 
-	function loadSettingsGroups() { return loadGroups(); }
-
-	/** Compact "3 permissions" cell with the full list as a tooltip. */
 	function permSummaryCell(g) {
 		const perms = g.permissions || [];
 		if (!perms.length) return `<span style="color:var(--text-muted)">${esc(t('panel.grp.perms_none'))}</span>`;
@@ -133,18 +122,15 @@
 		const pageRows = groupsList.slice((groupsPage - 1) * groupsPerPage, groupsPage * groupsPerPage);
 
 		body.innerHTML = pageRows.map(g => {
-			const mf = mbToUnit(g.max_file_size_mb);
 			const isModerator = g.slug === 'moderator';
 			const maxFile = Number(g.max_file_size_mb) > 0
-				? (mf.val + ' ' + { MB: 'MiB', GB: 'GiB', TB: 'TiB' }[mf.unit])
+				? formatSize(g.max_file_size_mb * 1048576)
 				: esc(t('panel.grp.system'));
 			const maxFiles = Number(g.max_files_per_session) > 0 ? g.max_files_per_session : '∞';
 			const isSystem = Number(g.is_system) === 1;
 			const badges =
 				(isSystem ? `<span class="badge badge-muted">${esc(t('panel.grp.system_badge'))}</span>` : '') +
 				(Number(g.is_default) === 1 ? `<span class="badge badge-success">${esc(t('panel.grp.default_badge'))}</span>` : '');
-			// System and default groups can't be deleted, so show a padlock in place of the bin
-			// rather than an enabled button that would only ever return an error.
 			const locked = isSystem || Number(g.is_default) === 1;
 			const delBtn = locked
 				? `<span class="action-btn locked" title="${esc(t(isSystem ? 'panel.grp.system_lock_tooltip' : 'api.group_default_locked'))}"><i class="fa-solid fa-lock"></i></span>`
@@ -156,11 +142,11 @@
 					: (g.members || 0));
 			return `<tr>
 				<td class="col-primary"><div class="group-name-cell"><strong>${esc(g.name)}</strong>${badges ? `<div class="group-name-badges">${badges}</div>` : ''}</div></td>
-				<td class="col-center">${maxFile}</td>
-				<td class="col-center">${maxFiles}</td>
-				<td class="col-center">${bwLabel(g.limit_upload)} / ${bwLabel(g.limit_download)}</td>
-				<td class="col-center">${permSummaryCell(g)}</td>
-				<td class="col-center">${members}</td>
+				<td>${maxFile}</td>
+				<td>${maxFiles}</td>
+				<td>${bwLabel(g.limit_upload)} / ${bwLabel(g.limit_download)}</td>
+				<td>${permSummaryCell(g)}</td>
+				<td>${members}</td>
 				<td class="col-actions"><div class="actions">
 					<button class="action-btn" data-fh-click="openGroupForm(${g.id})" title="${esc(t('panel.grp.edit_tooltip'))}"><i class="fa-solid fa-pen"></i></button>
 					${delBtn}
@@ -173,7 +159,6 @@
 
 	function goGroupsPage(p) { groupsPage = p; renderSettingsGroups(); }
 
-	/** Render the permission checkboxes from the server catalogue. */
 	function renderPermissionInputs(selected) {
 		const set = new Set(selected || []);
 		const box = (key, label, cls) => `<label class="perm-item ${cls || ''}">
@@ -197,65 +182,29 @@
 		fill('grpAdsList', permCatalog.ads);
 		fill('grpModerationList', permCatalog.moderation);
 		fill('grpPremiumStaffList', permCatalog.premium);
+		wantedPerms = new Set();
 		onPermToggle();
 	}
 
-	/**
-	 * Mirror the server's dependency rules live, so the form can't offer a combination the
-	 * backend would silently drop: everything hangs off "view all files"; the advanced-filter
-	 * list needs "advanced filters"; and the collection filters (pt 4) need the collections
-	 * list plus its own filter permission.
-	 */
+	let wantedPerms = new Set();
+
 	function onPermToggle() {
 		const checks = Array.from(document.querySelectorAll('#grpPermsSection .perm-check'));
-		const on = k => checks.some(c => c.value === k && c.checked);
-		const viewAll = on('files.view_all');
-		const advanced = viewAll && on('files.advanced_filters');
-		const collView = viewAll && on('collections.view_all');
-		const collFilters = collView && on('collections.filters');
-
-		// pt 8: "My files" is its own root — it hangs off nothing, because every account has
-		// that tab whether or not it may see anyone else's uploads.
-		const myFilters = on('myfiles.filters');
-		// pt 4: and so is its collections half.
-		const myColl = on('myfiles.collections');
-		const myCollFilters = myColl && on('myfiles.coll_filters');
-		const reportsView = on('moderation.reports.view');
-		const premiumMetrics = on('premium.metrics');
-		const premiumPayments = premiumMetrics && on('premium.payments');
-		const adsApprove = on('ads.approve');
-
-		checks.forEach(c => {
-			const v = c.value;
-			let disabled;
-			if (v.indexOf('mcfilter.') === 0) disabled = !myCollFilters;
-			else if (v === 'myfiles.collections' || v === 'myfiles.filters') disabled = false;
-			else if (v.indexOf('myfiles.coll_') === 0) disabled = !myColl;
-			else if (v.indexOf('mfilter.') === 0) disabled = !myFilters;
-			else if (v.indexOf('filter.') === 0) disabled = !advanced;
-			else if (v.indexOf('cfilter.') === 0) disabled = !collFilters;
-			else if (v === 'collections.view_all') disabled = !viewAll;
-			else if (v.indexOf('collections.') === 0) disabled = !collView;
-			else if (v === 'ads.refund') disabled = !adsApprove;
-			// Advertising permissions do not depend on the file browser.
-			else if (v.indexOf('ads.') === 0) disabled = false;
-			else if (v === 'moderation.reports.resolve' || v === 'moderation.files.delete') disabled = !reportsView;
-			else if (v.indexOf('moderation.') === 0) disabled = false;
-			else if (v === 'premium.payments') disabled = !premiumMetrics;
-			else if (v === 'premium.refunds') disabled = !premiumPayments;
-			else if (v.indexOf('premium.') === 0) disabled = false;
-			else if (v.indexOf('tables.') === 0) disabled = false;
-			else disabled = v !== 'files.view_all' && !viewAll;
-
-			c.disabled = disabled;
-			if (disabled) c.checked = false;
-			c.closest('.perm-item').classList.toggle('perm-disabled', disabled);
+		const depends = permCatalog.depends || {};
+		checks.filter(c => !c.disabled).forEach(c => {
+			if (c.checked) wantedPerms.add(c.value);
+			else wantedPerms.delete(c.value);
 		});
-		document.getElementById('grpMFilterBlock').style.display = myFilters ? 'block' : 'none';
-		document.getElementById('grpMCFilterBlock').style.display = myCollFilters ? 'block' : 'none';
-		document.getElementById('grpFilterBlock').style.display = advanced ? 'block' : 'none';
-		document.getElementById('grpCollBlock').style.display = viewAll ? 'block' : 'none';
-		document.getElementById('grpCFilterBlock').style.display = collFilters ? 'block' : 'none';
+		const on = key => wantedPerms.has(key) && (!depends[key] || on(depends[key]));
+		checks.forEach(c => {
+			c.disabled = Boolean(depends[c.value]) && !on(depends[c.value]);
+			c.checked = !c.disabled && wantedPerms.has(c.value);
+			c.closest('.perm-item').classList.toggle('perm-disabled', c.disabled);
+		});
+		for (const [block, key] of [
+			['grpFilterBlock', 'files.advanced_filters'], ['grpCollBlock', 'files.view_all'], ['grpCFilterBlock', 'collections.filters'],
+			['grpMFilterBlock', 'myfiles.filters'], ['grpMCFilterBlock', 'myfiles.coll_filters']
+		]) document.getElementById(block).style.display = on(key) ? 'block' : 'none';
 	}
 
 	function collectPermissions() {
@@ -286,8 +235,6 @@
 				? g.transfer_quota_period : 'week';
 		document.getElementById('grpConcDl').value = g ? (g.concurrent_downloads || '') : '';
 		document.getElementById('grpConnPerFile').value = g ? (g.concurrent_connections_per_file || '') : '';
-		// pt 6: -1 in the column is the "never" state; anything else is a day count (0 = follow
-		// the installation default).
 		const retention = g ? parseInt(g.auto_delete_days) || 0 : 0;
 		document.getElementById('grpAutoDeleteNever').checked = retention < 0;
 		document.getElementById('grpAutoDelete').value = retention > 0 ? retention : '';
@@ -298,9 +245,6 @@
 		document.getElementById('grpUpUnit').value = up.unit;
 		document.getElementById('grpDownLimit').value = down.val || '';
 		document.getElementById('grpDownUnit').value = down.unit;
-		// The guest group can never be the default (guests have no account to default to), and
-		// editing the current default keeps the box checked and disabled — un-defaulting happens
-		// by marking a different group default.
 		const defBox = document.getElementById('grpIsDefault');
 		defBox.checked = !!(g && Number(g.is_default) === 1);
 		defBox.disabled = isGuest || isModerator || !!(g && Number(g.is_default) === 1);
@@ -308,7 +252,6 @@
 		document.getElementById('grpLimitsSection').style.display = '';
 		document.getElementById('grpModeratorGroupNote').style.display = isModerator ? 'block' : 'none';
 
-		// Guests have no account, so permissions have nothing to attach to.
 		document.getElementById('grpPermsSection').style.display = isGuest ? 'none' : '';
 		document.getElementById('grpGuestPermNote').style.display = isGuest ? 'block' : 'none';
 		if (!isGuest) renderPermissionInputs(g ? g.permissions : []);
@@ -318,7 +261,6 @@
 		showModal('groupsModal');
 	}
 
-	/** "Never delete" and a day count are mutually exclusive — grey the number out (pt 6). */
 	function onGroupRetentionToggle() {
 		const never = document.getElementById('grpAutoDeleteNever').checked;
 		const days = document.getElementById('grpAutoDelete');
@@ -326,12 +268,11 @@
 		if (never) days.value = '';
 	}
 
-	/** One in flight at a time: a double click on "Save" of a new group created it twice. */
 	function saveGroup() {
 		return window.FHUi.singleFlight('panel-group-save', saveGroupNow);
 	}
 
-	async function saveGroupNow() {
+	async function saveGroupNow(confirmed = false) {
 		const name = document.getElementById('grpName').value.trim();
 		if (!name) { flashMessage('groupsMessage', t('panel.grp.need_name'), 'error'); return; }
 		const body = {
@@ -350,15 +291,18 @@
 			auto_delete_days: document.getElementById('grpAutoDeleteNever').checked
 				? -1
 				: (parseInt(document.getElementById('grpAutoDelete').value) || 0),
-			permissions: collectPermissions()
+			permissions: collectPermissions(),
+			confirmed
 		};
 		try {
 			const d = await FHApi.post('admin_group_save', body);
-			if (d.success) {
+			if (d.confirm) {
+				showConfirm(d.confirm.title, d.confirm.text, () => saveGroupNow(true), { confirmLabel: d.confirm.button });
+			} else if (d.success) {
 				showNotification(t('panel.grp.saved'), 'success');
 				closeModal('groupsModal');
 				await loadGroups();
-				refreshUsers(); // group name column may have changed
+				refreshUsers();
 			} else {
 				flashMessage('groupsMessage', d.error || t('panel.grp.save_error'), 'error');
 			}
@@ -368,10 +312,12 @@
 	}
 
 	function deleteGroup(id, name) {
-		showConfirm(t('panel.grp.del_title'), t('panel.grp.del_confirm', { name: name }), async () => {
+		const remove = async (confirmed = false) => {
 			try {
-				const d = await FHApi.post('admin_group_delete', { id });
-				if (d.success) {
+				const d = await FHApi.post('admin_group_delete', { id, confirmed });
+				if (d.confirm) {
+					showConfirm(d.confirm.title, d.confirm.text, () => remove(true), { confirmLabel: d.confirm.button });
+				} else if (d.success) {
 					showNotification(t('panel.grp.deleted'), 'success');
 					await loadGroups();
 					refreshUsers();
@@ -381,40 +327,56 @@
 			} catch (e) {
 				showNotification(t('common.connection_error'), 'error');
 			}
-		});
+		};
+		showConfirm(t('panel.grp.del_title'), t('panel.grp.del_confirm', { name: name }), () => remove());
 	}
 
 	async function openSetUserGroup(userId, username, currentGroupId) {
+		if (!groupsList.length && !await loadGroups()) {
+			showNotification(t('common.connection_error'), 'error');
+			return;
+		}
 		document.getElementById('sugUserId').value = userId;
 		document.getElementById('sugUserName').textContent = username;
 		const msg = document.getElementById('setUserGroupMessage');
 		if (msg) { msg.textContent = ''; msg.className = 'auth-message'; }
-		// Ensure we have the group list (and the permission catalogue) for the dropdown.
-		if (!groupsList.length) await loadGroups();
 		const sel = document.getElementById('sugGroupSelect');
-		// Guest is anonymous-only; Moderator is a role-bound permission group. Neither is a
-		// plan/limits assignment.
 		sel.innerHTML = `<option value="0">${esc(t('panel.grp.default_option'))}</option>` +
 			groupsList.filter(g => g.slug !== 'guest' && g.slug !== 'moderator')
 				.map(g => `<option value="${g.id}">${esc(g.name)}${Number(g.is_default) === 1 ? esc(t('panel.grp.default_suffix')) : ''}</option>`).join('');
-		sel.value = String(currentGroupId || 0);
 		const u = window.FHPanelState.getUsers()
 			.find(x => Number(x.id) === Number(userId));
+		const until = Number(u && u.group_expires_at) || 0;
+		const over = until > 0 && until * 1000 <= Date.now();
+		sugGroup = over ? 0 : Number(currentGroupId) || 0;
+		sugPaidUntil = over ? 0 : until;
+		sel.value = String(sugGroup);
+		document.getElementById('sugForever').checked = false;
 		sugPreviewRole = u ? (u.role || 'user') : 'user';
 		renderGroupPreview();
 		showModal('setUserGroupModal');
 	}
 
-	// Role of the user whose group is being changed — decides whether staff-only permissions
-	// (IP visibility) would actually apply, matching Permissions::forGroup() on the server.
 	let sugPreviewRole = 'user';
+	let sugGroup = 0;
+	let sugPaidUntil = 0;
 
-	/** pt 11: summarise what the selected group grants, before it is applied. */
+	function renderPaidTime(groupId) {
+		const note = document.getElementById('sugPaidNote');
+		const same = groupId === sugGroup;
+		note.hidden = !sugPaidUntil;
+		note.className = 'alert ' + (same ? 'alert-info' : 'alert-warning');
+		document.getElementById('sugPaidText').textContent = sugPaidUntil
+			? t(same ? 'panel.grp.paid_until' : 'panel.grp.paid_lost', { date: formatDate(sugPaidUntil) }) : '';
+		document.getElementById('sugForeverRow').hidden = !sugPaidUntil || !same;
+	}
+
 	function renderGroupPreview() {
 		const body = document.getElementById('sugPreviewBody');
 		if (!body) return;
 		const sel = document.getElementById('sugGroupSelect');
 		const id = parseInt(sel.value) || 0;
+		renderPaidTime(id);
 		const g = id ? groupsList.find(x => Number(x.id) === id) : groupsList.find(x => Number(x.is_default) === 1);
 
 		if (sugPreviewRole === 'admin') {
@@ -424,52 +386,48 @@
 		if (!g) { body.innerHTML = `<p class="perm-preview-note">${esc(t('panel.grp.preview_none'))}</p>`; return; }
 
 		const staffOnly = permCatalog.staffOnly || [];
-		// The selected group is the account's plan/limit group. Staff-only grants come from
-		// the automatic Moderator system group, never from this assignment.
 		const effective = (g.permissions || []).filter(p => staffOnly.indexOf(p) < 0);
 
-		// Limits as labelled pairs rather than a run-on sentence, so each value is scannable.
-		const mf = mbToUnit(g.max_file_size_mb);
-		const quota = mbToUnit(g.storage_quota_mb);
 		const limitRows = [
 			[t('panel.grp.th_max_file'), Number(g.max_file_size_mb) > 0
-				? mf.val + ' ' + { MB: 'MiB', GB: 'GiB', TB: 'TiB' }[mf.unit] : t('panel.grp.system')],
+				? formatSize(g.max_file_size_mb * 1048576) : t('panel.grp.system')],
 			[t('panel.grp.th_files_session'), Number(g.max_files_per_session) > 0 ? g.max_files_per_session : '∞'],
 			[t('panel.grp.quota'), Number(g.storage_quota_mb) > 0
-				? quota.val + ' ' + { MB: 'MiB', GB: 'GiB', TB: 'TiB' }[quota.unit] : '∞'],
+				? formatSize(g.storage_quota_mb * 1048576) : '∞'],
 			[t('panel.grp.th_updown'), bwLabel(g.limit_upload) + ' / ' + bwLabel(g.limit_download)]
 		];
 		const limitsHtml = `<dl class="perm-preview-grid">${limitRows.map(([k, v]) =>
 			`<dt>${esc(k)}</dt><dd>${esc(String(v))}</dd>`).join('')}</dl>`;
 
-		// Browsing capabilities and the individual filters they unlock are separate ideas —
-		// listing them in one flat run made a filter look as significant as "see every file".
-		const filePerms = effective.filter(p => p.indexOf('files.') === 0);
-		const filterPerms = effective.filter(p => p.indexOf('filter.') === 0);
 		const list = (perms) => `<ul class="perm-preview-list">${perms.map(p =>
 			`<li><i class="fa-solid fa-check"></i> ${esc(permLabel(p))}</li>`).join('')}</ul>`;
 
-		let permsHtml = '';
-		if (!effective.length) {
-			permsHtml = `<p class="perm-preview-note">${esc(t('panel.grp.preview_none'))}</p>`;
-		} else {
-			if (filePerms.length) {
-				permsHtml += `<h5>${esc(t('panel.grp.perms_title'))}</h5>${list(filePerms)}`;
-			}
-			if (filterPerms.length) {
-				permsHtml += `<h5>${esc(t('panel.grp.filters_title'))}</h5>${list(filterPerms)}`;
-			}
-		}
+		const permsHtml = PERM_SECTIONS.map(([name, title]) => {
+			const granted = effective.filter(p => permCatalog[name] && permCatalog[name][p]);
+			return granted.length ? `<h5>${esc(t(title))}</h5>${list(granted)}` : '';
+		}).join('') || `<p class="perm-preview-note">${esc(t('panel.grp.preview_none'))}</p>`;
 
 		body.innerHTML = `<h5>${esc(t('panel.grp.preview_limits'))}</h5>${limitsHtml}${permsHtml}`;
 	}
 
-	async function confirmSetUserGroup() {
+	async function confirmSetUserGroup(confirmed = false) {
 		const userId = parseInt(document.getElementById('sugUserId').value);
-		const groupId = parseInt(document.getElementById('sugGroupSelect').value) || 0;
+		const chosen = document.getElementById('sugGroupSelect').value;
+		if (chosen === '') {
+			flashMessage('setUserGroupMessage', t('panel.grp.pick'), 'error');
+			return;
+		}
+		const groupId = parseInt(chosen) || 0;
+		const forever = sugPaidUntil > 0 && groupId === sugGroup && document.getElementById('sugForever').checked;
+		if (groupId === sugGroup && !forever) {
+			closeModal('setUserGroupModal');
+			return;
+		}
 		try {
-			const d = await FHApi.post('admin_set_user_group', { user_id: userId, group_id: groupId });
-			if (d.success) {
+			const d = await FHApi.post('admin_set_user_group', { user_id: userId, group_id: groupId, forever, confirmed: confirmed === true });
+			if (d.confirm) {
+				showConfirm(d.confirm.title, d.confirm.text, () => confirmSetUserGroup(true), { confirmLabel: d.confirm.button });
+			} else if (d.success) {
 				closeModal('setUserGroupModal');
 				showNotification(t('panel.grp.changed'), 'success');
 				refreshUsers();
@@ -481,20 +439,30 @@
 		}
 	}
 
-	/* ---- manage user: role / storage limit / password reset (Faza 2.2) ---- */
+	let muStorageShown = '';
+
 	async function openManageUser(userId) {
 		const u = window.FHPanelState.getUsers()
 			.find(x => Number(x.id) === Number(userId));
 		if (!u) return;
 		document.getElementById('muUserId').value = u.id;
 		document.getElementById('muUserName').textContent = u.username;
+		const terms = document.getElementById('muTerms');
+		terms.hidden = !u.terms_accepted_at;
+		terms.textContent = u.terms_accepted_at ? t('panel.mu.terms', { date: window.FHUtil.formatDate(u.terms_accepted_at) }) : '';
 		const roleSelect = document.getElementById('muRole');
 		roleSelect.value = u.role || 'user';
 		roleSelect.disabled = window.FHPanelState.isRootAdmin(u.id);
 		onManageRoleChange();
-		// storage_limit is stored in bytes; show MiB (0 = unlimited).
 		const mb = Math.round((Number(u.storage_limit) || 0) / (1024 * 1024));
-		document.getElementById('muStorage').value = mb > 0 ? mb : '';
+		muStorageShown = mb > 0 ? String(mb) : '';
+		document.getElementById('muStorage').value = muStorageShown;
+		const email = document.getElementById('muEmail');
+		email.value = '';
+		email.placeholder = u.email;
+		const waiting = document.getElementById('muEmailPending');
+		waiting.hidden = !u.pending_email;
+		waiting.textContent = u.pending_email ? t('panel.mu.email_pending', { email: u.pending_email }) : '';
 		document.getElementById('muPassword').value = '';
 		document.getElementById('muPassword2').value = '';
 		resetManageUserPasswordValidation();
@@ -503,7 +471,11 @@
 		showModal('manageUserModal');
 	}
 
-	async function saveManageUser() {
+	function saveManageUser() {
+		return window.FHUi.singleFlight('panel-user-save', saveManageUserNow);
+	}
+
+	async function saveManageUserNow() {
 		const userId = parseInt(document.getElementById('muUserId').value);
 		const role = document.getElementById('muRole').value;
 		const storageMb = document.getElementById('muStorage').value;
@@ -514,17 +486,26 @@
 			if (pw.length < minimum) { flashMessage('manageUserMessage', t('panel.mu.pw_short_configured', { min: minimum }), 'error'); return; }
 			if (pw !== pw2) { flashMessage('manageUserMessage', t('panel.mu.pw_mismatch'), 'error'); return; }
 		}
-		const body = {
-			user_id: userId,
-			role,
-			storage_limit_mb: storageMb === '' ? '' : (parseInt(storageMb) || 0)
-		};
+		const body = { user_id: userId, role };
+		if (storageMb !== muStorageShown) body.storage_limit_mb = parseInt(storageMb) || 0;
 		if (pw !== '') body.password = pw;
+		const email = document.getElementById('muEmail');
+		let said = t('panel.mu.saved');
 		try {
+			if (email.value.trim() !== '') {
+				const moved = await FHApi.post('admin_user_change_email', { user_id: userId, email: email.value.trim() });
+				if (!moved.success) {
+					flashMessage('manageUserMessage', moved.error || t('panel.mu.save_error'), 'error');
+					return;
+				}
+				said = moved.message;
+				email.value = '';
+			}
 			const d = await FHApi.post('admin_update_user', body);
 			if (d.success) {
-				flashMessage('manageUserMessage', t('panel.mu.saved'), 'success');
-				setTimeout(() => { closeModal('manageUserModal'); refreshUsers(); }, 900);
+				closeModal('manageUserModal');
+				showNotification(said, 'success');
+				refreshUsers();
 			} else {
 				flashMessage('manageUserMessage', d.error || t('panel.mu.save_error'), 'error');
 			}
@@ -542,7 +523,7 @@
 	}
 
 	window.FHPanelGroups = Object.freeze({
-		loadGroups, loadSettingsGroups, openGroupForm, saveGroup, deleteGroup,
+		loadGroups, openGroupForm, saveGroup, deleteGroup,
 		goGroupsPage, onPermToggle, onGroupRetentionToggle, openSetUserGroup,
 		confirmSetUserGroup, renderGroupPreview, openManageUser, saveManageUser,
 		onManageRoleChange

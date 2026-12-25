@@ -1,23 +1,14 @@
 <?php
-/**
- * PromoCodeRepository (runda 9) — discount codes for the built-in premium checkout.
- *
- * Deliberately percent-only: a percentage needs no currency. A code may apply to every paid
- * plan or one specific plan. The cap is 90% — a 100% code would mean a zero-amount provider
- * order, and "free by code" is what the admin grant action already does better.
- *
- * A code is *validated* at checkout but *redeemed* only at fulfilment: the payment can
- * still fail after the redirect, and a failed payment must not eat one of the code's uses.
- * Redemption is a guarded UPDATE, so two concurrent fulfilments cannot overspend the cap.
- */
+
 final class PromoCodeRepository
 {
+	private const MAX_PERCENT = 90;
+
 	private static function table(): string
 	{
 		return Database::table('promo_codes');
 	}
 
-	/** Uppercase, trimmed — the one canonical spelling, applied on both write and lookup. */
 	public static function normalize(string $code): string
 	{
 		return mb_strtoupper(trim($code));
@@ -60,12 +51,9 @@ final class PromoCodeRepository
 		}
 	}
 
-	/**
-	 * The row, but only while it is actually usable: enabled, not expired, uses left.
-	 * This is the question the checkout asks; the answer decides the charged amount.
-	 */
-	public static function validate(string $code, ?int $planId = null): ?array
+	public static function validate(string $code, ?int $planId = null, int $userId = 0, bool &$busy = false): ?array
 	{
+		$busy = false;
 		$row = self::findByCode($code);
 		if (!$row || empty($row['enabled'])) {
 			return null;
@@ -73,57 +61,45 @@ final class PromoCodeRepository
 		if (!empty($row['expires_at']) && (int) $row['expires_at'] < time()) {
 			return null;
 		}
-		if ((int) $row['max_uses'] > 0 && (int) $row['used_count'] >= (int) $row['max_uses']) {
-			return null;
-		}
 		if (($row['scope'] ?? 'all') === 'plan') {
 			$scopePlanId = (int) ($row['plan_id'] ?? 0);
-			// A deleted target plan leaves the code visibly scoped but unusable; it must never
-			// broaden silently to "all plans".
 			if ($scopePlanId <= 0 || ($planId !== null && $scopePlanId !== $planId)) {
 				return null;
 			}
 		}
+		$free = (int) $row['max_uses'] - (int) $row['used_count'];
+		if ((int) $row['max_uses'] > 0 && $free <= (int) $row['reserved_count'] - self::reservedBy((int) $row['id'], $userId)) {
+			$busy = $free > 0;
+			return null;
+		}
 		return $row;
 	}
 
-	/** What a validated code does to an amount. Never returns less than 1 minor unit. */
+	private static function reservedBy(int $promoId, int $userId): int
+	{
+		$pdo = Database::getInstance();
+		if (!$pdo || $userId <= 0) {
+			return 0;
+		}
+		try {
+			$stmt = $pdo->prepare(
+				"SELECT COUNT(*) FROM `" . Database::table('promo_reservations') . "` r
+				 JOIN `" . Database::table('payments') . "` p ON p.`ext_order_id` = r.`ext_order_id`
+				 WHERE r.`promo_id` = ? AND r.`status` = 'reserved' AND p.`user_id` = ?"
+			);
+			$stmt->execute([$promoId, $userId]);
+			return (int) $stmt->fetchColumn();
+		} catch (PDOException $e) {
+			return 0;
+		}
+	}
+
 	public static function discountedAmount(array $codeRow, int $amountMinor): int
 	{
-		$pct = max(1, min(90, (int) $codeRow['percent_off']));
+		$pct = max(1, min(self::MAX_PERCENT, (int) $codeRow['percent_off']));
 		return max(1, (int) round($amountMinor * (100 - $pct) / 100));
 	}
 
-	/**
-	 * Spend one use, atomically. The WHERE repeats the whole validity check so a code that
-	 * expired or filled up between checkout and fulfilment simply stops being counted —
-	 * the buyer keeps the discount (the order was priced already), the cap keeps its truth.
-	 */
-	public static function redeem(string $code): bool
-	{
-		$pdo = Database::getInstance();
-		$code = self::normalize($code);
-		if (!$pdo || $code === '') {
-			return false;
-		}
-		try {
-			$stmt = $pdo->prepare("UPDATE `" . self::table() . "`
-				SET `used_count` = `used_count` + 1
-				WHERE `code` = ? AND `enabled` = 1
-				AND (`max_uses` = 0 OR `used_count` < `max_uses`)");
-			$stmt->execute([$code]);
-			return $stmt->rowCount() > 0;
-		} catch (PDOException $e) {
-			return false;
-		}
-	}
-
-	/**
-	 * Reserve one use for a payment while the payment row is created.
-	 * The caller must own a transaction.
-	 *
-	 * @return array|null immutable promo facts stored with the payment
-	 */
 	public static function reserveForPayment(
 		PDO $pdo,
 		string $extOrderId,
@@ -184,7 +160,6 @@ final class PromoCodeRepository
 		}
 	}
 
-	/** Convert a checkout reservation into one used code inside fulfilment's transaction. */
 	public static function commitReservation(string $extOrderId): bool
 	{
 		$pdo = Database::getInstance();
@@ -206,10 +181,6 @@ final class PromoCodeRepository
 				return true;
 			}
 			if ($row['status'] === 'released') {
-				// The checkout was given up on (no answer for 72 hours) and its use handed back,
-				// but the buyer paid after all — a bank transfer can take that long. The price was
-				// frozen when the order was made, so the use is spent now, even past the cap:
-				// refusing would leave a paid order that can never be fulfilled.
 				$late = $pdo->prepare(
 					"UPDATE `" . self::table() . "` SET `used_count` = `used_count` + 1 WHERE `id` = ?"
 				);
@@ -248,7 +219,6 @@ final class PromoCodeRepository
 		}
 	}
 
-	/** Release an unpaid/canceled checkout's reserved use. Caller may own a transaction. */
 	public static function releaseReservation(string $extOrderId): bool
 	{
 		$pdo = Database::getInstance();
@@ -298,11 +268,7 @@ final class PromoCodeRepository
 		}
 	}
 
-	/**
-	 * Create or update a code from the admin form.
-	 *
-	 * @return array{success: bool, id?: int, error?: string}
-	 */
+	/** @return array{success: bool, id?: int, error?: string} */
 	public static function save(?int $id, array $data): array
 	{
 		$pdo = Database::getInstance();
@@ -325,11 +291,15 @@ final class PromoCodeRepository
 				return ['success' => false, 'error' => 'plan'];
 			}
 		}
+		$percent = filter_var($data['percent_off'] ?? null, FILTER_VALIDATE_INT);
+		if ($percent === false || $percent < 1 || $percent > self::MAX_PERCENT) {
+			return ['success' => false, 'error' => 'percent'];
+		}
 		$fields = [
 			'code' => $code,
 			'scope' => $scope,
 			'plan_id' => $planId > 0 ? $planId : null,
-			'percent_off' => max(1, min(90, (int) ($data['percent_off'] ?? 10))),
+			'percent_off' => $percent,
 			'max_uses' => max(0, (int) ($data['max_uses'] ?? 0)),
 			'expires_at' => !empty($data['expires_at']) ? (int) $data['expires_at'] : null,
 			'enabled' => !empty($data['enabled']) ? 1 : 0,
@@ -369,11 +339,6 @@ final class PromoCodeRepository
 		}
 	}
 
-	/**
-	 * Whether any checkout ever priced this code in. Its reservations are the record of those
-	 * orders (reserved, released or redeemed) and keep the code from being deleted, so such a
-	 * code can only be switched off.
-	 */
 	public static function wasUsed(int $id): bool
 	{
 		$pdo = Database::getInstance();

@@ -1,13 +1,5 @@
 <?php
-/**
- * Shared file-type icons (FontAwesome) + human labels — PHP side.
- *
- * Mirrors public/assets/js/file-icons.js for server-rendered pages (download,
- * collection). Maps by extension, then by MIME major type, then a generic file
- * icon; unknown types keep their MIME string as the label.
- */
 
-/** extension => [FontAwesome class, human label] */
 function fileIconMap(): array
 {
 	static $map = null;
@@ -58,7 +50,6 @@ function fileIconMap(): array
 	];
 }
 
-/** Resolve [icon class, label] for a filename + optional MIME. */
 function fileTypeInfo(string $name, string $mime = ''): array
 {
 	$map = fileIconMap();
@@ -75,52 +66,33 @@ function fileTypeInfo(string $name, string $mime = ''): array
 		if (isset($byMajor[$major])) {
 			return ['icon' => $byMajor[$major], 'label' => $mime];
 		}
-		return ['icon' => 'fa-file', 'label' => $mime]; // unknown ext → show the MIME
+		return ['icon' => 'fa-file', 'label' => $mime];
 	}
 	return ['icon' => 'fa-file', 'label' => $ext !== '' ? strtoupper($ext) : 'File'];
 }
 
-/** FontAwesome <i> for a file, with the human type as tooltip. */
 function fileIconHtml(string $name, string $mime = ''): string
 {
 	$info = fileTypeInfo($name, $mime);
 	return '<i class="fa-solid ' . $info['icon'] . '" title="' . htmlspecialchars($info['label'], ENT_QUOTES) . '" aria-hidden="true"></i>';
 }
 
-/** Human-readable type label (known short name, or the MIME string). */
 function fileTypeLabel(string $name, string $mime = ''): string
 {
 	return fileTypeInfo($name, $mime)['label'];
 }
 
-/**
- * A type label that fits in a small tile, plus the full one for the tooltip.
- *
- * Office formats have genuinely enormous MIME types —
- * `application/vnd.openxmlformats-officedocument.wordprocessingml.document` is 65 characters,
- * which no metadata card is going to hold. Widening the card to suit the worst case would make
- * every other card worse, so the display collapses instead:
- *
- *   - a known extension already has a short name in the icon map ("Word", "PNG") — use it;
- *   - an unknown but short MIME is informative as it stands — leave it alone;
- *   - an unknown long one falls back to the extension in caps, or failing that to the major
- *     type with an ellipsis, so it still says what *kind* of thing this is.
- *
- * The full MIME is always returned as well and belongs in `title`: nothing is hidden, it just
- * stops setting the width of the page.
- *
- * @return array{short: string, full: string}
- */
+/** @return array{short: string, full: string} */
 function fileTypeShort(string $name, string $mime = '', int $maxLen = 28): array
 {
 	$full = $mime !== '' ? $mime : fileTypeLabel($name, $mime);
 	$label = fileTypeLabel($name, $mime);
 
 	if ($label !== $mime && $label !== '') {
-		return ['short' => $label, 'full' => $full];   // a real name, e.g. "Word"
+		return ['short' => $label, 'full' => $full];
 	}
 	if (mb_strlen($label) <= $maxLen) {
-		return ['short' => $label, 'full' => $full];   // short enough to print as it is
+		return ['short' => $label, 'full' => $full];
 	}
 
 	$ext = ($dot = strrpos($name, '.')) !== false ? strtoupper(substr($name, $dot + 1)) : '';

@@ -1,3 +1,8 @@
+html,
+body {
+	overscroll-behavior-y: contain;
+}
+
 .container {
 	max-width: 700px;
 	margin: 0 auto;
@@ -6,9 +11,6 @@
 	z-index: 1;
 }
 
-/* The upload page is a single column and reads best narrow; a pricing table is a row of cards
-   and needs the width. One extra class rather than a second stylesheet, since everything else
-   about the two pages — header, background, footer — is identical. */
 .container.is-wide {
 	max-width: 1320px;
 }
@@ -40,8 +42,7 @@
 }
 
 .upload-card {
-	/* Solid "glass" look WITHOUT backdrop-filter — a large always-on blur over the
-	   animated orbs would force constant GPU compositing. Kept cheap on purpose. */
+	/* No backdrop-filter: a blur over the moving background keeps the graphics card busy. */
 	background:
 		linear-gradient(180deg, rgba(255, 255, 255, 0.03), transparent 120px),
 		var(--bg-card);
@@ -73,7 +74,7 @@
 .upload-header h2 svg {
 	width: 18px;
 	height: 18px;
-	color: var(--accent);
+	color: var(--accent-text);
 }
 
 .upload-header span {
@@ -112,7 +113,6 @@
 	transform: scale(1.005);
 }
 
-/* Keyboard users reach the zone through its "browse" button; show where focus is. */
 .drop-zone:focus-within {
 	border-color: var(--accent);
 }
@@ -127,7 +127,7 @@
 
 .drop-zone:hover .drop-zone-icon,
 .drop-zone.dragover .drop-zone-icon {
-	color: var(--accent);
+	color: var(--accent-text);
 	transform: translateY(-4px) scale(1.06);
 }
 
@@ -136,13 +136,49 @@
 	font-size: 0.95rem;
 }
 
-/* "browse" is a real button (keyboard reachable) dressed as an inline link. */
+.drop-zone-more {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 4px 18px;
+	margin-top: 8px;
+	color: var(--text-muted);
+	font-size: 0.82rem;
+}
+
+@media (hover: none) {
+	.drop-zone-more {
+		display: none;
+	}
+}
+
+.prompt-row {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: center;
+	gap: 10px 14px;
+}
+
+.prompt-row button {
+	flex: none;
+	margin: 0;
+}
+
+.prompt-row p {
+	flex: 1 1 200px;
+	min-width: 0;
+	margin: 0;
+	overflow-wrap: anywhere;
+	text-align: left;
+}
+
 .drop-zone-browse {
 	background: none;
 	border: 0;
 	padding: 0;
 	font: inherit;
-	color: var(--accent);
+	color: var(--accent-text);
 	font-weight: 600;
 	cursor: pointer;
 }
@@ -191,8 +227,63 @@
 	background: var(--accent-hover);
 }
 
+.queue-bar {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: 8px;
+	margin-top: 16px;
+}
+
+.queue-text {
+	flex: 1 1 auto;
+	font-size: 0.88rem;
+	font-weight: 500;
+	color: var(--text-secondary);
+}
+
+.queue-btn {
+	display: inline-flex;
+	align-items: center;
+	gap: 7px;
+	padding: 7px 12px;
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	background: var(--bg-secondary);
+	color: var(--text);
+	font-size: 0.82rem;
+	font-weight: 500;
+	cursor: pointer;
+	transition: border-color 0.2s, color 0.2s;
+}
+
+.queue-btn:hover {
+	border-color: var(--accent);
+	color: var(--accent-text);
+}
+
 .file-list {
 	margin-top: 16px;
+}
+
+.queue-bar + .file-list {
+	margin-top: 10px;
+}
+
+.file-list.is-long {
+	display: flex;
+	flex-direction: column;
+	max-height: min(62vh, 560px);
+	overflow-y: auto;
+	overscroll-behavior: contain;
+}
+
+.file-list.is-long .file-item {
+	flex: none;
+}
+
+.file-list.is-long .file-item.success {
+	order: 1;
 }
 
 .file-item {
@@ -286,7 +377,7 @@
 
 .file-icon i,
 .result-icon i {
-	color: var(--accent);
+	color: var(--accent-text);
 }
 
 .file-info {
@@ -307,7 +398,9 @@
 	font-size: 0.8rem;
 	color: var(--text-muted);
 	display: flex;
-	gap: 8px;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 4px 6px;
 }
 
 .file-status {
@@ -338,6 +431,22 @@
 
 .file-item.success .file-status-main {
 	color: var(--success);
+}
+
+.file-retry {
+	padding: 0;
+	border: 0;
+	background: none;
+	color: var(--text-secondary);
+	font: inherit;
+	text-align: inherit;
+	text-decoration: underline;
+	text-underline-offset: 2px;
+	cursor: pointer;
+}
+
+.file-retry:hover {
+	color: var(--text);
 }
 
 .file-actions {
@@ -372,9 +481,19 @@
 	color: var(--danger);
 }
 
-.file-btn svg {
-	width: 16px;
-	height: 16px;
+.file-btn.is-armed,
+.file-btn.is-armed:hover,
+.result-btn.is-armed,
+.result-btn.is-armed:hover {
+	width: auto;
+	gap: 7px;
+	padding: 0 12px;
+	background: var(--danger);
+	border-color: var(--danger);
+	color: #fff;
+	font-size: 0.8rem;
+	font-weight: 600;
+	white-space: nowrap;
 }
 
 .results {
@@ -383,7 +502,6 @@
 	border-radius: 16px;
 	padding: 20px;
 	display: none;
-	animation: fadeIn 0.3s;
 }
 
 .results.show {
@@ -395,10 +513,12 @@
 	display: flex;
 	justify-content: space-between;
 	align-items: center;
+	gap: 12px 16px;
 	margin-bottom: 16px;
 }
 
-.results-header h3 {
+.results-header h2 {
+	flex: none;
 	font-size: 1rem;
 	font-weight: 600;
 	display: flex;
@@ -406,7 +526,7 @@
 	gap: 8px;
 }
 
-.results-header h3 svg {
+.results-header h2 svg {
 	width: 18px;
 	height: 18px;
 	color: var(--success);
@@ -422,21 +542,21 @@
 	font-weight: 500;
 	cursor: pointer;
 	transition: filter 0.2s, background-color 0.2s, border-color 0.2s, color 0.2s;
-	display: none;
+	display: inline-flex;
+	align-items: center;
+	gap: 7px;
 }
 
 .copy-all:hover {
 	filter: brightness(1.1);
 }
 
-/* "Copy all" and "Create collection" were 31px high for a finger. */
 @media (pointer: coarse) {
 	.copy-all {
 		min-height: 40px;
 	}
 }
 
-/* C1: "Create collection" sits next to "Copy all"; styled as a secondary action. */
 .results-actions {
 	display: flex;
 	gap: 10px;
@@ -445,19 +565,23 @@
 	justify-content: flex-end;
 }
 
-#createCollectionHome {
+.copy-all.is-secondary {
 	background: var(--bg-secondary);
 	color: var(--text);
 	border: 1px solid var(--border);
-	display: inline-flex;
-	align-items: center;
-	gap: 7px;
 }
 
-#createCollectionHome:hover {
+.copy-all.is-secondary:hover {
 	filter: none;
 	border-color: var(--accent);
-	color: var(--accent);
+	color: var(--accent-text);
+}
+
+.copy-all.is-armed,
+.copy-all.is-armed:hover {
+	background: var(--danger);
+	border-color: var(--danger);
+	color: #fff;
 }
 
 .result-item {
@@ -469,7 +593,6 @@
 }
 
 .result-item:hover {
-	border-color: color-mix(in srgb, var(--accent) 40%, var(--border));
 	box-shadow: 0 8px 24px -12px rgba(99, 102, 241, 0.4);
 }
 
@@ -494,10 +617,9 @@
 	display: flex;
 	align-items: center;
 	justify-content: center;
-	background: var(--surface-2, rgba(255, 255, 255, 0.04));
+	background: rgba(255, 255, 255, 0.04);
 }
 
-/* Server thumbnail over the emoji; removed on error (JS), revealing the emoji beneath. */
 .result-thumb {
 	position: absolute;
 	inset: 0;
@@ -555,9 +677,9 @@
 	transform: translateY(-1px);
 }
 
-.result-btn svg {
-	width: 16px;
-	height: 16px;
+.result-btn.danger:hover {
+	background: var(--danger);
+	border-color: var(--danger);
 }
 
 .result-token {
@@ -586,6 +708,7 @@
 }
 
 .token-input {
+	min-width: 0;
 	flex: 1;
 	background: var(--bg-card);
 	border: 1px solid var(--border);
@@ -613,54 +736,6 @@
 	color: white;
 }
 
-.toast {
-	position: fixed;
-	bottom: 24px;
-	left: 50%;
-	transform: translateX(-50%) translateY(100px);
-	background: var(--bg-card);
-	border: 1px solid var(--success);
-	color: var(--text);
-	padding: 12px 20px;
-	border-radius: 10px;
-	font-size: 0.9rem;
-	z-index: 1000;
-	transition: transform 0.3s;
-	display: flex;
-	align-items: center;
-	gap: 10px;
-}
-
-.toast.show {
-	transform: translateX(-50%) translateY(0);
-}
-
-.toast svg {
-	color: var(--success);
-}
-
-.captcha-overlay {
-	position: fixed;
-	inset: 0;
-	background: rgba(0, 0, 0, 0.8);
-	backdrop-filter: blur(12px) saturate(120%);
-	-webkit-backdrop-filter: blur(12px) saturate(120%);
-	display: none;
-	/* Raised toward the top on desktop (LinkedIn pattern); centered on mobile below. */
-	align-items: flex-start;
-	justify-content: center;
-	overflow-y: auto;
-	padding: 6vh 16px 24px;
-	z-index: 1000;
-}
-
-.captcha-overlay.show {
-	display: flex;
-}
-
-/* The password overlay carries the four-item requirement checklist, which does not fit on one
-   line at the 400px default — "Special character" / "Znak specjalny" dropped to a second row.
-   Widen just this box rather than every .captcha-box (the captcha widget itself is narrow). */
 .pw-box {
 	max-width: 480px;
 	width: 100%;
@@ -679,92 +754,67 @@
 		flex-wrap: wrap;
 	}
 
-	/* Beside the 44px icon and its 12px gap; anything wider wraps the name under the icon. */
 	.result-info {
 		flex-basis: calc(100% - 56px);
 	}
 
 	.result-actions {
 		flex-basis: 100%;
+		flex-wrap: wrap;
 		justify-content: flex-end;
 		margin-top: 8px;
 	}
 
+	.results-header {
+		flex-direction: column;
+		align-items: stretch;
+		gap: 12px;
+	}
+
+	.copy-all {
+		flex: 1 1 calc(50% - 5px);
+		justify-content: center;
+	}
+
 	.file-btn {
-		width: 36px;
-		height: 36px;
+		width: 40px;
+		height: 40px;
 	}
 
-	/* Overlays are centred on phones (raised only on desktop). Auto margins rather than
-	   align-items:center: a dialog taller than the screen (keyboard open) keeps its top
-	   reachable instead of overflowing above the scroll origin. */
-	.captcha-overlay {
-		padding: 16px;
-	}
-
-	.captcha-overlay > * {
-		margin-block: auto;
+	.file-actions {
+		gap: 12px;
 	}
 }
 
-/* Narrow phones: the queue row cannot hold icon, name, a two-line status and the remove
-   button side by side (the name was cut to a few letters), so the status and the button move
-   to a second line under the name. */
 @media (max-width: 480px) {
 	.file-item {
 		flex-wrap: wrap;
-		row-gap: 6px;
-	}
-
-	.file-info {
-		flex: 1 1 calc(100% - 48px);
+		row-gap: 4px;
 	}
 
 	.file-status {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: baseline;
-		gap: 8px;
-		flex: 1 1 0;
-		min-width: 0;
-		margin-left: 48px;
+		gap: 0 8px;
+		order: 1;
+		flex: 1 0 100%;
+		padding-left: 48px;
 		text-align: left;
+	}
+
+	.queue-btn {
+		flex: 1 1 auto;
+		justify-content: center;
 	}
 }
 
-/* QR modal. The collection-created view shows four actions (Open / Copy / Edit / Close); at the
-   400px default the last one wrapped onto its own line, so give this box more room too. */
 .qr-box {
 	text-align: center;
 	max-width: 480px;
 	width: 100%;
 }
 
-.qr-holder {
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	background: #fff;
-	border-radius: 16px;
-	padding: 16px;
-	margin: 16px auto 12px;
-	width: fit-content;
-	box-shadow: 0 10px 30px -10px rgba(0, 0, 0, 0.5);
-}
-
-.qr-holder img {
-	display: block;
-	border-radius: 4px;
-}
-
-.qr-link {
-	font-size: 0.8rem;
-	color: var(--text-muted);
-	word-break: break-all;
-	max-width: 360px;
-	margin: 0 auto;
-}
-
-/* Per-file password modal (opened from the upload result) */
 .pw-set-input {
 	width: 100%;
 	padding: 12px 14px;
@@ -789,7 +839,6 @@
 	border-color: var(--danger);
 }
 
-/* Password-strength UI inside the per-file password modal (matches account/panel) */
 .captcha-box .pwd-meter {
 	margin-top: 0;
 }
@@ -803,8 +852,6 @@
 	text-align: center;
 }
 
-/* The input above already carries a 12px bottom margin, so drop the extra top gap
-   and instead separate the match message from the action buttons below it. */
 .captcha-box .field-status.show {
 	margin-top: 0;
 	margin-bottom: 14px;
@@ -833,9 +880,8 @@
 	background: transparent;
 }
 
-/* Padlock button highlighted when the file already has a password */
 .result-btn.has-pw {
-	color: var(--accent);
+	color: var(--accent-text);
 	border-color: var(--accent);
 }
 
@@ -843,44 +889,6 @@
 	color: #fff;
 }
 
-/* Anchored "Skopiowano" tooltip (positioned above the clicked button in JS) */
-.copy-tip {
-	position: fixed;
-	z-index: 3000;
-	pointer-events: none;
-	background: var(--bg-card, rgba(17, 17, 19, 0.97));
-	color: var(--text);
-	border: 1px solid var(--border);
-	border-radius: 8px;
-	padding: 6px 12px;
-	font-size: 0.82rem;
-	font-weight: 500;
-	white-space: nowrap;
-	box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
-	opacity: 0;
-	transform: translateY(4px);
-	transition: opacity 0.15s ease, transform 0.15s ease;
-}
-
-.copy-tip.show {
-	opacity: 1;
-	transform: translateY(0);
-}
-
-.copy-tip::after {
-	content: "";
-	position: absolute;
-	left: 50%;
-	top: 100%;
-	transform: translateX(-50%);
-	border: 5px solid transparent;
-	border-top-color: var(--border);
-}
-
-/* Collection form on the upload page. Wider than the other overlays (.captcha-box caps at
-   400px, which squeezed the two-up row until the number fields were unreadable) and
-   left-aligned with real labels, so it reads like the panel's collection modal rather than a
-   column of bare placeholders. */
 .coll-box {
 	max-width: 520px;
 	width: 100%;
@@ -909,9 +917,6 @@
 }
 .coll-check input { width: 17px; height: 17px; accent-color: var(--accent); flex-shrink: 0; }
 .coll-onetime-icon { color: #f97316; }
-/* The select needs the same treatment as the text inputs, plus room for the arrow. */
-/* pt 1: per-file password prompts inside the collection form, for installs that do not exempt
-   files uploaded in the current session. */
 .coll-locked {
 	background: var(--bg-secondary);
 	border: 1px solid var(--border);
@@ -930,9 +935,8 @@
 	margin: 0 0 10px;
 	text-align: left;
 }
-.coll-locked .coll-field:last-child { margin-bottom: 0; }
+.coll-locked .form-group:last-child { margin-bottom: 0; }
 
-/* Collection-created dialog: the subtitle turns into a warning when files were left out. */
 .qr-warn {
 	color: var(--danger) !important;
 	overflow-wrap: anywhere;
@@ -947,11 +951,6 @@
 	padding-right: 38px;
 	cursor: pointer;
 }
-/* "Apply to all" line inside the password overlay.
-   Spacing was lopsided: the collapsed .field-status above still contributes its 6px
-   margin-top, which stacked with the repeat field's 12px and this row's own 10px into a
-   ~28px gap, while only 4px separated it from the buttons — so it read as part of the button
-   group rather than of the form. Zero the collapsed status margin and even the two sides out. */
 .captcha-box .field-status:not(.show) {
 	margin-top: 0;
 }
@@ -961,429 +960,6 @@
 	font-size: 0.86rem;
 }
 
-/* Actions under the QR overlay. The collection-created view offers the same set as a
-   collection row in My Files (open / copy / edit); the per-file view hides Edit. */
-.qr-actions,
-.captcha-actions {
-	display: flex;
-	flex-wrap: wrap;
-	gap: 8px;
-	justify-content: center;
-	margin-top: 18px;
-}
-.qr-actions .btn,
-.captcha-actions .btn {
-	padding: 9px 16px;
-	font-size: 0.85rem;
-}
-
-/* ------------------------------------------------------------------ *
- * Premium plans (pt 9) — the public plans page and the upload-page teaser.
- * ------------------------------------------------------------------ */
-.premium-intro,
-.premium-footer {
-	max-width: 780px;
-	margin: 0 auto 28px;
-	color: var(--text-secondary);
-	line-height: 1.7;
-}
-
-.premium-footer {
-	margin-top: 32px;
-	font-size: 0.9rem;
-}
-
-.premium-empty {
-	text-align: center;
-	color: var(--text-muted);
-	padding: 40px 0;
-}
-
-/* Promo code box (runda 9): one field under the plan grid, rewrites the checkout links. */
-.plan-checkout-form {
-	display: block;
-	width: 100%;
-	margin: 0;
-}
-
-.plan-checkout-form .btn {
-	font: inherit;
-	cursor: pointer;
-}
-
-.promo-box {
-	max-width: 420px;
-	margin: 26px auto 0;
-	padding: 16px 18px;
-	background: var(--bg-card);
-	border: 1px solid var(--border);
-	border-radius: 12px;
-	text-align: center;
-}
-.promo-box label { display: block; margin-bottom: 10px; color: var(--text-secondary); font-weight: 600; }
-.promo-box label i { color: var(--accent); margin-right: 6px; }
-.promo-row { display: flex; gap: 8px; }
-.promo-row input {
-	flex: 1;
-	min-width: 0;
-	padding: 10px 12px;
-	border: 1px solid var(--border);
-	border-radius: 8px;
-	background: var(--bg-secondary);
-	color: var(--text);
-	font: inherit;
-	text-transform: uppercase;
-}
-.promo-box small { display: block; margin-top: 8px; min-height: 1em; }
-
-/* pt 10: the built-in checkout's one line back to the buyer — a refusal on the way out, or
-   "we have your order, the confirmation is on its way" on the way back. Tinted from the
-   semantic colour so the three states read at a glance in either theme. */
-.premium-notice {
-	display: flex;
-	align-items: flex-start;
-	gap: 10px;
-	max-width: 780px;
-	margin: 0 auto 24px;
-	padding: 14px 16px;
-	border-radius: 12px;
-	line-height: 1.6;
-	font-size: 0.93rem;
-	border: 1px solid;
-}
-
-.premium-notice.is-error {
-	background: color-mix(in srgb, var(--danger) 12%, transparent);
-	border-color: color-mix(in srgb, var(--danger) 40%, transparent);
-	color: var(--text);
-}
-
-.premium-notice.is-success {
-	background: color-mix(in srgb, var(--success) 12%, transparent);
-	border-color: color-mix(in srgb, var(--success) 40%, transparent);
-	color: var(--text);
-}
-
-.premium-notice.is-info {
-	background: color-mix(in srgb, var(--accent) 12%, transparent);
-	border-color: color-mix(in srgb, var(--accent) 40%, transparent);
-	color: var(--text);
-}
-
-.premium-notice.is-error i { color: var(--danger); }
-.premium-notice.is-success i { color: var(--success); }
-.premium-notice.is-info i { color: var(--accent); }
-
-/**
- * Cards keep a fixed comfortable width and wrap, rather than being placed by a grid.
- *
- * A grid with `auto-fit` gives every row the same number of columns, so a fifth plan leaves
- * three cards on one line and two stretched oddly on the next. Wrapping flex items centre
- * whatever is left over, which is what a pricing page wants: four across, then two centred
- * underneath. `align-items: stretch` keeps every card in a row the same height, so the prices
- * and buttons line up.
- */
-.plan-grid {
-	display: flex;
-	flex-wrap: wrap;
-	justify-content: center;
-	align-items: stretch;
-	gap: 22px;
-	margin-bottom: 20px;
-	margin-left: auto;
-	margin-right: auto;
-}
-
-/**
- * Don't leave a single card stranded on its own line.
- *
- * With a 1320px container four cards fit per row, which is right up to the moment the count is
- * five: 4 + 1 puts one card alone under a full row and reads like a mistake. Capping the row at
- * three turns that into 3 + 2, which looks deliberate. The same arithmetic makes nine wrap
- * 3 + 3 + 3 instead of 4 + 4 + 1.
- *
- * Only the counts that would actually strand a card are touched — six is 3 + 3 either way,
- * seven is 4 + 3, eight is 4 + 4, and all of those are fine as they are.
- */
-.plan-grid:has(.plan-card:nth-child(5)):not(:has(.plan-card:nth-child(6))),
-.plan-grid:has(.plan-card:nth-child(9)):not(:has(.plan-card:nth-child(10))) {
-	max-width: 1000px;
-}
-
-.plan-card {
-	position: relative;
-	display: flex;
-	flex-direction: column;
-	flex: 0 1 300px;
-	max-width: 310px;
-	background: var(--bg-card);
-	border: 1px solid var(--border);
-	border-radius: 20px;
-	padding: 28px 22px 24px;
-	transition: transform 0.25s ease, box-shadow 0.25s ease, border-color 0.25s ease;
-}
-
-.plan-card:hover {
-	transform: translateY(-4px);
-	border-color: color-mix(in srgb, var(--accent) 30%, var(--border));
-	box-shadow: 0 20px 40px -15px rgba(0, 0, 0, 0.5);
-}
-
-@media (prefers-reduced-motion: reduce) {
-	.plan-card,
-	.plan-card:hover {
-		transition: none;
-		transform: none;
-	}
-}
-
-@media (max-width: 640px) {
-	.plan-card {
-		max-width: 100%;
-	}
-}
-
-/* The featured plan is lifted rather than recoloured, so it still reads in both themes. */
-.plan-card.is-featured {
-	border-color: var(--accent);
-	box-shadow: 0 16px 40px -22px var(--accent);
-}
-
-/* pt 6: the plan you are actually on. A green border alone was easy to miss on a page whose
-   whole job is to draw the eye to the *other* cards, so the owned one gets a tint and a label
-   as well — and keeps its button, because the thing you do with your own plan is renew it. */
-.plan-card.is-owned {
-	border-color: var(--success);
-	background: linear-gradient(180deg, color-mix(in srgb, var(--success) 9%, transparent), transparent 55%), var(--bg-card);
-	box-shadow: 0 16px 40px -24px var(--success);
-}
-
-/**
- * The badges sit in one row straddling the top border, rather than as two independent absolute
- * boxes.
- *
- * As separate elements they collided the moment a card had both — the operator's own badge on
- * the left and "Twój plan" on the right — because neither knew about the other. A flex row with
- * `justify-content: space-between` gives each an end of the card and lets a long badge push
- * instead of overlap.
- */
-.plan-badges {
-	position: absolute;
-	top: -11px;
-	left: 16px;
-	right: 16px;
-	display: flex;
-	justify-content: space-between;
-	gap: 6px;
-	pointer-events: none;
-	z-index: 2;
-}
-
-.plan-badge-item {
-	font-size: 0.72rem;
-	font-weight: 600;
-	letter-spacing: 0.3px;
-	padding: 4px 10px;
-	border-radius: 999px;
-	white-space: nowrap;
-	box-shadow: 0 4px 10px rgba(0, 0, 0, 0.3);
-}
-
-.plan-badge-item.accent { background: var(--accent); color: #fff; }
-/* `margin-left: auto` so it stays at the right edge even when it is the only badge there. */
-.plan-badge-item.success { background: var(--success); color: #fff; margin-left: auto; }
-
-/**
- * The renew button and the "active until …" line stack rather than fight for one row.
- *
- * `min-height` is what makes the footers line up across cards: one card ends in a button, its
- * neighbour in a single line of text, and without a floor the text-only card was ~20px shorter,
- * so the bottom edges of the ledgers above them did not agree. 46px is a `.btn` — 0.9rem line
- * plus its 12px padding — so the floor is exactly "one button tall".
- */
-.plan-cta {
-	display: flex;
-	flex-direction: column;
-	align-items: stretch;
-	justify-content: center;
-	gap: 10px;
-	margin-top: 14px;
-	min-height: 46px;
-}
-
-/**
- * A card with no limits ledger has nothing else to push the button down, so the button takes
- * the job — which is why this deliberately overrides the 14px above with `auto`: the two are
- * doing different jobs. `auto` puts the button on the floor of the card so the CTAs of a short
- * and a tall card line up; the padding then guarantees the gap, because an auto margin
- * collapses to nothing the moment a card is full and on the tallest card in a row the button
- * ended up jammed against the last feature.
- */
-.plan-card:not(:has(.plan-limits)) .plan-cta {
-	margin-top: auto;
-	padding-top: 14px;
-}
-
-.plan-card h3 {
-	font-size: 1.15rem;
-	margin: 0 0 10px;
-}
-
-.plan-price {
-	display: flex;
-	align-items: baseline;
-	gap: 6px;
-	margin-bottom: 16px;
-}
-
-.plan-price strong {
-	font-size: 1.7rem;
-	line-height: 1.1;
-}
-
-.plan-price span {
-	color: var(--text-muted);
-	font-size: 0.85rem;
-}
-
-.plan-desc {
-	color: var(--text-secondary);
-	font-size: 0.9rem;
-	line-height: 1.6;
-	margin-bottom: 14px;
-}
-
-/* The bottom margin is the *minimum* gap before whatever follows: the limits ledger is pinned
-   to the bottom of the card, so on the tallest card in a row its auto margin collapses to
-   nothing and this is the only thing keeping the separator off the last feature. */
-.plan-features {
-	list-style: none;
-	padding: 0;
-	margin: 0 0 26px;
-	display: flex;
-	flex-direction: column;
-	gap: 8px;
-	font-size: 0.9rem;
-	color: var(--text-secondary);
-}
-
-.plan-features li {
-	display: flex;
-	align-items: flex-start;
-	gap: 9px;
-}
-
-.plan-features i {
-	color: var(--success);
-	margin-top: 3px;
-	flex-shrink: 0;
-}
-
-/* The group's actual limits, as a label/value ledger rather than more ticked bullets: these
-   are numbers to compare across cards, and a column of them lines up between cards where a
-   sentence would not. */
-/* Pinned to the bottom of the card (`margin-top: auto`), so the ledgers of three cards sit on
-   one line however much prose each of them carries above. The padding is above the rule rather
-   than below it, so a full card cannot end up with its separator touching the last feature. */
-.plan-limits {
-	margin: 0;
-	margin-top: auto;
-	padding: 18px 0 0;
-	border-top: 1px solid var(--border);
-	display: flex;
-	flex-direction: column;
-	gap: 9px;
-	font-size: 0.88rem;
-}
-
-.plan-limit {
-	display: flex;
-	align-items: baseline;
-	justify-content: space-between;
-	gap: 12px;
-}
-
-.plan-limit dt {
-	display: flex;
-	align-items: baseline;
-	gap: 8px;
-	color: var(--text-secondary);
-	min-width: 0;
-}
-
-.plan-limit dt i {
-	color: var(--text-muted);
-	width: 14px;
-	text-align: center;
-	flex-shrink: 0;
-}
-
-.plan-limit dd {
-	margin: 0;
-	font-weight: 600;
-	text-align: right;
-	white-space: nowrap;
-}
-
-/* The two showcase kinds are not offers, so they do not compete for attention with the cards
-   that are: no accent border, and a quieter surface. */
-.plan-card.is-free,
-.plan-card.is-guest {
-	background: color-mix(in srgb, var(--bg-card) 92%, transparent);
-}
-
-.plan-card.is-guest .plan-price strong {
-	color: var(--text-secondary);
-}
-
-/* The bottom-pinning that used to live here has moved up to the main `.plan-cta` block, where
-   it now applies only to cards without a limits ledger. Left here it overrode that block
-   wholesale — later in the file, same specificity — so every card got `auto` and the 14px gap
-   above the button never happened. */
-.plan-cta .btn {
-	width: 100%;
-	justify-content: center;
-}
-
-/* Same box as a `.btn`, so a card whose footer is a sentence is exactly as tall as one whose
-   footer is a button. */
-.plan-owned {
-	display: flex;
-	align-items: center;
-	justify-content: center;
-	gap: 8px;
-	color: var(--success);
-	font-size: 0.9rem;
-	font-weight: 500;
-	padding: 12px 20px;
-	box-sizing: border-box;
-}
-
-/* "This tier exists, it just isn't yours right now" — a statement of fact, not a tick. */
-.plan-owned-muted {
-	color: var(--text-muted);
-	font-weight: 400;
-}
-
-/* Rendered Markdown, shared by the intro/footer copy and the per-plan descriptions. */
-.md-body h2, .md-body h3, .md-body h4 { margin: 18px 0 8px; }
-.md-body p { margin: 0 0 10px; }
-.md-body ul, .md-body ol { margin: 0 0 10px; padding-left: 22px; }
-.md-body li { margin-bottom: 4px; }
-.md-body code {
-	background: var(--bg-secondary);
-	border-radius: 4px;
-	padding: 1px 5px;
-	font-size: 0.88em;
-}
-.md-body a { color: var(--accent); }
-.md-body hr { border: 0; border-top: 1px solid var(--border); margin: 16px 0; }
-
-/* Upload-page teaser: one line linking to the full page, not a second pricing table. */
-/* The teaser sits under whatever the page last showed. `.upload-card` carries a bottom margin
-   so it looked fine there, but the results panel does not — and once an upload finished, the
-   teaser was glued to it. Its own top margin covers both cases: between two block siblings it
-   collapses with the card's 24px instead of adding to it, so the gap is the same either way. */
 .premium-teaser {
 	display: flex;
 	align-items: center;
@@ -1404,8 +980,282 @@
 	transform: translateY(-1px);
 }
 
-.premium-teaser > i:first-child { color: var(--accent); font-size: 1.2rem; }
+.premium-teaser > i:first-child { color: var(--accent-text); font-size: 1.2rem; }
 .premium-teaser > i:last-child { color: var(--text-muted); margin-left: auto; }
 .premium-teaser span { display: flex; flex-direction: column; gap: 2px; }
 .premium-teaser strong { font-size: 0.95rem; }
 .premium-teaser small { color: var(--text-muted); font-size: 0.83rem; }
+
+.upload-options {
+	margin-top: 14px;
+	border: 1px solid var(--border);
+	border-radius: 12px;
+	background: var(--bg-secondary);
+}
+
+.upload-options summary,
+.recent-uploads summary {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px 10px;
+	position: relative;
+	padding: 12px 42px 12px 14px;
+	color: var(--text-secondary);
+	font-size: 0.9rem;
+	cursor: pointer;
+	list-style: none;
+}
+
+.upload-options summary::-webkit-details-marker,
+.recent-uploads summary::-webkit-details-marker {
+	display: none;
+}
+
+.upload-options summary::after,
+.recent-uploads summary::after {
+	content: "";
+	position: absolute;
+	top: 15px;
+	right: 18px;
+	width: 8px;
+	height: 8px;
+	border: solid currentColor;
+	border-width: 0 2px 2px 0;
+	transform: rotate(45deg);
+	transition: transform 0.15s;
+}
+
+.upload-options[open] summary::after,
+.recent-uploads[open] summary::after {
+	top: 20px;
+	transform: rotate(-135deg);
+}
+
+.upload-options-title i,
+.recent-title i {
+	margin-right: 4px;
+	color: var(--accent-text);
+}
+
+.upload-options .coll-check {
+	margin: 0;
+}
+
+.upload-options-set,
+.result-options {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.result-options {
+	margin-top: 6px;
+}
+
+.option-chip {
+	display: inline-flex;
+	align-items: center;
+	gap: 5px;
+	padding: 2px 9px;
+	border: 1px solid var(--border);
+	border-radius: 999px;
+	background: var(--bg-card);
+	max-width: 100%;
+	color: var(--text-secondary);
+	font-size: 0.75rem;
+	white-space: nowrap;
+}
+
+.option-chip span {
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+.upload-options-body {
+	display: grid;
+	grid-template-columns: 1fr 1fr;
+	gap: 14px;
+	padding: 2px 14px 14px;
+}
+
+.upload-option {
+	min-width: 0;
+}
+
+.upload-option.is-wide {
+	grid-column: 1 / -1;
+}
+
+.upload-option label {
+	display: block;
+	margin-bottom: 6px;
+	font-size: 0.85rem;
+	font-weight: 500;
+}
+
+.upload-options-body small {
+	color: var(--text-muted);
+	font-size: 0.78rem;
+	line-height: 1.45;
+}
+
+.upload-options-body small.error {
+	color: var(--danger);
+}
+
+.upload-option-password {
+	display: flex;
+	gap: 8px;
+	margin-bottom: 6px;
+}
+
+.upload-option-password .auth-input {
+	flex: 1;
+	min-width: 0;
+}
+
+@media (max-width: 480px) {
+	.upload-options-body {
+		grid-template-columns: 1fr;
+	}
+
+	.file-meta .option-chip {
+		padding: 3px 6px;
+	}
+
+	.file-meta .option-chip span {
+		position: absolute;
+		width: 1px;
+		height: 1px;
+		overflow: hidden;
+		clip-path: inset(50%);
+	}
+}
+
+.recent-uploads {
+	margin-top: 20px;
+	border: 1px solid var(--border);
+	border-radius: 16px;
+	background: var(--bg-card);
+}
+
+.recent-uploads summary {
+	padding: 16px 46px 16px 20px;
+}
+
+.recent-uploads summary::after {
+	top: 19px;
+	right: 22px;
+}
+
+.recent-uploads[open] summary::after {
+	top: 24px;
+}
+
+.recent-title {
+	color: var(--text);
+	font-weight: 600;
+}
+
+.recent-body {
+	padding: 0 20px 16px;
+}
+
+.recent-item {
+	display: flex;
+	align-items: center;
+	gap: 12px;
+	padding: 12px 0;
+	border-top: 1px solid var(--border);
+}
+
+.recent-item .result-info {
+	flex: 1 1 0;
+}
+
+.recent-item .result-actions {
+	flex: none;
+	width: auto;
+}
+
+a.result-name {
+	display: block;
+	color: var(--text);
+	text-decoration: none;
+}
+
+a.result-name:hover {
+	color: var(--accent-text);
+	text-decoration: underline;
+}
+
+.recent-foot {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 10px 16px;
+	padding-top: 14px;
+	border-top: 1px solid var(--border);
+}
+
+.recent-foot small {
+	flex: 1 1 220px;
+	color: var(--text-muted);
+	font-size: 0.78rem;
+	line-height: 1.45;
+}
+
+.drop-hero h1 {
+	font-size: clamp(1.5rem, 5vw, 2.2rem);
+	overflow-wrap: anywhere;
+}
+
+.hero .drop-kind {
+	margin-bottom: 8px;
+	color: var(--accent-text);
+	font-size: 0.9rem;
+	font-weight: 600;
+	opacity: 1;
+}
+
+.hero .drop-note {
+	font-size: 1rem;
+	overflow-wrap: anywhere;
+}
+
+.drop-intro {
+	margin-bottom: 14px;
+	color: var(--text-secondary);
+	font-size: 0.9rem;
+	line-height: 1.5;
+}
+
+.drop-facts {
+	display: grid;
+	grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+	gap: 10px;
+	margin-bottom: 16px;
+}
+
+.drop-facts div {
+	padding: 10px 14px;
+	border: 1px solid var(--border);
+	border-radius: 10px;
+	background: var(--bg-secondary);
+}
+
+.drop-facts dt {
+	color: var(--text-muted);
+	font-size: 0.78rem;
+}
+
+.drop-facts dd {
+	font-size: 0.95rem;
+	font-weight: 600;
+}
+
+#dropThanks {
+	margin-top: 16px;
+}

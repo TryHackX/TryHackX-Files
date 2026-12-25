@@ -1,22 +1,11 @@
 <?php
 
-/**
- * ApiKeyRepository: per-user API keys (only the SHA-256 is stored; resolve hashes the
- * presented key and looks it up, accepting a raw key or "Bearer <key>").
- */
 final class ApiKeyRepositoryTest extends RepoTestCase
 {
 	protected function setUp(): void
 	{
 		$this->truncate('api_keys', 'upload_tokens', 'download_tokens', 'recovery_tokens', 'users');
 		Database::invalidateSettingsCache();
-	}
-
-	private function makeUser(string $name = 'apiuser'): int
-	{
-		$result = Database::registerUser($name, $name . '@example.test', 'Passw0rd!');
-		$this->assertTrue($result['success']);
-		return (int) Database::getUserByEmailOrUsername($name)['id'];
 	}
 
 	private function makeKey(int $userId, string $raw, string $label = 'k'): int
@@ -41,10 +30,10 @@ final class ApiKeyRepositoryTest extends RepoTestCase
 		$userId = $this->makeUser();
 		$raw = 'fh_' . bin2hex(random_bytes(24));
 		$this->makeKey($userId, $raw);
-		$this->assertSame($userId, Database::resolveApiKey($raw));
-		$this->assertSame($userId, Database::resolveApiKey('Bearer ' . $raw));
-		$this->assertNull(Database::resolveApiKey('fh_not_a_real_key'));
-		$this->assertNull(Database::resolveApiKey(''));
+		$this->assertSame($userId, ApiKeyRepository::resolve($raw));
+		$this->assertSame($userId, ApiKeyRepository::resolve('Bearer ' . $raw));
+		$this->assertNull(ApiKeyRepository::resolve('fh_not_a_real_key'));
+		$this->assertNull(ApiKeyRepository::resolve(''));
 	}
 
 	public function testRevokeIsScopedToOwner(): void
@@ -53,9 +42,9 @@ final class ApiKeyRepositoryTest extends RepoTestCase
 		$raw = 'fh_' . bin2hex(random_bytes(24));
 		$id = $this->makeKey($userId, $raw);
 
-		$this->assertFalse(Database::revokeApiKey($id, 999)); // not the owner
+		$this->assertFalse(Database::revokeApiKey($id, 999));
 		$this->assertTrue(Database::revokeApiKey($id, $userId));
-		$this->assertNull(Database::resolveApiKey($raw));
+		$this->assertNull(ApiKeyRepository::resolve($raw));
 	}
 
 	public function testResolveRejectsInactiveOwnerEvenIfKeyRowStillExists(): void
@@ -68,6 +57,17 @@ final class ApiKeyRepositoryTest extends RepoTestCase
 		$pdo->prepare("UPDATE `" . Database::table('users') . "` SET `is_active` = 0 WHERE `id` = ?")
 			->execute([$userId]);
 
-		$this->assertNull(Database::resolveApiKey($raw));
+		$this->assertNull(ApiKeyRepository::resolve($raw));
+	}
+	public function testAKeyIsForgottenAMonthAfterItsDate(): void
+	{
+		$userId = $this->makeUser();
+		foreach (['long over' => time() - 31 * 86400, 'just over' => time() - 60, 'no date' => null] as $label => $until) {
+			Database::createApiKey($userId, hash('sha256', $label), 'fh_x', $label, ['upload'], $until);
+		}
+		$this->assertSame(1, ExpiredRows::delete()['api_keys']);
+		$this->assertEqualsCanonicalizing(['just over', 'no date'], array_column(Database::getUserApiKeys($userId), 'label'));
+		$this->assertNull(ApiKeyRepository::resolveIdentity('just over'));
+		$this->assertSame(['upload'], ApiKeyRepository::resolveIdentity('Bearer no date')['scopes']);
 	}
 }

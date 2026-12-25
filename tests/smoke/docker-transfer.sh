@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
-# A failure inside $(...) must stop the script on the line that caused it. Without this,
-# bash clears errexit in command substitutions: a refused upload turned into an empty id
-# and the run died much later on an unrelated SQL wait.
+# Without this, bash clears errexit inside $(...), and a failure shows up much later on another line.
 shopt -s inherit_errexit
 
 smoke_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -11,9 +9,8 @@ smoke_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SMOKE_FILE="tests/smoke/docker-transfer.sh"
 failure_reported=0
 
-# This script only ever runs inside the CI container stack, where nobody can attach to it and
-# the job log needs a GitHub login. Every failure therefore says what was checked, what was
-# expected and what came back - on stderr and as a public check-run annotation.
+# Runs only in the containers of the CI. The job log needs a GitHub login, so every failure is also a public
+# annotation: what was checked, what was expected and what came back.
 fail() {
   local label="$1" detail="$2" line="${3:-${BASH_LINENO[0]}}"
   echo "${label}: ${detail}" >&2
@@ -210,12 +207,73 @@ basic_status="$(curl --silent --show-error --output "${basic_download}" --write-
 expect "a basic download" "200" "${basic_status}"
 cmp "${basic_payload}" "${basic_download}" \
   || fail "a basic download" "the downloaded bytes differ from the upload"
+# Apache hangs up the moment Content-Length is met. A finished download must still count.
+wait_for_value "SELECT downloads FROM fh_files WHERE id='${basic_id}'" "1"
 reuse_status="$(curl --silent --output /dev/null --write-out '%{http_code}' \
   "${FILEHOST_CANONICAL_URL}/api/download?token=${basic_token}")"
-expect "a consumed download token is refused" "403" "${reuse_status}"
-# Apache proxies without persistent connections and hangs up the moment Content-Length is met.
-# A finished download must still count; 2.80.0 and earlier recorded it as released.
-wait_for_value "SELECT downloads FROM fh_files WHERE id='${basic_id}'" "1"
+expect "the same download link works again" "200" "${reuse_status}"
+wait_for_value "SELECT COUNT(*) FROM fh_download_reservations WHERE resource_id='${basic_id}' AND state='completed'" "2"
+expect "one download link counts once" "1" "$(sql "SELECT downloads FROM fh_files WHERE id='${basic_id}'")"
+
+collection_id="ci$(python3 -c 'import secrets; print(secrets.token_hex(7))')"
+collection_hash="$(docker compose exec --no-TTY app php -r 'echo password_hash("ci-collection-password", PASSWORD_BCRYPT);')"
+sql "INSERT INTO fh_collections (id, name, delete_token, password_hash, created_at)
+  VALUES ('${collection_id}', 'CI', 'ci-collection-secret', '${collection_hash}', UNIX_TIMESTAMP())"
+sql "INSERT INTO fh_collection_files (collection_id, file_id, position) VALUES ('${collection_id}', '${basic_id}', 0)"
+post_json() {
+  http_call --cookie "${cookie_jar}" --cookie-jar "${cookie_jar}" --header "X-CSRF-Token: ${csrf_token}" \
+    --header 'Content-Type: application/json' --request POST --data "$2" \
+    "${FILEHOST_CANONICAL_URL}/api.php?action=$1"
+}
+post_json collection_zip_token "{\"id\":\"${collection_id}\"}"
+expect "a locked collection gives no ZIP token" "True" "$(printf '%s' "${HTTP_BODY}" | json_field require_password)"
+post_json verify_collection_password "{\"id\":\"${collection_id}\",\"password\":\"ci-collection-password\"}"
+require_status "the password of a collection" 200 "${LINENO}"
+post_json collection_zip_token "{\"id\":\"${collection_id}\"}"
+require_status "the ZIP token of an unlocked collection" 200 "${LINENO}"
+zip_token="$(printf '%s' "${HTTP_BODY}" | json_field token)"
+zip_unlock="$(printf '%s' "${HTTP_BODY}" | json_field unlock)"
+zip_url="${FILEHOST_CANONICAL_URL}/api/collection?id=${collection_id}&dt=${zip_token}"
+http_call "${zip_url}"
+require_status "a ZIP without the proof of the password" 403 "${LINENO}"
+expect "a ZIP of an unlocked collection" "200" \
+  "$(curl --silent --show-error --output "${work_dir}/ci.zip" --write-out '%{http_code}' "${zip_url}&t=${zip_unlock}")"
+python3 -c 'import sys, zipfile; assert zipfile.ZipFile(sys.argv[1]).read("ci-basic.txt") == open(sys.argv[2], "rb").read()' \
+  "${work_dir}/ci.zip" "${basic_payload}" || fail "a ZIP of an unlocked collection" "its content differs from the upload"
+
+sharex_key="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
+sharex_hash="$(printf '%s' "${sharex_key}" | sha256sum | cut -d' ' -f1)"
+sql "INSERT INTO fh_users (username, email, password_hash, is_active, created_at)
+  VALUES ('ci-sharex', 'ci-sharex@example.invalid', '!', 1, UNIX_TIMESTAMP())"
+sql "INSERT INTO fh_api_keys (user_id, label, key_hash, key_prefix, created_at)
+  SELECT id, 'ci', '${sharex_hash}', 'ci', UNIX_TIMESTAMP() FROM fh_users WHERE username='ci-sharex'"
+http_call --header "Authorization: Bearer ${sharex_key}" --header 'X-Filename: ci-sharex.txt' \
+  --data-binary "@${basic_payload}" "${FILEHOST_CANONICAL_URL}/api/sharex"
+require_status "a ShareX upload" 200 "${LINENO}"
+sharex_id="$(printf '%s' "${HTTP_BODY}" | json_field id)"
+expect "a ShareX file belongs to the account of the key" "ci-sharex:$(stat -c %s "${basic_payload}")" \
+  "$(sql "SELECT CONCAT(u.username, ':', f.size) FROM fh_files f JOIN fh_users u ON u.id=f.user_id
+    WHERE f.id='${sharex_id}'")"
+http_call --header 'Authorization: Bearer unknown' --header 'X-Filename: ci-sharex.txt' \
+  --data-binary "@${basic_payload}" "${FILEHOST_CANONICAL_URL}/api/sharex"
+require_status "a ShareX upload with an unknown key" 401 "${LINENO}"
+
+thumb_payload="${work_dir}/thumb.png"
+python3 -c '
+import struct, sys, zlib
+def chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+rows = (b"\0" + b"\x20\x60\xc0" * 640) * 480
+open(sys.argv[1], "wb").write(
+    b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 640, 480, 8, 2, 0, 0, 0))
+    + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+' "${thumb_payload}"
+upload_file "${thumb_payload}" 'ci-thumb.png'
+thumb_answer="$(curl --silent --show-error --output "${work_dir}/thumb.jpg" \
+  --write-out '%{http_code} %{content_type}' "${FILEHOST_CANONICAL_URL}/api/thumb?id=${UPLOADED_ID}")"
+expect "the thumbnail of a picture" "200 image/jpeg" "${thumb_answer}"
+expect "the thumbnail starts like a JPEG" "ffd8ff" \
+  "$(head -c 3 "${work_dir}/thumb.jpg" | od -An -tx1 | tr -d ' \n')"
 
 # A browser offering gzip still gets a text download as stored: public/.htaccess keeps
 # mod_deflate off the proxied downloads, so Content-Length (size, time left) survives.
@@ -273,19 +331,20 @@ expect "an upload declared over 1 GiB is judged by the upload server" "413" "${o
 [[ "${oversize#*|}" == "File too large"* ]] \
   || fail "an upload declared over 1 GiB is judged by the upload server" "got: ${oversize#*|}"
 
-# Slow downloads make concurrency and disconnect states observable without a race against
-# the unthrottled streaming path. Five seconds is used only by this isolated stack, never as a
-# production default.
-#
-# The throttle lives on the guest *group*, not on the flat setting. `limit_download_guest` was
-# copied into `groups.limit_download` once, by the migration that introduced groups, and the
-# sidecar has read the group row ever since; the panel keeps the old key in sync only for
-# legacy readers. Writing just the setting left the throttle at zero, so every assertion below
-# that needs a transfer still in flight raced against a payload delivered in one burst.
+quota_payload="${work_dir}/quota.bin"
+head -c 20971520 /dev/zero >"${quota_payload}"
+sql "UPDATE fh_users SET storage_limit=1048576 WHERE username='ci-sharex'"
+http_call --header 'Expect:' --header "Authorization: Bearer ${sharex_key}" --header 'X-Filename: ci-quota.bin' \
+  --data-binary "@${quota_payload}" "${FILEHOST_CANONICAL_URL}/api/sharex"
+require_status "a refused upload without Expect" 507 "${LINENO}"
+expect "the reason of the refusal" "Storage quota exceeded" "$(printf '%s' "${HTTP_BODY}" | json_field detail)"
+http_call --header 'Expect:' --header 'X-Upload-Token: unknown' --header 'X-Filename: ci-quota.bin' \
+  --data-binary "@${quota_payload}" "${FILEHOST_CANONICAL_URL}/api/upload"
+require_status "an unknown upload token without Expect" 403 "${LINENO}"
+
+# Five seconds and a slow limit make parallel and broken downloads visible without a race; only in this stack.
+# The limit of a guest is in the guest group, not in the settings.
 sql "UPDATE fh_groups SET limit_download=131072 WHERE slug='guest'"
-sql "INSERT INTO fh_settings (setting_key, setting_value) VALUES
-  ('limit_download_guest','131072')
-  ON DUPLICATE KEY UPDATE setting_value=VALUES(setting_value)"
 expect "the guest group carries the test throttle" "131072" \
   "$(sql "SELECT limit_download FROM fh_groups WHERE slug='guest'")"
 reload_upload_server >/dev/null
@@ -326,6 +385,7 @@ expect "the refused token stays unused" "0" \
 # increment the durable file counter. The reservation must settle as released.
 upload_file "${large_payload}" 'ci-partial.bin'
 partial_id="${UPLOADED_ID}"
+sql "UPDATE fh_files SET one_time=1 WHERE id='${partial_id}'"
 get_download_token "${partial_id}"
 partial_token="${DOWNLOAD_TOKEN}"
 partial_exit=0
@@ -341,9 +401,16 @@ expect "an interrupted download still consumes its token" "1" \
   "$(sql "SELECT used FROM fh_download_tokens WHERE token='${partial_token}'")"
 expect "an interrupted download does not count" "0" \
   "$(sql "SELECT downloads FROM fh_files WHERE id='${partial_id}'")"
+curl --fail --silent --show-error --continue-at - --output "${work_dir}/partial.bin" \
+  "${FILEHOST_CANONICAL_URL}/api/download?token=${partial_token}"
+cmp "${large_payload}" "${work_dir}/partial.bin" \
+  || fail "finishing a one-time download" "the downloaded bytes differ from the upload"
+wait_for_value "SELECT downloads FROM fh_files WHERE id='${partial_id}'" "1"
+expect "a one-time link does not start over" "403" \
+  "$(curl --silent --output /dev/null --write-out '%{http_code}' \
+    "${FILEHOST_CANONICAL_URL}/api/download?token=${partial_token}")"
 
-# The same rule applies to an interrupted Range. A later complete Range is one completed
-# download and increments the counter exactly once.
+# The same rule applies to an interrupted Range. Two complete halves are one download.
 upload_file "${large_payload}" 'ci-range.bin'
 range_id="${UPLOADED_ID}"
 get_download_token "${range_id}"
@@ -399,12 +466,53 @@ range_complete_status="$(curl --silent --show-error --range 0-262143 \
   "${FILEHOST_CANONICAL_URL}/api/download?token=${range_complete_token}")"
 expect "a complete Range request" "206" "${range_complete_status}"
 expect "the Range payload size" "262144" "$(wc -c <"${work_dir}/range-complete.bin" | tr -d ' ')"
+wait_for_value \
+  "SELECT state FROM fh_download_reservations WHERE resource_id='${range_id}' ORDER BY created_at DESC LIMIT 1" \
+  "completed"
+expect "half of a file does not count" "0" "$(sql "SELECT downloads FROM fh_files WHERE id='${range_id}'")"
+curl --fail --silent --show-error --range 262144- "${FILEHOST_CANONICAL_URL}/api/download?token=${range_complete_token}" \
+  >>"${work_dir}/range-complete.bin"
+cmp "${large_payload}" "${work_dir}/range-complete.bin" \
+  || fail "a download in two parts" "the downloaded bytes differ from the upload"
 wait_for_value "SELECT downloads FROM fh_files WHERE id='${range_id}'" "1"
+
+upload_file "${large_payload}" 'ci-film.mp4'
+film_answer="$(curl --silent --show-error --location --range 1000-1099 --output "${work_dir}/film.piece" \
+  --write-out '%{http_code} %{url_effective}' "${FILEHOST_CANONICAL_URL}/api.php?action=preview&id=${UPLOADED_ID}")"
+if [[ "${film_answer}" != "206 ${FILEHOST_CANONICAL_URL}/api/preview?"* ]]; then
+  fail "a piece of a film" "expected 206 from /api/preview, got: ${film_answer}"
+fi
+cmp <(tail --bytes +1001 "${large_payload}" | head --bytes 100) "${work_dir}/film.piece" \
+  || fail "a piece of a film" "its bytes differ from the upload"
+
+large_size="$(stat --format %s "${large_payload}")"
+fresh_upload_token "${LINENO}"
+http_call --request POST --header 'X-Filename: ci-parts.bin' --header "X-Upload-Size: ${large_size}" \
+  --header "X-Upload-Token: ${upload_token}" "${FILEHOST_CANONICAL_URL}/api/upload/start"
+require_status "the start of an upload in parts" 200 "${LINENO}"
+uploads_on_token=$((uploads_on_token + 1))
+parts_key="$(printf '%s' "${HTTP_BODY}" | json_field key)"
+curl --silent --output /dev/null --limit-rate 128k --max-time 2 \
+  --header "X-Upload-Key: ${parts_key}" --header 'X-Upload-Offset: 0' \
+  --data-binary "@${large_payload}" "${FILEHOST_CANONICAL_URL}/api/upload/part" || true
+http_call --header "X-Upload-Key: ${parts_key}" "${FILEHOST_CANONICAL_URL}/api/upload/part"
+require_status "what has arrived of an upload in parts" 200 "${LINENO}"
+arrived="$(printf '%s' "${HTTP_BODY}" | json_field received)"
+if (( arrived <= 0 || arrived >= large_size )); then
+  fail "a broken part of an upload" "expected some of ${large_size} bytes, the server has ${arrived}"
+fi
+tail --bytes "+$((arrived + 1))" "${large_payload}" >"${work_dir}/parts.rest"
+http_call --header "X-Upload-Key: ${parts_key}" --header "X-Upload-Offset: ${arrived}" \
+  --data-binary "@${work_dir}/parts.rest" "${FILEHOST_CANONICAL_URL}/api/upload/part"
+require_status "the rest of an upload in parts" 200 "${LINENO}"
+http_call --request POST --header "X-Upload-Key: ${parts_key}" "${FILEHOST_CANONICAL_URL}/api/upload/finish"
+require_status "the end of an upload in parts" 200 "${LINENO}"
+expect "an upload in parts is the whole file" "$(sha256sum "${large_payload}" | cut -d ' ' -f 1)" \
+  "$(sql "SELECT sha256 FROM fh_files WHERE id='${HTTP_BODY%%:*}'")"
 
 # Kill the uvicorn process after its first body bytes. No finally block can run; after the
 # short test lease expires, startup reaping must release the active row idempotently while
-# retaining the already-consumed token and one-time claim. This is the sixth upload, so it
-# also proves the per-token cap is handled by rotating the upload token.
+# retaining the already-consumed token and one-time claim.
 upload_file "${large_payload}" 'ci-crash.bin'
 crash_id="${UPLOADED_ID}"
 sql "UPDATE fh_files SET one_time=1 WHERE id='${crash_id}'"

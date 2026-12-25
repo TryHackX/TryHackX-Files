@@ -2,35 +2,19 @@
 
 require_once dirname(__DIR__, 2) . '/src/includes/api/ApiSupport.php';
 
-/**
- * Persistent sign-in, and the second gate in front of the panel.
- *
- * Two credentials with different meanings live here. A remember token proves possession of a
- * device and may be weeks old; a password proves knowledge and was just typed. Everything
- * below exists to keep those apart — the first must never be accepted where the second is
- * required, and neither may outlive the account state it was issued against.
- */
 final class RememberTokenTest extends RepoTestCase
 {
 	private int $userId = 0;
 
 	protected function setUp(): void
 	{
-		$this->truncate('remember_tokens');
+		$this->truncate('remember_tokens', 'audit_log');
 		Database::setSetting('login_remember_enabled', '1');
 		Database::setSetting('login_remember_max_days', 30);
 		Database::setSetting('panel_reauth_minutes', 30);
 		Database::setSetting('panel_reauth_scope', 'staff');
 
-		$name = 'remember' . bin2hex(random_bytes(4));
-		$registered = Database::registerUser($name, $name . '@example.test', 'Str0ng!pass');
-		$this->assertTrue($registered['success'], (string) ($registered['error'] ?? ''));
-		$this->userId = (int) Database::getUserByEmailOrUsername($name)['id'];
-		// Registration may leave the account inactive; the credential lifecycle is the subject
-		// here, not the activation flow.
-		Database::getInstance()->exec(
-			"UPDATE `" . Database::table('users') . "` SET `is_active` = 1 WHERE `id` = " . $this->userId
-		);
+		$this->userId = self::makeUser();
 		$_SESSION = [];
 		$_COOKIE = [];
 	}
@@ -39,25 +23,6 @@ final class RememberTokenTest extends RepoTestCase
 	{
 		$_SESSION = [];
 		$_COOKIE = [];
-	}
-
-	/**
-	 * Run one closure inside a real PHP session.
-	 *
-	 * `completeLogin()` rotates the session id, which the CLI cannot do without one. The
-	 * session is closed again straight away so the next test starts from nothing.
-	 */
-	private function withSession(callable $operation): void
-	{
-		if (session_status() !== PHP_SESSION_ACTIVE) {
-			session_start();
-		}
-		try {
-			$operation();
-		} finally {
-			session_write_close();
-			$_SESSION = [];
-		}
 	}
 
 	private function rows(): array
@@ -112,10 +77,8 @@ final class RememberTokenTest extends RepoTestCase
 		$this->assertNotSame('', $rotated);
 		$versionBefore = (int) Database::getUserById($this->userId)['session_version'];
 
-		// The stolen copy still carries the previous secret, presented once the one-minute
-		// grace for a browser racing itself is over.
 		Database::getInstance()->exec(
-			"UPDATE `" . Database::table('remember_tokens') . "` SET `last_used_at` = " . (time() - 120)
+			"UPDATE `" . Database::table('remember_tokens') . "` SET `last_used_at` = " . (time() - 660)
 		);
 		[$userId, $reissued] = RememberTokenRepository::consume($laptop, '198.51.100.7', 'Thief/1.0');
 		$this->assertSame(0, $userId, 'a replayed cookie authenticates nobody');
@@ -137,10 +100,6 @@ final class RememberTokenTest extends RepoTestCase
 		$this->assertSame(1, (int) $audit, 'a theft leaves a trace');
 	}
 
-	/**
-	 * A browser restoring several tabs at once sends the same cookie several times before the
-	 * first answer arrives. That is not a theft and must not sign every device out.
-	 */
 	public function testParallelRequestsFromOneBrowserShareTheRotation(): void
 	{
 		$cookie = RememberTokenRepository::issue($this->userId, 86400, '203.0.113.9', 'Tabs/1.0');
@@ -160,15 +119,46 @@ final class RememberTokenTest extends RepoTestCase
 		$this->assertSame($versionBefore, (int) Database::getUserById($this->userId)['session_version']);
 		$this->assertSame($reuseBefore, $reuseRows(), 'no theft is reported');
 
-		// The rotation chain continues normally from there.
 		[$third, $next] = RememberTokenRepository::consume($sameRotation, '203.0.113.9', 'Tabs/1.0');
 		$this->assertSame($this->userId, $third);
 		$this->assertNotSame($rotated, $next);
 
-		// Two steps behind is not a race any more.
 		[$stale] = RememberTokenRepository::consume($cookie, '203.0.113.9', 'Tabs/1.0');
 		$this->assertSame(0, $stale);
 		$this->assertSame([], $this->rows());
+	}
+
+	public function testAnAnswerLostOnTheWayDoesNotSignEveryDeviceOut(): void
+	{
+		$cookie = RememberTokenRepository::issue($this->userId, 86400, '203.0.113.9', 'Phone/1.0');
+		[, $rotated] = RememberTokenRepository::consume($cookie, '203.0.113.9', 'Phone/1.0');
+		Database::getInstance()->exec(
+			"UPDATE `" . Database::table('remember_tokens') . "` SET `last_used_at` = " . (time() - 300)
+		);
+		[$userId, $again] = RememberTokenRepository::consume($cookie, '203.0.113.9', 'Phone/1.0');
+		$this->assertSame($this->userId, $userId);
+		$this->assertSame($rotated, $again);
+		$this->assertSame(0, RememberTokenRepository::takeEndedNotice($this->userId));
+	}
+
+	public function testTheOwnerIsToldWhenEveryDeviceWasSignedOut(): void
+	{
+		$this->truncate('notifications');
+		$cookie = RememberTokenRepository::issue($this->userId, 86400, '203.0.113.9', 'Phone/1.0');
+		[, $second] = RememberTokenRepository::consume($cookie, '203.0.113.9', 'Phone/1.0');
+		RememberTokenRepository::consume($second, '203.0.113.9', 'Phone/1.0');
+		[$userId] = RememberTokenRepository::consume($cookie, '198.51.100.7', 'Copy/1.0');
+		$this->assertSame(0, $userId);
+
+		$notices = Database::getInstance()->query(
+			"SELECT `user_id`, `type`, `data` FROM `" . Database::table('notifications') . "`"
+		)->fetchAll(PDO::FETCH_ASSOC);
+		$this->assertCount(1, $notices);
+		$this->assertSame($this->userId, (int) $notices[0]['user_id']);
+		$this->assertSame('security.devices', $notices[0]['type']);
+		$this->assertSame('198.51.100.7', json_decode((string) $notices[0]['data'], true)['ip']);
+		$this->assertEqualsWithDelta(time(), RememberTokenRepository::takeEndedNotice($this->userId), 5);
+		$this->assertSame(0, RememberTokenRepository::takeEndedNotice($this->userId), 'said once');
 	}
 
 	public function testAnExpiredTokenIsRefusedAndRemoved(): void
@@ -200,8 +190,7 @@ final class RememberTokenTest extends RepoTestCase
 		RememberTokenRepository::issue($this->userId, 86400, '203.0.113.10', 'Phone/1.0');
 		$this->assertCount(2, $this->rows());
 
-		// The same path a password change, a 2FA change or a deactivation takes.
-		$this->assertTrue(UserRepository::invalidateAccess($this->userId));
+		$this->assertTrue(Database::updateUserPassword($this->userId, 'Another-password-1'));
 
 		$this->assertSame([], $this->rows(), 'a token outliving the password would be a bypass');
 	}
@@ -216,48 +205,19 @@ final class RememberTokenTest extends RepoTestCase
 		$this->assertSame([], $this->rows(), 'the foreign key has to carry this, not the caller');
 	}
 
-	public function testTheDeviceListShowsLiveTokensAndRevocationClearsThem(): void
+	public function testRevocationClearsEveryToken(): void
 	{
 		RememberTokenRepository::issue($this->userId, 86400, '203.0.113.9', 'Laptop/1.0');
 		RememberTokenRepository::issue($this->userId, 86400, '203.0.113.10', 'Phone/1.0');
-
-		$devices = RememberTokenRepository::devices($this->userId);
-		$this->assertCount(2, $devices);
-		$this->assertSame(
-			['Phone/1.0', 'Laptop/1.0'],
-			array_column($devices, 'user_agent'),
-			'most recently used first'
-		);
-		foreach ($devices as $device) {
-			$this->assertArrayNotHasKey('token_hash', $device, 'the list must not expose the secret');
-			$this->assertArrayNotHasKey('series', $device);
-		}
-
 		$this->assertSame(2, RememberTokenRepository::forgetUser($this->userId));
-		$this->assertSame([], RememberTokenRepository::devices($this->userId));
+		$this->assertSame([], $this->rows());
 	}
 
-	/**
-	 * The emergency button spares the device pressing it.
-	 *
-	 * Whoever clicks has lost a laptop and is holding a phone. Signing the phone out too would
-	 * cost a password prompt on the one device that is definitely not the problem, so the
-	 * current series survives and everything else goes.
-	 */
 	public function testSigningOtherDevicesOutKeepsTheOneAsking(): void
 	{
 		$here = RememberTokenRepository::issue($this->userId, 86400, '203.0.113.9', 'Phone/1.0');
 		RememberTokenRepository::issue($this->userId, 86400, '198.51.100.7', 'LostLaptop/1.0');
 		RememberTokenRepository::issue($this->userId, 86400, '198.51.100.8', 'OldTablet/1.0');
-
-		$listed = RememberTokenRepository::devices($this->userId, $here);
-		$this->assertCount(3, $listed);
-		$current = array_values(array_filter($listed, static fn(array $row): bool => $row['current']));
-		$this->assertCount(1, $current, 'exactly one row is this browser');
-		$this->assertSame('Phone/1.0', $current[0]['user_agent']);
-		foreach ($listed as $row) {
-			$this->assertArrayNotHasKey('series', $row, 'the list must not leak the series');
-		}
 
 		$this->assertSame(2, RememberTokenRepository::forgetOthers($this->userId, $here));
 
@@ -268,41 +228,6 @@ final class RememberTokenTest extends RepoTestCase
 		$this->assertSame($this->userId, $userId, 'and it still works');
 	}
 
-	/**
-	 * Signing in again replaces this browser's token instead of stacking another one.
-	 *
-	 * Without this, every sign-in on the same machine left the previous row behind: the device
-	 * list filled up with entries for one browser, and the older ones were credentials nobody
-	 * could tell apart or knew they still held.
-	 */
-	public function testSigningInAgainReplacesThisBrowsersToken(): void
-	{
-		$first = RememberTokenRepository::issue($this->userId, 86400, '203.0.113.9', 'Chrome/1.0');
-		$_COOKIE[RememberTokenRepository::COOKIE] = $first;
-		$this->assertCount(1, $this->rows());
-
-		$user = Database::getUserById($this->userId);
-		$this->withSession(static fn() => completeLogin($user, '', 86400));
-
-		$rows = $this->rows();
-		$this->assertCount(1, $rows, 'one browser, one row');
-		[$userId] = RememberTokenRepository::consume($first, '203.0.113.9', 'Chrome/1.0');
-		$this->assertSame(0, $userId, 'the superseded token stops working');
-	}
-
-	/** Choosing "this browser session only" stops the browser being remembered at all. */
-	public function testSigningInWithoutADurationForgetsThisBrowser(): void
-	{
-		$first = RememberTokenRepository::issue($this->userId, 86400, '203.0.113.9', 'Chrome/1.0');
-		$_COOKIE[RememberTokenRepository::COOKIE] = $first;
-
-		$user = Database::getUserById($this->userId);
-		$this->withSession(static fn() => completeLogin($user, '', 0));
-
-		$this->assertSame([], $this->rows());
-	}
-
-	/** A session-only sign-in has nothing to spare, so the button clears everything. */
 	public function testWithoutACurrentTokenEverythingIsRevoked(): void
 	{
 		RememberTokenRepository::issue($this->userId, 86400, '198.51.100.7', 'LostLaptop/1.0');
@@ -323,7 +248,6 @@ final class RememberTokenTest extends RepoTestCase
 	{
 		for ($index = 0; $index < 12; $index++) {
 			RememberTokenRepository::issue($this->userId, 86400, '203.0.113.9', 'Device' . $index);
-			// The trim keeps the most recently used, so the ordering has to be distinguishable.
 			Database::getInstance()->exec(
 				"UPDATE `" . Database::table('remember_tokens') . "`
 				 SET `last_used_at` = " . (time() - 100 + $index) . " WHERE `user_agent` = 'Device{$index}'"
@@ -356,7 +280,6 @@ final class RememberTokenTest extends RepoTestCase
 		$this->assertFalse(panelAuthorizationValid($admin), 'an idle window has to close');
 		$this->assertTrue(panelAuthorizationValid($plain), 'without ever touching a plain user');
 
-		// Working in the panel pushes it forward again.
 		touchPanelAuthorization();
 		$this->assertTrue(panelAuthorizationValid($admin));
 	}
@@ -365,8 +288,6 @@ final class RememberTokenTest extends RepoTestCase
 	{
 		$admin = ['id' => 1, 'role' => 'admin'];
 
-		// Exactly the state SessionAuth leaves behind after restoring from a cookie: signed in,
-		// with no record of a credential check.
 		$_SESSION = ['user_id' => 1];
 
 		$this->assertFalse(panelAuthorizationValid($admin));

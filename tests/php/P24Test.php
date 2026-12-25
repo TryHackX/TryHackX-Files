@@ -1,11 +1,5 @@
 <?php
 
-/**
- * Przelewy24 REST protocol tests.
- *
- * The transport is replaced with an in-memory callback: these tests validate the exact
- * request/signature contract without merchant credentials or access to the P24 sandbox.
- */
 final class P24Test extends RepoTestCase
 {
 	private const MERCHANT_ID = 123456;
@@ -28,13 +22,13 @@ final class P24Test extends RepoTestCase
 
 	protected function tearDown(): void
 	{
-		P24::setTransport(null);
+		ProviderHttp::setTransport(null);
 	}
 
 	public function testCreatesSignedOrderWithBasicAuthentication(): void
 	{
 		$captured = [];
-		P24::setTransport(static function (
+		ProviderHttp::setTransport(static function (
 			string $url,
 			string $method,
 			string $body,
@@ -94,7 +88,7 @@ final class P24Test extends RepoTestCase
 	public function testAccessAcceptsTheOfficialBooleanResponseShape(): void
 	{
 		$captured = [];
-		P24::setTransport(static function (
+		ProviderHttp::setTransport(static function (
 			string $url,
 			string $method,
 			string $body,
@@ -139,7 +133,7 @@ final class P24Test extends RepoTestCase
 	public function testPerformsMandatorySignedTransactionVerification(): void
 	{
 		$captured = [];
-		P24::setTransport(static function (
+		ProviderHttp::setTransport(static function (
 			string $url,
 			string $method,
 			string $body,
@@ -170,7 +164,7 @@ final class P24Test extends RepoTestCase
 
 	public function testNormalizesProviderStatusForTheReconciler(): void
 	{
-		P24::setTransport(static fn(): array => [
+		ProviderHttp::setTransport(static fn(): array => [
 			'status' => 200,
 			'body' => json_encode([
 				'responseCode' => 0,
@@ -196,7 +190,7 @@ final class P24Test extends RepoTestCase
 	public function testRefundRemainsPendingUntilTheSignedCallback(): void
 	{
 		$captured = [];
-		P24::setTransport(static function (
+		ProviderHttp::setTransport(static function (
 			string $url,
 			string $method,
 			string $body,

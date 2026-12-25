@@ -1,7 +1,7 @@
 (function () {
     'use strict';
 
-    const eventTypes = ['click', 'submit', 'change', 'input', 'keydown', 'error', 'load'];
+    const eventTypes = ['click', 'submit', 'change', 'input', 'keydown', 'error'];
     const dataAttribute = (type) => `data-fh-${type}`;
 
     function splitTopLevel(source, separator) {
@@ -64,6 +64,7 @@
         const value = source.trim();
         if (!value) throw new Error('Empty handler argument.');
         if (value === 'event') return event;
+        if (value === 'event.submitter') return event.submitter || null;
         if (value === 'this') return element;
         if (value === 'this.checked') return Boolean(element.checked);
         if (value === 'true') return true;
@@ -107,7 +108,7 @@
                 event.stopPropagation();
                 continue;
             }
-            if (statement === 'return false' || statement === 'return false;') {
+            if (statement === 'return false') {
                 event.preventDefault();
                 event.stopPropagation();
                 return;
@@ -122,8 +123,6 @@
             }
             if (statement === "this.parentNode.style.display='none'"
                 || statement === 'this.parentNode.style.display="none"') {
-                // Exactly what it says (a CSSOM write, which the CSP allows). The `hidden`
-                // attribute it used to set lost to any class giving the holder a display.
                 if (element.parentNode instanceof HTMLElement) {
                     element.parentNode.style.display = 'none';
                 }
@@ -143,7 +142,7 @@
     function eventElement(event, type) {
         if (!(event.target instanceof Element)) return null;
         const selector = `[${dataAttribute(type)}]`;
-        return type === 'error' || type === 'load'
+        return type === 'error'
             ? (event.target.matches(selector) ? event.target : null)
             : event.target.closest(selector);
     }
@@ -154,15 +153,12 @@
             if (!element) return;
             const source = element.getAttribute(dataAttribute(type));
             if (!source) return;
+            if (type === 'submit') event.preventDefault();
             try {
                 execute(source, event, element);
             } catch (error) {
                 reportRejectedHandler(error);
             }
-        }, type === 'error' || type === 'load');
+        }, type === 'error');
     }
-
-    window.FHPanelEvents = Object.freeze({
-        eventTypes: Object.freeze(eventTypes.slice())
-    });
 }());

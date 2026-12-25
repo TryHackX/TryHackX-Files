@@ -1,0 +1,22 @@
+{
+  "_about": "What the upload server answers to an upload in each state of the site. The page asks PHP first (UploadRefusal), so both sides must agree: tests/php/UploadRefusalTest.php and tests/python/test_real_database.py read this file. `group` is written to the guest group, or to the group of the account when the case has a `user`.",
+  "cases": [
+    {"case": "a file that fits", "size": 500, "expected": null},
+    {"case": "over the limit of the group", "group": {"max_file_size_mb": 1}, "size": 1048577, "expected": [413, "File too large (Max 1 MiB)"]},
+    {"case": "exactly the limit of the group", "group": {"max_file_size_mb": 1}, "size": 1048576, "expected": null},
+    {"case": "a group without a limit takes the one of the site", "settings": {"system_max_file_size_mb": 1}, "size": 1048577, "expected": [413, "File too large (Max 1 MiB)"]},
+    {"case": "a group cannot go above the site", "settings": {"system_max_file_size_mb": 1}, "group": {"max_file_size_mb": 30}, "size": 1048577, "expected": [413, "File too large (Max 1 MiB)"]},
+    {"case": "the storage folder is full", "settings": {"max_upload_folder_mb": 1}, "files": {"guest": 1000000}, "size": 100000, "expected": [507, "Server storage limit reached"]},
+    {"case": "space held by a running upload", "settings": {"max_upload_folder_mb": 1}, "held": {"guest": 1000000}, "size": 100000, "expected": [507, "Server storage limit reached"]},
+    {"case": "the disk has to keep free space", "settings": {"min_free_disk_mb": 1000000000}, "size": 500, "expected": [507, "Server storage limit reached"]},
+    {"case": "a guest used up the day", "settings": {"guest_daily_upload_mb": 1}, "sent": {"203.0.113.9": 1000000}, "size": 100000, "expected": [507, "Daily guest limit reached"]},
+    {"case": "somebody else used up the day", "settings": {"guest_daily_upload_mb": 1}, "sent": {"198.51.100.1": 1000000}, "size": 100000, "expected": null},
+    {"case": "the day of guests is not for accounts", "user": {}, "settings": {"guest_daily_upload_mb": 1}, "sent": {"203.0.113.9": 1000000}, "size": 100000, "expected": null},
+    {"case": "a full account", "user": {}, "group": {"storage_quota_mb": 1}, "files": {"user": 1000000}, "size": 100000, "expected": [507, "Storage quota exceeded"]},
+    {"case": "an account filled by its running upload", "user": {}, "group": {"storage_quota_mb": 1}, "held": {"user": 1000000}, "size": 100000, "expected": [507, "Storage quota exceeded"]},
+    {"case": "space given to one account", "user": {"storage_limit": 5000000}, "group": {"storage_quota_mb": 1}, "files": {"user": 1000000}, "size": 100000, "expected": null},
+    {"case": "a session at its limit", "group": {"max_files_per_session": 2}, "session_files": 2, "size": 500, "expected": [429, "Upload session file limit reached"]},
+    {"case": "a session with room for one", "group": {"max_files_per_session": 2}, "session_files": 1, "size": 500, "expected": null},
+    {"case": "a switched off account", "user": {"is_active": 0}, "size": 500, "expected": [403, "User is inactive"]}
+  ]
+}

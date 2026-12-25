@@ -1,32 +1,28 @@
 <?php
-/**
- * TryHackX Files — unified panel (admin / moderator / user).
- *
- * Thin orchestrator: bootstrap → auth → CSRF-protected POST controller → layout.
- * Views live in includes/panel/views.php, modals in includes/panel/modals.php,
- * behaviour in assets/js/panel.js.
- */
-// Like api.php: whatever goes wrong mid-request (an unreachable mailserver, a deprecation)
-// must land in the log, not inside the panel markup.
+
 ini_set('display_errors', 0);
 
 require_once __DIR__ . '/../src/config.php';
-require_once __DIR__ . '/../src/includes/FileManager.php';
-// pt 6: the tab bar asks whether premium is on, and the premium views read its settings.
+require_once __DIR__ . '/../src/includes/FilePasswords.php';
 require_once __DIR__ . '/../src/includes/Markdown.php';
-require_once __DIR__ . '/../src/includes/api/PremiumController.php';
-// Faza 8: the tab bar asks whether ads are on; the ads views read the zone catalogue.
+require_once __DIR__ . '/../src/includes/PremiumSettings.php';
 require_once __DIR__ . '/../src/includes/AdRenderer.php';
+require_once __DIR__ . '/../src/includes/AdminWarnings.php';
+require_once __DIR__ . '/../src/includes/UploadServer.php';
+require_once __DIR__ . '/../src/includes/SettingsHistory.php';
 
 $appUrl = APP_URL;
 $error = '';
 $success = '';
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET' && is_array($_SESSION['panel_notice'] ?? null)) {
+	$error = (string) ($_SESSION['panel_notice']['error'] ?? '');
+	$success = (string) ($_SESSION['panel_notice']['success'] ?? '');
+	unset($_SESSION['panel_notice']);
+}
 $tab = $_GET['tab'] ?? 'dashboard';
 $settingsTab = $_GET['stab'] ?? 'general';
 $modTab = $_GET['mstab'] ?? 'reports';
 
-// Śledzenie i Audyt są teraz podzakładkami Moderacji. Stare adresy nadal działają — ktoś ma je
-// w zakładkach przeglądarki, a link „Wyczyść próg" w samym śledzeniu też ich używał.
 if ($tab === 'tracking' || $tab === 'audit') {
 	$modTab = $tab;
 	$tab = 'moderate';
@@ -36,40 +32,36 @@ $currentUser = getCurrentUser();
 $loggedIn = $currentUser !== null;
 $isAdmin = $currentUser && $currentUser['is_admin'];
 
+$wantedView = array_filter(
+	array_intersect_key($_GET, array_flip(['tab', 'stab', 'mstab', 'astab'])),
+	static fn(mixed $value): bool => is_string($value) && preg_match('/\A[a-z_]{1,32}\z/', $value) === 1
+);
+
 if (!$loggedIn) {
-	header('Location: ' . $appUrl . '/?action=login');
+	header('Location: ' . $appUrl . '/?' . http_build_query(
+		['action' => 'login'] + ($wantedView !== [] ? ['next' => http_build_query($wantedView)] : [])
+	));
 	exit;
 }
 
-// Maintenance closes the panel to everyone but administrators, like the rest of the site. The
-// panel used to open its shell anyway and leave every table on "Loading…" while each API call
-// answered 503.
 MaintenanceMode::guardPage();
+IpBan::guardPage();
 
-// Signing out is `POST api.php?action=user_logout` (CSRF-protected; the account menu uses it).
-// The old `panel.php?logout` GET could be triggered by any page linking to it.
-
-// --- Second gate: the panel wants a password, not just a session ---------------------------
-// A valid session says the browser signed in once. It does not say the person here now is the
-// account owner: the machine may be shared, the tab may be weeks old, the session may have
-// been restored from a device cookie. Staff pay for that with one password per idle window.
 require_once __DIR__ . '/../src/includes/api/ApiSupport.php';
 require_once __DIR__ . '/../src/includes/RateLimiter.php';
 $reauthError = '';
 $reauthLocked = false;
 
-// Two counters, because they answer different questions.
-//
-// The session counter decides when to add a captcha. It cannot be cheaply reset: clearing the
-// session is what gets you sent back to the sign-in form, and that path is already throttled
-// and captcha'd. The rate limiter is the durable backstop — keyed on account plus address, it
-// survives a dropped session and caps the attempt rate no matter what the browser does.
-$reauthFails = (int) ($_SESSION['panel_reauth_fails'] ?? 0);
-$reauthCaptchaRequired = $reauthFails >= 3 && Database::isRecaptchaEnabled();
+$reauthUserId = (int) $currentUser['id'];
+$reauthCaptchaRequired = accountPasswordCaptchaDue($reauthUserId);
 
 if (($_POST['action'] ?? '') === 'panel_reauth') {
+	if (!$isAdmin && !panelReauthApplies($currentUser)) {
+		header('Location: ' . $appUrl . '/panel.php');
+		exit;
+	}
 	$quota = RateLimiter::hit(
-		'reauth:' . (int) $currentUser['id'] . ':' . filehostThrottleKey(getClientIP()),
+		'reauth:' . $reauthUserId . ':' . filehostThrottleKey(getClientIP()),
 		'auth'
 	);
 	if (!$quota['allowed']) {
@@ -77,15 +69,17 @@ if (($_POST['action'] ?? '') === 'panel_reauth') {
 		$reauthError = __('panel.reauth.throttled', [
 			'minutes' => (string) max(1, (int) ceil(($quota['reset'] - time()) / 60)),
 		]);
-		Database::logAudit(
-			'panel_reauth_throttled',
-			'attempt rate exceeded at the panel gate',
-			(int) $currentUser['id'],
-			(string) ($currentUser['username'] ?? '')
-		);
-	} elseif (accountPasswordGuessesExhausted((int) $currentUser['id'])) {
-		// The account's in-session password budget, shared with the API's re-confirmation and
-		// the account actions: a stolen session cannot spread its guesses across them.
+		$reauthThrottled = Database::getSecurityEvent('user:' . $reauthUserId, 'panel_reauth_throttled');
+		Database::incrementSecurityEvent('user:' . $reauthUserId, 'panel_reauth_throttled');
+		if ($reauthThrottled === 0) {
+			Database::logAudit(
+				'panel_reauth_throttled',
+				'attempt rate exceeded at the panel gate',
+				$reauthUserId,
+				(string) ($currentUser['username'] ?? '')
+			);
+		}
+	} elseif (accountPasswordGuessesExhausted($reauthUserId)) {
 		$reauthLocked = true;
 		$reauthError = __('panel.reauth.throttled', [
 			'minutes' => (string) max(1, (int) ceil(RateLimiter::secondsLeft('reauth_account') / 60)),
@@ -95,28 +89,23 @@ if (($_POST['action'] ?? '') === 'panel_reauth') {
 	} elseif ($reauthCaptchaRequired
 		&& !Database::verifyRecaptcha((string) ($_POST['captcha_response'] ?? ''), getClientIP())) {
 		$reauthError = __('panel.reauth.captcha_failed');
-	} elseif (!Database::verifyUserPassword((int) $currentUser['id'], (string) ($_POST['password'] ?? ''))) {
-		recordWrongAccountPassword((int) $currentUser['id']);
-		$reauthFails++;
-		$_SESSION['panel_reauth_fails'] = $reauthFails;
-		$reauthCaptchaRequired = $reauthFails >= 3 && Database::isRecaptchaEnabled();
+	} elseif (!Database::verifyUserPassword($reauthUserId, (string) ($_POST['password'] ?? ''))) {
+		recordWrongAccountPassword($reauthUserId);
+		$reauthCaptchaRequired = accountPasswordCaptchaDue($reauthUserId);
 		$reauthError = __('api.bad_password');
 		Database::logAudit(
 			'panel_reauth_failed',
-			'wrong password at the panel gate (attempt ' . $reauthFails . ')',
-			(int) $currentUser['id'],
+			'wrong password at the panel gate',
+			$reauthUserId,
 			(string) ($currentUser['username'] ?? '')
 		);
 	} else {
-		unset($_SESSION['panel_reauth_fails']);
 		$_SESSION['panel_auth_at'] = time();
 		$_SESSION['recent_auth_at'] = time();
-		// Back to the view that was asked for (the form posts to the current URL), keeping only
-		// the panel's own navigation parameters.
-		$return = [];
-		foreach (['tab', 'stab', 'mstab', 'astab'] as $param) {
+		$return = $wantedView;
+		foreach (['aderr' => '/\A[a-z_]{1,32}\z/', 'adok' => '/\A[a-z_]{1,32}\z/', 'order' => '/\A[A-Za-z0-9_-]{1,64}\z/'] as $param => $pattern) {
 			$value = $_GET[$param] ?? null;
-			if (is_string($value) && preg_match('/^[a-z_]{1,32}$/D', $value)) {
+			if (is_string($value) && preg_match($pattern, $value)) {
 				$return[$param] = $value;
 			}
 		}
@@ -124,15 +113,13 @@ if (($_POST['action'] ?? '') === 'panel_reauth') {
 		exit;
 	}
 }
-// A refused confirmation answers with the gate again, whatever asked for it. The settings forms
-// ask while the panel window is still open, and this used to fall through to the panel: the
-// "wrong password" was never shown and the change being made was dropped without a word.
 $reauthRefused = $reauthError !== '';
 if ($reauthRefused || !panelAuthorizationValid($currentUser)) {
 	$reauthUsername = (string) ($currentUser['username'] ?? '');
+	if (in_array($_POST['action'] ?? '', ['save_settings', 'save_cron', 'save_notification_timing'], true)) {
+		$reauthNotice = __('panel.reauth.settings_msg');
+	}
 	if ($reauthRefused && panelAuthorizationValid($currentUser)) {
-		// Only the settings check can ask while the window is open: keep its explanation, and
-		// its status, on the repeated page.
 		http_response_code(403);
 		if (($_POST['reauth_reason'] ?? '') === 'settings') {
 			$reauthNotice = __('panel.reauth.settings_msg');
@@ -141,7 +128,6 @@ if ($reauthRefused || !panelAuthorizationValid($currentUser)) {
 	require __DIR__ . '/../src/includes/panel_reauth_page.php';
 	exit;
 }
-// Idle window: working in the panel keeps it open, walking away closes it.
 touchPanelAuthorization();
 
 $userRole = $currentUser['role'] ?? 'user';
@@ -149,162 +135,229 @@ $isMod = $isAdmin || $userRole === 'moderator';
 $canReports = Permissions::has('moderation.reports.view');
 $canTraffic = Permissions::has('moderation.traffic.view');
 $canAudit = Permissions::has('moderation.audit.view');
-$canPremiumPanel = PremiumController::isEnabled() && (
+$canPremiumPanel = PremiumSettings::isEnabled() && (
 	Permissions::has('premium.metrics')
 	|| Permissions::has('premium.payments')
 	|| Permissions::has('premium.subscribers')
 );
 
-// Faza 8 (runda 2): the ads manager lives under Moderacja now — the top bar was wrapping
-// to a second line. It opens for the admin and for any group holding one of the manager
-// permissions, each of which unlocks its own slice of the view.
 $canAdsPanel = $isAdmin || Permissions::has('ads.manage') || Permissions::has('ads.approve')
 	|| Permissions::has('ads.metrics') || Permissions::has('ads.packages');
+$canBlockFiles = Permissions::has('moderation.files.delete');
 $canModerationPanel = $canReports || $canTraffic || $canAudit || $canPremiumPanel || $canAdsPanel;
 $adsTab = $_GET['astab'] ?? '';
 
-// Legacy address: ?tab=ads was the manager's home for one release.
 if ($tab === 'ads') {
 	$modTab = 'ads';
 	$tab = 'moderate';
 }
 
-// Faza 8 runda 3: the admin's Premium views (sales/subscribers) moved under Moderacja for
-// the same reason the ads manager did — the top bar was wrapping. A regular user keeps the
-// top-level Premium tab: their menu has room, and "Mój plan" is not a moderation job.
-if ($tab === 'premium' && $isAdmin && PremiumController::isEnabled()) {
+if ($tab === 'premium' && $isAdmin && PremiumSettings::isEnabled()) {
 	$modTab = 'premium';
 	$tab = 'moderate';
 }
 
-// Moderation sub-tab: the audit log is the administrator's, the other two a moderator's. An
-// address for a view this session may not see resolves to the first one it may — asked here
-// rather than in the view, so the sub-tab bar and the body cannot disagree.
-$modTabAllowed = [
-	'reports' => $canReports,
-	'tracking' => $canTraffic,
-	'audit' => $canAudit,
-	'premium' => $canPremiumPanel,
-	'ads' => $canAdsPanel,
+$modTabs = [
+	'reports' => [$canReports, 'fa-flag', 'panel.nav.mod_general'],
+	'tracking' => [$canTraffic, 'fa-chart-column', 'panel.nav.tracking'],
+	'audit' => [$canAudit, 'fa-scroll', 'panel.nav.audit'],
+	'trash' => [$isAdmin, 'fa-trash', 'panel.nav.trash'],
+	'blocked' => [$canBlockFiles, 'fa-ban', 'panel.nav.blocked'],
+	'premium' => [$canPremiumPanel, 'fa-gem', 'premium.nav'],
+	'ads' => [$canAdsPanel, 'fa-rectangle-ad', 'panel.ads.nav'],
 ];
-if (empty($modTabAllowed[$modTab])) {
-	// First view this session may see — for an ads-only group that is the ads manager.
-	$modTab = 'reports';
-	foreach ($modTabAllowed as $key => $allowed) {
-		if ($allowed) {
-			$modTab = $key;
-			break;
-		}
-	}
+if (empty($modTabs[$modTab][0])) {
+	$modTab = array_key_first(array_filter($modTabs, static fn(array $part): bool => (bool) $part[0])) ?? 'reports';
 }
 
-// The all-files browser is opened by a group permission now, not by the admin flag alone
-// (Faza 6 · #1). The API enforces the same check; this only decides what the panel offers.
+$ownTrash = FileQuarantine::openToUsers();
+$myParts = array_filter([
+	'myfiles' => ['fa-folder-open', 'panel.nav.files'],
+	'trash' => $ownTrash ? ['fa-trash', 'panel.nav.trash'] : null,
+	'boxes' => DropBoxes::offered() ? ['fa-inbox', 'panel.nav.boxes'] : null,
+]);
+if (in_array($tab, ['trash', 'boxes'], true) && !isset($myParts[$tab])) {
+	$tab = 'myfiles';
+}
+
 $canBrowseAll = $isAdmin || Permissions::has('files.view_all');
 
-// Handle POST actions (validates CSRF, admin-guards mutations, may set $error/$success).
 require __DIR__ . '/../src/includes/panel/controller.php';
 
-// Non-privileged users only get their personal tabs — plus the all-files browser when their
-// group grants it, and the ads manager when an ads permission opens it.
 if (
 	!$isAdmin
 	&& $tab !== 'myfiles' && $tab !== 'user' && $tab !== 'premium' && $tab !== 'notifications'
-	&& $tab !== 'myads'
+	&& $tab !== 'myads' && !isset($myParts[$tab])
 	&& !($tab === 'files' && $canBrowseAll)
 	&& !($tab === 'moderate' && $canModerationPanel)
 ) {
 	$tab = 'myfiles';
 }
 
-// pt 6: the Premium tab is everyone's, but only while there is a premium to be on.
-if ($tab === 'premium' && !PremiumController::isEnabled()) {
+if ($tab === 'premium' && !PremiumSettings::isEnabled()) {
 	$tab = $isAdmin ? 'dashboard' : 'myfiles';
 }
 
-// Faza 8: "Moje reklamy" exists while ad sales are on, for groups allowed to buy. The ads
-// manager stays reachable even when ads are off, so placements can be prepared before the
-// switch is flipped (public rendering is hard-gated regardless).
-if ($tab === 'myads' && (!AdsController::sellingEnabled() || (!$isAdmin && !Permissions::has('ads.buy')))) {
+if ($tab === 'myads' && !AdsSettings::myAdsVisible((int) $currentUser['id'])) {
 	$tab = $isAdmin ? 'dashboard' : 'myfiles';
 }
 
-// Faza 8: the buyer returning from PayU lands on ?tab=myads&order=… — same contract as
-// premium.php: ask the provider outright instead of waiting for a webhook that may never
-// reach this installation. `aderr` carries AdsController's checkout bounce codes.
-$myAdsNoticeText = '';
-$myAdsNoticeKind = '';
+$myAdsNotice = null;
 if ($tab === 'myads') {
 	$adErr = preg_replace('/[^a-z_]/', '', (string) ($_GET['aderr'] ?? ''));
 	if ($adErr !== '' && Lang::has('myads.err_' . $adErr)) {
-		$myAdsNoticeText = __('myads.err_' . $adErr);
-		$myAdsNoticeKind = 'error';
+		$myAdsNotice = ['state' => 'error', 'kind' => 'error', 'text' => __('myads.err_' . $adErr), 'order' => ''];
+	} elseif (($_GET['adok'] ?? '') === 'submitted') {
+		$myAdsNotice = ['state' => 'done', 'kind' => 'success', 'text' => __('myads.order_done'), 'order' => ''];
 	} elseif (!empty($_GET['order'])) {
-		$adOrder = PaymentRepository::byExtOrderId((string) $_GET['order']);
-		if ($adOrder && (int) $adOrder['user_id'] === (int) $currentUser['id']
-			&& ($adOrder['kind'] ?? '') === PaymentRepository::KIND_AD) {
-			// GET rendering is read-only; webhooks and the scheduled worker own reconciliation.
-			$adPaid = (string) $adOrder['status'] === PaymentRepository::COMPLETED;
-			$myAdsNoticeText = $adPaid ? __('myads.order_done') : __('myads.order_pending');
-			$myAdsNoticeKind = $adPaid ? 'success' : 'info';
-		}
+		$myAdsNotice = PaymentCheckout::notice((string) $_GET['order'], (int) $currentUser['id'], isset($_GET['error']));
 	}
 }
 
-// Whole-table totals: computed only for the two views that print them.
-$stats = $isAdmin && ($tab === 'files' || $tab === 'settings') ? FileManager::getStats() : [];
-$settings = $isAdmin ? Database::getAllSettings() : [];
+$stats = $isAdmin && ($tab === 'files' || $tab === 'settings') ? FileBrowser::getStats() : [];
+$settings = $isAdmin ? ($settingsDraft ?? []) + Database::getAllSettings() : [];
 
-// "My files" and "Account" show the same three personal counters. They used to render
-// placeholders ("0" / "…") and fill in over AJAX, so every switch between the two tabs
-// flashed the placeholder before the real number. Computing them here means the first paint
-// already carries the right values; the AJAX refresh then only confirms them.
 $userStats = ($tab === 'myfiles' || $tab === 'user')
 	? Database::getUserStats((int) $currentUser['id'])
 	: ['files_count' => 0, 'total_size' => 0, 'total_downloads' => 0];
-$theme = $_COOKIE['theme'] ?? 'dark';
+$tabs = [
+	'dashboard' => [$isAdmin, 'fa-gauge-high', 'panel.nav.dashboard'],
+	'files' => [$canBrowseAll, 'fa-folder', 'panel.nav.files'],
+	'users' => [$isAdmin, 'fa-users', 'panel.nav.users'],
+	'moderate' => [$canModerationPanel, 'fa-shield-halved', 'panel.nav.moderate'],
+	'settings' => [$isAdmin, 'fa-gear', 'panel.nav.settings'],
+	'myfiles' => [true, 'fa-folder-open', 'panel.nav.myfiles'],
+	'premium' => [!$isAdmin && PremiumSettings::isEnabled(), 'fa-gem', 'premium.nav'],
+	'myads' => [!$isAdmin && AdsSettings::myAdsVisible((int) $currentUser['id']), 'fa-rectangle-ad', 'panel.myads.nav'],
+	'notifications' => [true, 'fa-bell', 'notif.title'],
+	'user' => [true, 'fa-user', 'panel.nav.account'],
+];
+if (!isset($tabs[$tab]) && !isset($myParts[$tab])) {
+	$tab = $isAdmin ? 'dashboard' : 'myfiles';
+}
+$settingsTabs = [
+	'general' => 'panel.set.general',
+	'site' => 'panel.set.site',
+	'storage' => 'panel.set.storage',
+	'security' => 'panel.set.security',
+	'email' => 'panel.set.email',
+	'groups' => 'panel.users.groups',
+	'languages' => 'panel.lang.tab',
+	'premium' => 'panel.prem.tab',
+	'ads' => 'panel.ads.tab',
+	'notifications' => 'notif.title',
+	'system' => 'panel.set.system',
+];
+if (!isset($settingsTabs[$settingsTab])) {
+	$settingsTab = 'general';
+}
+$pages = [];
+foreach ($tabs as $key => [$offered, $icon, $label]) {
+	if (!$offered) {
+		continue;
+	}
+	$pages[] = ['?tab=' . $key, $icon, __($label)];
+	foreach ($key === 'settings' ? $settingsTabs : [] as $part => $partLabel) {
+		$pages[] = ['?tab=settings&stab=' . $part, $icon, __($label) . ' › ' . __($partLabel)];
+	}
+	foreach ($key === 'moderate' ? array_filter($modTabs, static fn(array $part): bool => (bool) $part[0]) : [] as $part => [, $partIcon, $partLabel]) {
+		$pages[] = ['?tab=moderate&mstab=' . $part, $partIcon, __($label) . ' › ' . __($partLabel)];
+	}
+	foreach ($key === 'myfiles' ? array_slice($myParts, 1, null, true) : [] as $part => [$partIcon, $partLabel]) {
+		$pages[] = ['?tab=' . $part, $partIcon, __($label) . ' › ' . __($partLabel)];
+	}
+}
+$tabOnBar = isset($myParts[$tab]) ? 'myfiles' : $tab;
+$tabName = $tabs[$tab][2] ?? $myParts[$tab][1];
+
+$inAds = ($tab === 'moderate' && $modTab === 'ads') || ($tab === 'settings' && $settingsTab === 'ads');
+$inSales = $tab === 'users' || ($tab === 'premium' && $canPremiumPanel) || ($tab === 'moderate' && $modTab === 'premium');
+$listsFiles = in_array($tab, ['files', 'myfiles'], true);
+$scripts = array_keys(array_filter([
+	'util' => true,
+	'api' => true,
+	'reauth' => true,
+	'ui' => true,
+	'captcha' => true,
+	'file-icons' => true,
+	'notifications' => true,
+	'panel-dialogs' => true,
+	'panel-lists' => true,
+	'panel-notifications' => $tab === 'notifications' || ($tab === 'settings' && $settingsTab === 'notifications'),
+	'panel-docs' => in_array($tab, ['settings', 'premium', 'myfiles'], true) || $inSales,
+	'panel-account-tools' => $tab === 'myfiles' || $tab === 'user',
+	'file-passwords' => $listsFiles,
+	'panel-file-tools' => $listsFiles,
+	'panel-filters' => $listsFiles,
+	'panel-files' => $tab === 'files',
+	'panel-myfiles' => $tab === 'myfiles',
+	'panel-collections' => $listsFiles,
+	'panel-file-options' => $listsFiles,
+	'panel-bulk-options' => $listsFiles,
+	'panel-trash' => $tab === 'trash' || ($tab === 'moderate' && $modTab === 'trash'),
+	'panel-boxes' => $tab === 'boxes',
+	'panel-users' => $tab === 'users',
+	'panel-settings' => in_array($tab, ['files', 'user', 'settings'], true),
+	'panel-languages' => $tab === 'user' || ($tab === 'settings' && $settingsTab === 'languages'),
+	'panel-groups' => $tab === 'users' || ($tab === 'settings' && $settingsTab === 'groups'),
+	'panel-moderation' => $tab === 'moderate' || $tab === 'users',
+	'panel-chart' => $tab === 'dashboard' || $tab === 'myads' || ($inAds && $tab === 'moderate') || ($inSales && $tab !== 'users'),
+	'panel-dashboard' => $tab === 'dashboard',
+	'panel-my-premium' => $inSales || $tab === 'premium',
+	'panel-premium' => $inSales,
+	'panel-plans' => $tab === 'settings' && $settingsTab === 'premium',
+	'panel-mail' => $tab === 'settings' && $settingsTab === 'email',
+	'panel-settings-history' => $tab === 'settings' && $settingsTab === 'system',
+	'panel-pages' => $tab === 'settings' && $settingsTab === 'site',
+	'panel-ads-common' => $inAds || $tab === 'myads',
+	'panel-ads' => $inAds,
+	'panel-myads' => $tab === 'myads',
+	'order-status' => $tab === 'myads',
+	'panel' => true,
+	'panel-table-sort' => true,
+	'panel-table-fit' => true,
+	'panel-tabs' => true,
+	'panel-events' => true,
+]));
+require_once __DIR__ . '/../src/includes/password_checklist.php';
 
 ?>
 <!DOCTYPE html>
-<html lang="<?= Lang::current() ?>">
+<html lang="<?= Lang::current() ?>"<?= Theme::attributes() ?>>
 
 <head>
 	<meta charset="UTF-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
-	<title><?= _h('panel.title') ?> - <?= htmlspecialchars(APP_NAME, ENT_QUOTES, 'UTF-8') ?></title>
+	<?= Theme::script(APP_URL) ?>
+	<title><?= _h($tabName) ?> - <?= _h('panel.title') ?> - <?= htmlspecialchars(APP_NAME, ENT_QUOTES, 'UTF-8') ?></title>
 	<link rel="stylesheet" href="<?= $appUrl ?>/assets/fontawesome/css/all.min.css?v=<?= APP_VERSION ?>">
 	<link rel="stylesheet" href="<?= $appUrl ?>/assets/css/base.css?v=<?= APP_VERSION ?>">
 	<link rel="stylesheet" href="<?= $appUrl ?>/assets/css/panel.css?v=<?= APP_VERSION ?>">
+	<link rel="stylesheet" href="<?= $appUrl ?>/assets/css/panel-tables.css?v=<?= APP_VERSION ?>">
 	<link rel="stylesheet" href="<?= $appUrl ?>/assets/css/background.css?v=<?= APP_VERSION ?>">
 	<link rel="stylesheet" href="<?= $appUrl ?>/assets/css/panel-forms.css?v=<?= APP_VERSION ?>">
 	<link rel="stylesheet" href="<?= $appUrl ?>/assets/css/panel-shell.css?v=<?= APP_VERSION ?>">
 	<link rel="stylesheet" href="<?= $appUrl ?>/assets/css/panel-features.css?v=<?= APP_VERSION ?>">
 	<link rel="stylesheet" href="<?= $appUrl ?>/assets/css/panel-premium.css?v=<?= APP_VERSION ?>">
 	<link rel="stylesheet" href="<?= $appUrl ?>/assets/css/panel-ads-admin.css?v=<?= APP_VERSION ?>">
-	<?php /* Shared with the public pages so the bell looks the same wherever the header is. */ ?>
+	<?php ?>
 	<link rel="stylesheet" href="<?= $appUrl ?>/assets/css/notifications.css?v=<?= APP_VERSION ?>">
 	<?php require __DIR__ . '/../src/includes/site_footer_assets.php'; ?>
 	<?php require_once __DIR__ . '/../src/includes/csrf_head.php'; ?>
+	<?php $i18nScope = $scripts; ?>
 	<?php require_once __DIR__ . '/../src/includes/i18n_head.php'; ?>
 </head>
 
-<body class="<?= $theme === 'light' ? 'light' : '' ?>">
+<body data-lang-reload>
 
 	<div class="container">
+		<?php $backgroundStill = $withCommandPalette = true; ?>
 		<?php require __DIR__ . '/../src/includes/header_ui.php'; ?>
-
-		<?php if ($success): ?>
-			<div class="alert alert-success"><i class="fa-solid fa-circle-check"></i> <?= htmlspecialchars($success) ?></div>
-		<?php endif; ?>
-		<?php if ($error): ?>
-			<div class="alert alert-error"><i class="fa-solid fa-circle-xmark"></i> <?= htmlspecialchars($error) ?></div>
-		<?php endif; ?>
 
 		<?php require __DIR__ . '/../src/includes/panel/views.php'; ?>
 		<?php require __DIR__ . '/../src/includes/site_footer.php'; ?>
 	</div>
 
-	<!-- Logged-in account modal (opened from the header person icon) -->
 	<div class="auth-modal" id="authModal">
 		<div class="auth-box">
 			<button class="auth-close" type="button" data-panel-action="close-auth" aria-label="<?= _h('common.close') ?>">
@@ -322,12 +375,9 @@ $theme = $_COOKIE['theme'] ?? 'dark';
 						<div class="auth-user-role"><?= $isAdmin ? _h('auth.role_admin') : _h('auth.role_user') ?></div>
 					</div>
 				</div>
-				<div class="session-info" id="sessionInfo" style="margin-bottom: 12px; display:none;">
-					<?= _h('panel.session_left') ?> <span id="sessionTime">-</span>
-				</div>
 				<div class="user-stats-grid" id="userStats" style="display:none;">
 					<div class="user-stat-card"><span><?= _h('auth.stat_files') ?></span><strong id="statFiles">0</strong></div>
-					<div class="user-stat-card"><span><?= _h('auth.stat_size') ?></span><strong id="statSize">0 MB</strong></div>
+					<div class="user-stat-card"><span><?= _h('auth.stat_size') ?></span><strong id="statSize">0</strong></div>
 					<div class="user-stat-card"><span><?= _h('auth.stat_downloads') ?></span><strong id="statDownloads">0</strong></div>
 				</div>
 				<div class="auth-links">
@@ -359,20 +409,17 @@ $theme = $_COOKIE['theme'] ?? 'dark';
 
 	<?php require __DIR__ . '/../src/includes/panel/modals.php'; ?>
 
-	<?php
-	$panelBootstrap = json_encode([
+	<?= PublicPage::data('panelBootstrap', [
 		'appUrl' => $appUrl,
 		'apiUrl' => $appUrl . '/api.php',
-		'host' => $_SERVER['HTTP_HOST'] ?? 'localhost',
+		'host' => (string) parse_url($appUrl, PHP_URL_HOST),
 		'tab' => $tab,
-		'subTab' => $settingsTab,
 		'modTab' => $modTab,
-		'adsTab' => $adsTab,
 		'isAdmin' => (bool) $isAdmin,
 		'isMod' => (bool) $isMod,
-		'loggedIn' => true,
-		// Date fields are read with strtotime() in this zone; the panel shows them in it too.
 		'timeZone' => date_default_timezone_get(),
+		'adsMaxBytes' => AdBanner::maxBytes(),
+		'adsMaxLabel' => formatSize(AdBanner::maxBytes()),
 		'inputLimits' => [
 			'usernameMin' => InputLimits::usernameMin(),
 			'usernameMax' => InputLimits::usernameMax(),
@@ -380,52 +427,15 @@ $theme = $_COOKIE['theme'] ?? 'dark';
 			'passwordMin' => InputLimits::accountPasswordMin(),
 			'passwordMax' => InputLimits::accountPasswordMax(),
 		],
-		// UI hints only. Every API endpoint enforces the permission again.
+		'trashDays' => $isAdmin || $ownTrash ? FileQuarantine::retentionDays() : 0,
+		'recentAuthLeft' => recentAuthenticationLeft(),
+		'panelAuthLeft' => panelAuthorizationLeft($currentUser),
 		'perms' => Permissions::forCurrentUser(),
-	], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
-	if ($panelBootstrap === false) {
-		$panelBootstrap = '{}';
-	}
-	?>
-	<div id="panelBootstrap" hidden
-		data-config="<?= htmlspecialchars(
-			$panelBootstrap,
-			ENT_QUOTES | ENT_SUBSTITUTE,
-			'UTF-8'
-		) ?>"></div>
-	<?php /* Admin-only modules are not shipped to everyone: panel.js tolerates their absence (`|| {}`). */ ?>
-	<script src="<?= $appUrl ?>/assets/js/util.js?v=<?= APP_VERSION ?>"></script>
-	<script src="<?= $appUrl ?>/assets/js/api.js?v=<?= APP_VERSION ?>"></script>
-	<script src="<?= $appUrl ?>/assets/js/reauth.js?v=<?= APP_VERSION ?>"></script>
-	<script src="<?= $appUrl ?>/assets/js/ui.js?v=<?= APP_VERSION ?>"></script>
-	<script src="<?= $appUrl ?>/assets/js/file-icons.js?v=<?= APP_VERSION ?>"></script>
-	<script src="<?= $appUrl ?>/assets/js/notifications.js?v=<?= APP_VERSION ?>"></script>
-	<script src="<?= $appUrl ?>/assets/js/panel-notifications.js?v=<?= APP_VERSION ?>"></script>
-	<script src="<?= $appUrl ?>/assets/js/panel-docs.js?v=<?= APP_VERSION ?>"></script>
-	<script src="<?= $appUrl ?>/assets/js/panel-account-tools.js?v=<?= APP_VERSION ?>"></script>
-	<script src="<?= $appUrl ?>/assets/js/panel-files.js?v=<?= APP_VERSION ?>"></script>
-	<?php if ($isAdmin): ?>
-		<script src="<?= $appUrl ?>/assets/js/panel-users.js?v=<?= APP_VERSION ?>"></script>
-	<?php endif; ?>
-	<script src="<?= $appUrl ?>/assets/js/panel-settings.js?v=<?= APP_VERSION ?>"></script>
-	<script src="<?= $appUrl ?>/assets/js/panel-languages.js?v=<?= APP_VERSION ?>"></script>
-	<?php if ($isAdmin): ?>
-		<script src="<?= $appUrl ?>/assets/js/panel-groups.js?v=<?= APP_VERSION ?>"></script>
-	<?php endif; ?>
-	<?php if ($isAdmin || $canModerationPanel): ?>
-		<script src="<?= $appUrl ?>/assets/js/panel-moderation.js?v=<?= APP_VERSION ?>"></script>
-	<?php endif; ?>
-	<?php if ($isAdmin): ?>
-		<script src="<?= $appUrl ?>/assets/js/panel-dashboard.js?v=<?= APP_VERSION ?>"></script>
-	<?php endif; ?>
-	<script src="<?= $appUrl ?>/assets/js/panel-premium.js?v=<?= APP_VERSION ?>"></script>
-	<?php if ($isAdmin || $canAdsPanel || $tab === 'myads'): ?>
-		<script src="<?= $appUrl ?>/assets/js/panel-ads.js?v=<?= APP_VERSION ?>"></script>
-	<?php endif; ?>
-	<script src="<?= $appUrl ?>/assets/js/panel.js?v=<?= APP_VERSION ?>"></script>
-	<script src="<?= $appUrl ?>/assets/js/panel-table-sort.js?v=<?= APP_VERSION ?>"></script>
-	<script src="<?= $appUrl ?>/assets/js/panel-tabs.js?v=<?= APP_VERSION ?>"></script>
-	<script src="<?= $appUrl ?>/assets/js/panel-events.js?v=<?= APP_VERSION ?>"></script>
+		'pages' => $pages,
+	]) ?>
+	<?php foreach ($scripts as $script): ?>
+		<script src="<?= $appUrl ?>/assets/js/<?= $script ?>.js?v=<?= APP_VERSION ?>"></script>
+	<?php endforeach; ?>
 </body>
 
 </html>

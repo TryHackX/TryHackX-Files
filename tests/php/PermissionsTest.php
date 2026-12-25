@@ -1,17 +1,9 @@
 <?php
 
-/**
- * Permissions: the rules that decide what a non-admin group can do in the all-files browser.
- *
- * These are pure functions over a permission list, so they are tested directly rather than
- * through HTTP — the controller's job is only to call them, and getting the dependency and
- * staff-only rules wrong is what would actually leak data.
- */
 final class PermissionsTest extends RepoTestCase
 {
 	protected function setUp(): void
 	{
-		// forCurrentUser()/isStaff() read the session; start each test as nobody.
 		$_SESSION = [];
 		$this->truncate('api_keys', 'upload_tokens', 'download_tokens', 'recovery_tokens', 'users');
 		Database::invalidateSettingsCache();
@@ -27,15 +19,12 @@ final class PermissionsTest extends RepoTestCase
 
 	public function testNormalizeDropsChildWithoutParent(): void
 	{
-		// Every browsing capability hangs off view_all; without it none of them mean anything.
 		$this->assertSame([], Permissions::normalize(['files.search_all', 'files.see_owner']));
 		$this->assertSame([], Permissions::normalize(['filter.size']));
 	}
 
 	public function testNormalizeCollapsesWholeChain(): void
 	{
-		// filter.ip needs advanced_filters, which needs view_all — dropping the root must
-		// cascade all the way down rather than leaving an orphaned filter behind.
 		$this->assertSame([], Permissions::normalize(['filter.ip', 'files.advanced_filters']));
 
 		$this->assertSame(
@@ -79,7 +68,6 @@ final class PermissionsTest extends RepoTestCase
 			'ads.metrics',
 		])];
 
-		// Plain users never receive staff capabilities, however their group is configured.
 		$user = Permissions::forGroup($group, 'user');
 		$this->assertContains('files.view_all', $user);
 		$this->assertNotContains('files.see_ip', $user);
@@ -88,7 +76,6 @@ final class PermissionsTest extends RepoTestCase
 		$this->assertNotContains('premium.metrics', $user);
 		$this->assertNotContains('ads.metrics', $user);
 
-		// Moderator operations come from the role-bound system group, not the plan group.
 		$mod = Permissions::forGroup($group, 'moderator');
 		$this->assertContains('files.view_all', $mod);
 		$this->assertNotContains('files.see_ip', $mod);

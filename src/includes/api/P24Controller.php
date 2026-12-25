@@ -1,15 +1,15 @@
 <?php
-/** Signed Przelewy24 transaction and refund callbacks. */
+
 final class P24Controller
 {
 	public static function handleNotify(): void
 	{
-		header('Content-Type: application/json');
-		$body = self::body();
-		if ($body === null || !P24::verifyNotification($body)) {
-			http_response_code(400);
-			Database::logAudit('p24_notify_rejected', 'invalid JSON or signature');
-			echo json_encode(['success' => false]);
+		$body = self::body('p24_notify_rejected');
+		if ($body === null) {
+			return;
+		}
+		if (!P24::verifyNotification($body)) {
+			PaymentController::refuse('p24_notify_rejected', 'invalid JSON or signature');
 			return;
 		}
 
@@ -17,17 +17,10 @@ final class P24Controller
 		$orderId = (int) ($body['orderId'] ?? 0);
 		$amount = (int) ($body['amount'] ?? 0);
 		$currency = strtoupper((string) ($body['currency'] ?? ''));
-		PaymentRepository::recordProviderEvent(
-			'przelewy24',
-			P24::notificationEventId($body),
-			$sessionId,
-			'paid'
-		);
+		PaymentRepository::recordProviderEvent('przelewy24', P24::notificationEventId($body), $sessionId, 'paid');
 
-		$payment = $sessionId !== '' ? PaymentRepository::byExtOrderId($sessionId) : null;
-		if (!$payment || (string) ($payment['provider'] ?? '') !== 'przelewy24') {
-			Database::logAudit('p24_notify_unknown_order', $sessionId);
-			echo json_encode(['success' => true]);
+		$payment = self::find($sessionId, 'p24_notify_unknown_order');
+		if ($payment === null) {
 			return;
 		}
 		if (in_array((string) ($payment['status'] ?? ''), [
@@ -35,16 +28,15 @@ final class P24Controller
 			PaymentRepository::REFUNDING,
 			PaymentRepository::REFUNDED,
 		], true)) {
-			echo json_encode(['success' => true]);
+			PaymentController::answer(200, true);
 			return;
 		}
 		$knownOrderId = (int) ($payment['provider_order_id'] ?? 0);
 		if ($orderId < 1 || ($knownOrderId > 0 && $knownOrderId !== $orderId)
 			|| $amount !== (int) $payment['amount_minor']
 			|| $currency !== strtoupper((string) $payment['currency'])) {
-			http_response_code(400);
-			PaymentRepository::noteGrantError($sessionId, 'p24_notification_mismatch');
-			echo json_encode(['success' => false]);
+			GrantLedger::noteError($sessionId, 'p24_notification_mismatch');
+			PaymentController::answer(400, false);
 			return;
 		}
 		if ($knownOrderId < 1) {
@@ -52,134 +44,97 @@ final class P24Controller
 			$payment['provider_order_id'] = (string) $orderId;
 		}
 
-		// P24 does not settle the transaction for the merchant until this explicit verification.
 		if (!P24::verifyTransaction($sessionId, $orderId, $amount, $currency)) {
-			http_response_code(503);
-			echo json_encode(['success' => false]);
+			PaymentController::answer(503, false);
 			return;
 		}
-		if (!PaymentReconciler::fulfil($payment, $amount, $currency, 'p24-notify')) {
-			$fresh = PaymentRepository::byExtOrderId($sessionId);
-			// A permanent failure is recorded for an operator; asking P24 to call again would
-			// only repeat it, so the notification counts as understood.
-			if (($fresh['status'] ?? '') !== PaymentRepository::COMPLETED
-				&& !PaymentReconciler::isPermanentError($fresh['fulfillment_last_error'] ?? null)) {
-				http_response_code(503);
-				echo json_encode(['success' => false]);
-				return;
-			}
+		if (!PaymentReconciler::fulfil($payment, $amount, $currency, 'p24-notify') && PaymentController::shouldRetry($sessionId)) {
+			PaymentController::answer(503, false);
+			return;
 		}
-		echo json_encode(['success' => true]);
+		PaymentController::answer(200, true);
 	}
 
 	public static function handleRefundNotify(): void
 	{
-		header('Content-Type: application/json');
-		$body = self::body();
-		if ($body === null || !P24::verifyRefundNotification($body)) {
-			http_response_code(400);
-			Database::logAudit('p24_refund_notify_rejected', 'invalid JSON or signature');
-			echo json_encode(['success' => false]);
+		$body = self::body('p24_refund_notify_rejected');
+		if ($body === null) {
+			return;
+		}
+		if (!P24::verifyRefundNotification($body)) {
+			PaymentController::refuse('p24_refund_notify_rejected', 'invalid JSON or signature');
 			return;
 		}
 
 		$sessionId = trim((string) ($body['sessionId'] ?? ''));
-		$payment = $sessionId !== '' ? PaymentRepository::byExtOrderId($sessionId) : null;
-		PaymentRepository::recordProviderEvent(
-			'p24-refund',
-			P24::refundEventId($body),
-			$sessionId,
-			(int) ($body['status'] ?? -1) === 0 ? 'completed' : 'rejected'
-		);
-		if (!$payment || (string) ($payment['provider'] ?? '') !== 'przelewy24') {
-			Database::logAudit('p24_refund_unknown_order', $sessionId);
-			echo json_encode(['success' => true]);
+		$done = (int) ($body['status'] ?? -1) === 0;
+		PaymentRepository::recordProviderEvent('p24-refund', P24::refundEventId($body), $sessionId, $done ? 'completed' : 'rejected');
+		$payment = self::find($sessionId, 'p24_refund_unknown_order');
+		if ($payment === null) {
 			return;
 		}
-		if ((string) ($payment['status'] ?? '') === PaymentRepository::REFUNDED) {
-			echo json_encode(['success' => true]);
+		$status = (string) ($payment['status'] ?? '');
+		if ($status === PaymentRepository::REFUNDED) {
+			PaymentController::answer(200, true);
 			return;
 		}
 
-		$context = PaymentRepository::refundContext($payment);
-		$token = (string) ($context['token'] ?? '');
-		$matches = $token !== ''
-			&& hash_equals((string) ($context['refundsUuid'] ?? ''), (string) ($body['refundsUuid'] ?? ''))
+		$context = RefundLedger::context($payment);
+		$matches = (string) ($context['refundsUuid'] ?? '') !== ''
+			&& hash_equals((string) $context['refundsUuid'], (string) ($body['refundsUuid'] ?? ''))
 			&& (int) ($payment['provider_order_id'] ?? 0) === (int) ($body['orderId'] ?? 0)
 			&& (int) $payment['amount_minor'] === (int) ($body['amount'] ?? 0)
-			&& strtoupper((string) $payment['currency']) === strtoupper((string) ($body['currency'] ?? ''));
-		if (!empty($body['requestId']) && !hash_equals(
-			(string) ($context['requestId'] ?? ''),
-			(string) $body['requestId']
-		)) {
-			$matches = false;
-		}
+			&& strtoupper((string) $payment['currency']) === strtoupper((string) ($body['currency'] ?? ''))
+			&& (empty($body['requestId']) || hash_equals((string) ($context['requestId'] ?? ''), (string) $body['requestId']));
 		if (!$matches) {
-			http_response_code(409);
-			Database::logAudit('p24_refund_mismatch', $sessionId);
-			echo json_encode(['success' => false]);
+			AuditService::logOncePerWindow('p24_refund_mismatch', $sessionId);
+			PaymentController::answer(409, false);
 			return;
 		}
 
-		if ((int) ($body['status'] ?? -1) !== 0) {
-			PaymentRepository::releaseRefund($sessionId, $token);
-			Database::logAudit('p24_refund_rejected', $sessionId);
-			echo json_encode(['success' => true]);
-			return;
-		}
-
-		$snapshot = json_decode((string) ($payment['product_snapshot'] ?? ''), true);
-		$product = is_array($snapshot['product'] ?? null) ? $snapshot['product'] : [];
-		$isPlan = ($payment['kind'] ?? '') === PaymentRepository::KIND_PURCHASE;
-		$expectedGroupId = $isPlan ? (int) ($product['group_id'] ?? 0) : 0;
-		$finalized = PaymentRepository::finalizeRefund($sessionId, $token, $expectedGroupId);
-		if (empty($finalized['success'])) {
-			http_response_code(503);
-			echo json_encode(['success' => false]);
-			return;
-		}
-
-		$userId = (int) ($finalized['user_id'] ?? 0);
-		$name = (string) ($product['name'] ?? $sessionId);
-		if ($isPlan && !empty($finalized['revoked'])) {
-			$actorId = (int) ($context['actorId'] ?? 0);
-			if ($actorId > 0) {
-				PaymentRepository::recordAdminAction(
-					PaymentRepository::KIND_ADMIN_REVOKE,
-					(int) ($payment['plan_id'] ?? 0),
-					$userId,
-					$actorId
-				);
+		$token = $status === PaymentRepository::REFUNDING ? (string) ($payment['processing_token'] ?? '') : '';
+		if (!$done) {
+			if ($token !== '') {
+				PaymentRefunds::refused($payment, $token, 'refused by the provider');
 			}
-			Notifications::send($userId, 'plan.revoked', [
-				'subject' => $name,
-				'data' => ['until' => __('mail.plan_no_expiry')],
-				'link' => APP_URL . '/panel.php?tab=premium',
-			]);
+			PaymentController::answer(200, true);
+			return;
 		}
-		Notifications::send($userId, 'payment.refunded', [
-			'subject' => $name,
-			'data' => [
-				'amount' => number_format(((int) $payment['amount_minor']) / 100, 2, ',', ' ')
-					. ' ' . $payment['currency'],
-			],
-			'link' => APP_URL . '/panel.php?tab=' . ($isPlan ? 'premium' : 'myads'),
-		]);
-		Database::logAudit(
-			'p24_refund_completed',
-			$sessionId . (!empty($finalized['revoked']) ? ' + revoke' : ''),
-			$userId ?: null
-		);
-		echo json_encode(['success' => true]);
+		if ($token === '') {
+			$token = (string) RefundLedger::claim($sessionId);
+		}
+		$result = $token !== ''
+			? PaymentRefunds::complete($payment, $token, (int) ($context['actorId'] ?? 0))
+			: ['state' => 'failed'];
+		PaymentController::answer($result['state'] === 'ok' ? 200 : 503, $result['state'] === 'ok');
 	}
 
-	private static function body(): ?array
+	/** @return array<string, mixed>|null */
+	private static function body(string $event): ?array
 	{
-		$raw = (string) file_get_contents('php://input');
-		if ($raw === '' || strlen($raw) > 65536) {
+		$raw = PaymentController::notificationBody(P24::isConfigured(), $event);
+		if ($raw === null) {
 			return null;
 		}
 		$body = json_decode($raw, true);
-		return is_array($body) ? $body : null;
+		return is_array($body) ? $body : [];
+	}
+
+	/** @return array<string, mixed>|null */
+	private static function find(string $sessionId, string $event): ?array
+	{
+		try {
+			$payment = $sessionId !== '' ? PaymentRepository::findOrFail($sessionId) : null;
+		} catch (Throwable $e) {
+			error_log('Przelewy24 notification could not be stored: ' . $e->getMessage());
+			PaymentController::answer(503, false);
+			return null;
+		}
+		if (!$payment || (string) ($payment['provider'] ?? '') !== 'przelewy24') {
+			AuditService::logOncePerWindow($event, $sessionId);
+			PaymentController::answer(200, true);
+			return null;
+		}
+		return $payment;
 	}
 }

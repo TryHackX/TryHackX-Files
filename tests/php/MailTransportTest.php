@@ -1,13 +1,5 @@
 <?php
 
-/**
- * Outbox delivery over SMTP: what reaches the wire, and what a refusal leaves behind.
- *
- * The `local` transport exists because PHP mail() cannot submit through Postfix's setgid
- * postdrop under `NoNewPrivileges` — it blocks in the helper instead of failing, which stopped
- * this application's mail for four days in August 2026. Everything here is therefore about
- * bounded failure as much as about successful delivery.
- */
 final class MailTransportTest extends RepoTestCase
 {
 	/** @var list<array{0:resource,1:array<int,resource>}> */
@@ -83,7 +75,6 @@ final class MailTransportTest extends RepoTestCase
 		$this->assertStringContainsString('Content-Transfer-Encoding: base64', $headers);
 		$this->assertMatchesRegularExpression('/^Message-ID: <[0-9a-f]{32}@example\.test>\r?$/m', $headers);
 
-		// Base64 keeps the 8-bit HTML body and its long style attributes legal on the wire.
 		foreach (explode("\r\n", trim($body)) as $line) {
 			$this->assertLessThanOrEqual(998, strlen($line));
 		}
@@ -98,27 +89,83 @@ final class MailTransportTest extends RepoTestCase
 		$this->assertNull($row['last_error']);
 	}
 
-	public function testRejectedRecipientIsRetriedAndRecordsTheServerReply(): void
+	/** @return array<string, mixed> */
+	private static function row(): array
 	{
-		$this->startStubServer('550 5.1.1 <user@example.test> Recipient rejected');
-		$this->assertTrue(MailService::send(
-			'user@example.test',
-			'Rejected subject',
-			'Rejected body',
-			'local-rejected-key'
-		));
+		return Database::getInstance()->query('SELECT * FROM `' . Database::table('mail_outbox') . '`')->fetch(PDO::FETCH_ASSOC);
+	}
+
+	/** @return array<string, array{0: string, 1: string}> */
+	public static function refusals(): array
+	{
+		return [
+			'an address that does not exist' => ['550 5.1.1 <user@example.test> Recipient rejected', 'dead'],
+			'a full mailbox' => ['552 5.2.2 Mailbox full', 'dead'],
+			'a sender that may not use the relay' => ['554 5.7.1 <user@example.test>: Relay access denied', 'pending'],
+			'come back later' => ['450 4.2.0 Greylisted', 'pending'],
+		];
+	}
+
+	#[\PHPUnit\Framework\Attributes\DataProvider('refusals')]
+	public function testOnlyAFinalRefusalEndsTheTries(string $reply, string $status): void
+	{
+		$this->startStubServer($reply);
+		$this->assertTrue(MailService::send('user@example.test', 'Rejected subject', 'Rejected body', 'local-rejected-key'));
 
 		$result = MailService::processBatch('worker-local', 5);
-		$this->assertSame(1, $result['retried']);
-		$this->assertSame(0, $result['sent']);
-		$this->assertStringContainsString('RCPT TO rejected: 550', (string) ($result['error'] ?? ''));
+		$this->assertSame([0, 1], [$result['sent'], $result[$status === 'dead' ? 'dead' : 'retried']]);
+		$this->assertStringContainsString('RCPT TO rejected: ' . substr($reply, 0, 3), (string) ($result['error'] ?? ''));
 
-		$row = Database::getInstance()->query(
-			"SELECT `status`,`attempts`,`last_error` FROM `" . Database::table('mail_outbox') . "`"
-		)->fetch(PDO::FETCH_ASSOC);
-		$this->assertSame('pending', $row['status']);
-		$this->assertSame(1, (int) $row['attempts']);
-		$this->assertStringContainsString('Recipient rejected', (string) $row['last_error']);
+		$row = self::row();
+		$this->assertSame([$status, 1], [$row['status'], (int) $row['attempts']]);
+		$this->assertSame('SMTP RCPT TO rejected: ' . $reply, $row['last_error']);
+	}
+
+	public function testAServerThatConfirmsLateHasTheMessageOnce(): void
+	{
+		$transcript = $this->startStubServer('250 2.1.5 Ok', '2');
+		$this->assertTrue(MailService::send('user@example.test', 'Slow subject', 'Slow body', 'slow-key'));
+		$impatient = (new ReflectionMethod(MailService::class, 'transport'))->invoke(null, 'local');
+		$impatient = ['io' => 1, 'deadline' => 1] + $impatient;
+		$submit = new ReflectionMethod(MailService::class, 'submit');
+		$result = MailService::processBatch('worker-local', 5, 120, static function (array $row) use ($submit, $impatient): bool {
+			$submit->invoke(null, $impatient, $row);
+			return true;
+		});
+		$this->assertSame(1, $result['sent'], json_encode($result));
+		$this->assertStringContainsString('Slow body', base64_decode((string) preg_replace('/^.*?\r?\n\r?\n/s', '', $this->readTranscript($transcript)['data'])));
+	}
+
+	public function testAMessageThatMayHaveArrivedWaitsAndKeepsItsIdentity(): void
+	{
+		$this->assertTrue(MailService::send('user@example.test', 'Lost answer', 'Body', 'lost-key'));
+		$ids = [];
+		foreach (['first', 'second'] as $attempt) {
+			$transcript = $this->startStubServer('250 2.1.5 Ok', 'drop');
+			$result = MailService::processBatch('worker-local', 5);
+			$this->assertSame(1, $result['retried'], json_encode($result));
+			$this->assertGreaterThanOrEqual(time() + 895, (int) self::row()['next_attempt_at'], $attempt);
+			preg_match('/^Message-ID: (<[a-f0-9]{32}@example\.test>)\r?$/m', $this->readTranscript($transcript)['data'], $id);
+			$ids[] = $id[1] ?? null;
+			Database::getInstance()->exec('UPDATE `' . Database::table('mail_outbox') . '` SET `next_attempt_at` = 0');
+		}
+		$this->assertNotNull($ids[0]);
+		$this->assertSame($ids[0], $ids[1]);
+	}
+
+	public function testTheWorkerItselfSendsAndTakesBackWhatWasGivenUpOn(): void
+	{
+		$this->assertTrue(MailService::send('user@example.test', 'From the worker', 'Body', 'worker-key'));
+		Database::getInstance()->exec('UPDATE `' . Database::table('mail_outbox') . "` SET `status` = 'dead', `attempts` = 21");
+		$environment = ['FILEHOST_CANONICAL_URL' => 'https://files.example.test'];
+		[$code, $output] = self::runScript('mail-worker.php', ['--requeue-dead'], $environment);
+		$this->assertSame([0, "1 message(s) will be sent again.\n"], [$code, $output], $output);
+
+		$transcript = $this->startStubServer();
+		[$code, $output] = self::runScript('mail-worker.php', [], $environment + ['FILEHOST_LOCAL_MTA' => (string) getenv('FILEHOST_LOCAL_MTA')]);
+		$this->assertSame(0, $code, $output);
+		$this->assertStringContainsString('"sent":1', $output);
+		$this->assertStringContainsString('<user@example.test>', $this->readTranscript($transcript)['rcpt_to']);
 	}
 
 	public function testUnreachableMtaFailsQuicklyInsteadOfBlockingTheWorker(): void
@@ -170,7 +217,6 @@ final class MailTransportTest extends RepoTestCase
 		);
 	}
 
-	/** The one combination that needs a decision: `php` where mail() cannot work. */
 	#[\PHPUnit\Framework\Attributes\DataProvider('guardedTransports')]
 	public function testTheGuardDecidesWhatPhpMailMeansUnderNoNewPrivileges(
 		string $method,
@@ -213,14 +259,6 @@ final class MailTransportTest extends RepoTestCase
 		$this->assertSame('off', MailService::phpMailGuard());
 	}
 
-	/**
-	 * The panel cannot read the worker's sandbox, so the worker has to write it down.
-	 *
-	 * NoNewPrivileges belongs to one process tree: PHP-FPM answers "no" however the worker is
-	 * running, and there is no socket to ask over. The snapshot in the data directory is the
-	 * only honest source, which also means a worker that stopped must read as stale rather
-	 * than as good news.
-	 */
 	public function testTheWorkerSnapshotIsReadableAndGoesStale(): void
 	{
 		$path = DATA_DIR . '/mail-worker.json';
@@ -247,8 +285,7 @@ final class MailTransportTest extends RepoTestCase
 		$this->assertNull(MailService::runtime(), 'a damaged snapshot is no snapshot');
 	}
 
-	/** Start the stub, point the local transport at it, and return its transcript path. */
-	private function startStubServer(string $rcptReply = '250 2.1.5 Ok'): string
+	private function startStubServer(string $rcptReply = '250 2.1.5 Ok', string $confirm = '0'): string
 	{
 		$tag = bin2hex(random_bytes(8));
 		$portPath = DATA_DIR . '/smtp-port-' . $tag;
@@ -263,6 +300,7 @@ final class MailTransportTest extends RepoTestCase
 				$portPath,
 				$transcriptPath,
 				$rcptReply,
+				$confirm,
 			],
 			[0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
 			$pipes,
@@ -305,7 +343,6 @@ final class MailTransportTest extends RepoTestCase
 		return $decoded;
 	}
 
-	/** A loopback port nothing listens on, so the connect is refused rather than timing out. */
 	private function closedPort(): int
 	{
 		$errno = 0;

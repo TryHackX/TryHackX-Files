@@ -9,22 +9,21 @@
 	const showNotification = (message, type = 'success', anchor = null) =>
 		window.showNotification(message, type, anchor);
 
-	// The panel's shared helper. The local copy set the colour class without `show`, and an
-	// .auth-message stays display:none until shown, so none of this module's messages appeared.
 	const flashMessage = (...args) => window.flashMessage(...args);
-	/* ------------------------------------------------------------------ *
-	 * Language management (Faza 6 · #3) — install / enable / remove UI languages
-	 * ------------------------------------------------------------------ */
 	let languages = [];
-	let knownLanguages = [];   // code → display-name table, for the add-language hints
-	let pendingLangStrings = null; // parsed JSON from the picked file, until it is submitted
+	let knownLanguages = [];
+	let pendingLangStrings = null;
 
 	async function loadLanguages() {
 		const body = document.getElementById('languagesBody');
 		if (!body) return;
 		try {
 			const d = await FHApi.get('admin_languages');
-			languages = (d.success && d.languages) ? d.languages : [];
+			if (!d.success) {
+				body.innerHTML = `<tr><td colspan="7" class="empty">${esc(d.error || t('common.error'))}</td></tr>`;
+				return;
+			}
+			languages = d.languages || [];
 			knownLanguages = d.known || [];
 			renderLanguages(d.default || 'pl');
 			renderHeaderLangSwitch();
@@ -33,30 +32,18 @@
 		}
 	}
 
-	/**
-	 * pt 2: repaint the header's own `.lang-switch` from the list we just loaded.
-	 *
-	 * The switcher is server-rendered from `Lang::forSwitcher()`, so flipping "In the header"
-	 * used to change nothing visible until the next page load — the one place where the effect
-	 * of the switch is supposed to be immediate. The freshly fetched rows already carry the
-	 * post-save state (the endpoint invalidates the cache before answering), so this is a
-	 * repaint of saved truth, not an optimistic guess.
-	 *
-	 * Mirrors header_ui.php: same order, same `?lang=` links, same `active` marker — and
-	 * `ui.js` keeps handling the clicks, since it delegates from `document`.
-	 */
 	function renderHeaderLangSwitch() {
 		const box = document.querySelector('.lang-switch');
 		if (!box || !languages.length) return;
 
 		const shown = languages.filter(l => l.enabled && l.switcher);
-		if (!shown.length) return; // the server refuses to empty the list; don't invent an empty one
+		if (!shown.length) return;
 
 		const current = window.LANG;
 		const url = new URL(window.location.href);
 		box.innerHTML = shown.map(l => {
 			url.searchParams.set('lang', l.code);
-			return `<a href="${esc(url.pathname + url.search)}" class="lang-opt${l.code === current ? ' active' : ''}"
+			return `<a href="${esc(url.pathname + url.search)}" class="lang-opt${l.code === current ? ' active" aria-current="true' : ''}"
 				hreflang="${esc(l.code)}" title="${esc(l.name)}">${esc(l.code.toUpperCase())}</a>`;
 		}).join('');
 	}
@@ -68,49 +55,42 @@
 			body.innerHTML = `<tr><td colspan="7" class="empty">—</td></tr>`;
 			return;
 		}
-		// pt 6: one switch shape, three lists — installed/enabled, shown in the header switcher,
-		// and offerable to users (which also bounds automatic Accept-Language matching).
-		// `event.currentTarget` is passed on so the confirmation tooltip can be anchored to the
-		// switch that was flipped, like every other bit of feedback in the panel (pkt 2).
 		const sw = (code, scope, on) => `<label class="lang-toggle"><input type="checkbox" ${on ? 'checked' : ''}
 			data-fh-change="toggleLanguage(${jsArg(code)}, this.checked, '${scope}')"><span></span></label>`;
 
 		body.innerHTML = languages.map(l => {
 			const badges =
 				(l.builtIn ? ` <span class="badge badge-muted">${esc(t('panel.lang.builtin'))}</span>` : '') +
+				(l.added ? ` <span class="badge badge-muted">${esc(t(l.shipped ? 'panel.lang.changed' : 'panel.lang.added'))}</span>` : '') +
 				(l.code === defaultCode ? ` <span class="badge badge-success">${esc(t('panel.lang.default'))}</span>` : '');
-			// A built-in can be neither switched off nor removed — the UI would have nothing to
-			// fall back to. Show a padlock rather than a control that always errors. Where it is
-			// *shown* is a presentation choice, so those two columns stay editable for it.
 			const toggle = l.builtIn
 				? `<span class="action-btn locked" title="${esc(t('panel.lang.builtin_lock'))}"><i class="fa-solid fa-lock"></i></span>`
 				: sw(l.code, 'enabled', l.enabled);
-			const del = l.builtIn
-				? ''
-				: `<button class="action-btn del" data-fh-click="askDeleteLanguage(${jsArg(l.code)}, ${jsArg(l.name)})" title="${esc(t('common.delete'))}"><i class="fa-solid fa-trash"></i></button>`;
+			const missing = l.total - l.strings;
+			const fill = missing > 0
+				? `<button class="action-btn" data-fh-click="exportLanguage(${jsArg(l.code)}, true)" title="${esc(t('panel.lang.export_missing', { n: missing }))}"><i class="fa-solid fa-list-check"></i></button>`
+				: '';
+			const del = l.added
+				? `<button class="action-btn del" data-fh-click="askDeleteLanguage(${jsArg(l.code)}, ${jsArg(l.name)})" title="${esc(t(l.shipped ? 'panel.lang.restore' : 'common.delete'))}"><i class="fa-solid ${l.shipped ? 'fa-rotate-left' : 'fa-trash'}"></i></button>`
+				: '';
 			return `<tr>
 				<td><strong>${esc(l.name)}</strong>${badges}</td>
 				<td><code>${esc(l.code)}</code></td>
-				<td><div class="lang-coverage" title="${l.strings} / 100%">
-						<i style="width:${Math.min(100, l.coverage)}%"></i></div>
+				<td><div class="lang-coverage" title="${esc(t('panel.lang.texts', { have: l.strings, total: l.total }))}">
+						<i style="width:${l.coverage}%"></i></div>
 					<small style="color:var(--text-muted)">${l.coverage}%</small></td>
 				<td>${toggle}</td>
 				<td>${l.enabled ? sw(l.code, 'switcher', l.switcher) : '<span class="lang-na">—</span>'}</td>
 				<td>${l.enabled ? sw(l.code, 'users', l.users) : '<span class="lang-na">—</span>'}</td>
-				<td><div class="actions">
+				<td class="col-actions"><div class="actions">
 					<button class="action-btn" data-fh-click="askDuplicateLanguage(${jsArg(l.code)})" title="${esc(t('panel.lang.duplicate'))}"><i class="fa-solid fa-copy"></i></button>
 					<button class="action-btn" data-fh-click="exportLanguage(${jsArg(l.code)})" title="${esc(t('panel.lang.export'))}"><i class="fa-solid fa-download"></i></button>
-					${del}
+					${fill}${del}
 				</div></td>
 			</tr>`;
 		}).join('');
 	}
 
-	/**
-	 * Flip one of a language's three lists. The switch itself is the feedback — the row is
-	 * reloaded from the server afterwards, so what you see is the saved state. Only a failure
-	 * is worth interrupting for.
-	 */
 	async function toggleLanguage(code, enabled, scope = 'enabled') {
 		let error = null;
 		try {
@@ -123,11 +103,6 @@
 		if (error) showNotification(error, 'error');
 	}
 
-	/**
-	 * pt 6: copy a language to a free code. This is the supported way to change the wording of a
-	 * built-in — PL and EN are never overwritten, because every other translation falls back to
-	 * them and a partial upload would hollow that fallback out.
-	 */
 	let duplicateLanguageSource = null;
 	function askDuplicateLanguage(source) {
 		duplicateLanguageSource = source;
@@ -161,29 +136,26 @@
 	}
 
 	function askDeleteLanguage(code, name) {
-		showConfirm(t('panel.lang.del_title'), t('panel.lang.del_confirm', { name: name }), async () => {
+		const restore = languages.some(l => l.code === code && l.shipped);
+		const title = t(restore ? 'panel.lang.restore' : 'panel.lang.del_title');
+		showConfirm(title, t(restore ? 'panel.lang.restore_confirm' : 'panel.lang.del_confirm', { name: name }), async () => {
 			try {
 				const d = await FHApi.post('admin_language_delete', { code });
-				if (d.success) showNotification(t('panel.lang.deleted'), 'success');
+				if (d.success) showNotification(t(restore ? 'panel.lang.restored' : 'panel.lang.deleted'), 'success');
 				else showNotification(d.error || t('common.error'), 'error');
 			} catch (e) { showNotification(t('common.connection_error'), 'error'); }
 			loadLanguages();
 		});
 	}
 
-	/** Download a language as JSON — the starting point for translating it. */
-	async function exportLanguage(code) {
+	async function exportLanguage(code, missing = false) {
 		try {
-			const d = await FHApi.get('admin_language_export', { code });
+			const d = await FHApi.get('admin_language_export', missing ? { code, missing: 1 } : { code });
 			if (!d || !d.success) { showNotification((d && d.error) || t('common.error'), 'error'); return; }
-			const blob = new Blob([JSON.stringify(d.strings, null, 2)], { type: 'application/json' });
-			const a = document.createElement('a');
-			a.href = URL.createObjectURL(blob);
-			a.download = `tryhackx-files-lang-${code}.json`;
-			document.body.appendChild(a);
-			a.click();
-			document.body.removeChild(a);
-			setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+			window.FHUtil.saveBlob(
+				new Blob([JSON.stringify(d.strings, null, 2)], { type: 'application/json' }),
+				`tryhackx-files-lang-${code}${missing ? '-missing' : ''}.json`
+			);
 		} catch (e) { showNotification(t('common.connection_error'), 'error'); }
 	}
 
@@ -194,18 +166,16 @@
 		document.getElementById('langFile').value = '';
 		document.getElementById('langFileInfo').textContent = t('panel.lang.file_hint');
 		document.getElementById('langCodeName').textContent = '';
+		document.getElementById('langKeepRow').hidden = true;
+		document.getElementById('langKeep').checked = true;
 		pendingLangStrings = null;
+		showUploadReport(null);
 		const msg = document.getElementById('languageUploadMessage');
 		if (msg) { msg.textContent = ''; msg.className = 'auth-message'; }
 		renderLanguageSuggestions();
 		showModal('languageUploadModal');
 	}
 
-	/**
-	 * Offer the codes the app already has a display name for and that are not installed yet.
-	 * A code outside this list is still accepted — it just shows as its uppercased code in the
-	 * switcher (Lang::available falls back to that), which the hint below makes explicit.
-	 */
 	function renderLanguageSuggestions() {
 		const holder = document.getElementById('langSuggestions');
 		if (!holder) return;
@@ -221,27 +191,25 @@
 		onLanguageCodeInput();
 	}
 
-	/** Resolve the typed code to a display name as the admin types it. */
 	function onLanguageCodeInput() {
 		const code = document.getElementById('langCode').value.trim().toLowerCase();
 		const out = document.getElementById('langCodeName');
 		if (!out) return;
+		const installed = languages.find(l => l.code === code);
+		document.getElementById('langKeepRow').hidden = !installed || installed.builtIn;
 		if (!code) { out.textContent = ''; out.className = 'lang-code-name'; return; }
 
 		const known = (knownLanguages || []).find(l => l.code === code);
-		// pt 6: the built-ins are never replaced by an upload — say so at the point of typing,
-		// not after the file has been picked and sent.
-		if ((languages || []).some(l => l.code === code && l.builtIn)) {
+		if (installed && installed.builtIn) {
 			out.textContent = t('panel.lang.code_builtin');
 			out.className = 'lang-code-name warn';
-		} else if (known && known.installed) {
-			out.textContent = t('panel.lang.code_installed', { name: known.name });
+		} else if (installed) {
+			out.textContent = t('panel.lang.code_installed', { name: installed.name });
 			out.className = 'lang-code-name warn';
 		} else if (known) {
 			out.textContent = '→ ' + known.name;
 			out.className = 'lang-code-name ok';
 		} else if (/^[a-z]{2,3}$/.test(code)) {
-			// Accepted, but it will display as the bare code until someone adds a name for it.
 			out.textContent = t('panel.lang.code_unknown', { code: code.toUpperCase() });
 			out.className = 'lang-code-name';
 		} else {
@@ -250,7 +218,6 @@
 		}
 	}
 
-	/** Parse the picked file in the browser so problems surface before anything is sent. */
 	function onLanguageFilePicked() {
 		const input = document.getElementById('langFile');
 		const info = document.getElementById('langFileInfo');
@@ -262,15 +229,14 @@
 		reader.onload = () => {
 			try {
 				const parsed = JSON.parse(String(reader.result));
-				// Accept either a bare map of strings or an export wrapped as {code, strings}.
 				const strings = (parsed && typeof parsed === 'object' && parsed.strings) ? parsed.strings : parsed;
 				const keys = Object.keys(strings || {});
 				if (!keys.length) throw new Error('empty');
 				pendingLangStrings = strings;
 				info.textContent = t('panel.lang.file_ok', { n: keys.length });
-				// A wrapped export carries its own code — save the admin retyping it.
 				if (parsed && parsed.code && !document.getElementById('langCode').value) {
 					document.getElementById('langCode').value = String(parsed.code).toLowerCase();
+					onLanguageCodeInput();
 				}
 			} catch (e) {
 				info.textContent = t('panel.lang.file_bad');
@@ -279,16 +245,37 @@
 		reader.readAsText(file);
 	}
 
-	async function submitLanguageUpload() {
+	function showUploadReport(leftOut) {
+		const box = document.getElementById('langReport');
+		const reasons = Object.entries(leftOut || {});
+		box.hidden = !reasons.length;
+		box.replaceChildren(...reasons.map(([reason, { n, keys }]) => {
+			const row = document.createElement('li');
+			row.textContent = t('panel.lang.left_' + reason, { n: n, keys: keys.join(', ') + (n > keys.length ? '…' : '') });
+			return row;
+		}));
+	}
+
+	function submitLanguageUpload() {
+		return window.FHUi.singleFlight('language-upload', sendLanguageUpload);
+	}
+
+	async function sendLanguageUpload() {
 		const code = document.getElementById('langCode').value.trim().toLowerCase();
 		if (!/^[a-z]{2,3}$/.test(code)) { flashMessage('languageUploadMessage', t('panel.lang.bad_code'), 'error'); return; }
 		if (!pendingLangStrings) { flashMessage('languageUploadMessage', t('panel.lang.need_file'), 'error'); return; }
 		try {
-			const d = await FHApi.post('admin_language_upload', { code, strings: pendingLangStrings });
+			const d = await FHApi.post('admin_language_upload', { code, strings: pendingLangStrings, keep: document.getElementById('langKeep').checked });
+			showUploadReport(d.left_out);
 			if (d.success) {
-				showNotification(t('panel.lang.installed', { n: d.strings }), 'success');
-				closeModal('languageUploadModal');
 				loadLanguages();
+				if (d.left_out && Object.keys(d.left_out).length) {
+					flashMessage('languageUploadMessage', t('panel.lang.installed_partly', { n: d.strings }), 'warning', 0);
+					document.getElementById('languageUploadMessage').scrollIntoView({ block: 'nearest' });
+				} else {
+					showNotification(t('panel.lang.installed', { n: d.strings }), 'success');
+					closeModal('languageUploadModal');
+				}
 			} else {
 				flashMessage('languageUploadMessage', d.error || t('common.error'), 'error');
 			}
@@ -297,17 +284,14 @@
 		}
 	}
 
-	/** Account tab: persist the signed-in user's interface language. */
 	async function saveUserLanguage() {
 		const select = document.getElementById('acctLanguage');
 		const language = select.value;
 		try {
 			const d = await FHApi.post('user_set_language', { language });
-			// Anchored over the select, like every other confirmation in the panel, instead of
-			// the default bottom-centre toast.
 			if (d.success) {
 				showNotification(t('panel.acct.language_saved'), 'success', select);
-				// The whole UI is server-rendered, so reload to pick the new strings up.
+				window.FHUtil.forgetParam('lang');
 				setTimeout(() => window.location.reload(), 900);
 			} else {
 				showNotification(d.error || t('common.error'), 'error', select);

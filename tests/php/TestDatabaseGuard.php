@@ -1,10 +1,5 @@
 <?php
 
-/**
- * Fail-closed validation for the destructive PHPUnit database bootstrap.
- *
- * This class has no database dependency, so its rules can be tested without touching MySQL.
- */
 final class TestDatabaseGuard
 {
 	private const DEFAULT_ALLOWED_HOSTS = ['localhost', '127.0.0.1', '::1'];
@@ -38,9 +33,16 @@ final class TestDatabaseGuard
 			);
 		}
 
-		$host = self::normalizeHost($environment['TEST_DB_HOST'] ?? '');
+		[$host, $port] = self::splitPort(self::normalizeHost($environment['TEST_DB_HOST'] ?? ''));
 		if ($host === '') {
 			throw new RuntimeException('TEST_DB_HOST must be set explicitly.');
+		}
+		$configuredPort = trim($environment['TEST_DB_PORT'] ?? '');
+		if ($configuredPort !== '') {
+			if (!preg_match('/\A[1-9][0-9]{0,4}\z/D', $configuredPort) || (int) $configuredPort > 65535) {
+				throw new RuntimeException('TEST_DB_PORT must be a number from 1 to 65535.');
+			}
+			$port = (int) $configuredPort;
 		}
 		$allowedHosts = self::allowedHosts($environment['TEST_DB_ALLOWED_HOSTS'] ?? '');
 		if (!in_array($host, $allowedHosts, true)) {
@@ -60,16 +62,8 @@ final class TestDatabaseGuard
 			throw new RuntimeException('TEST_DB_NAME resolves to the configured production database.');
 		}
 
-		// If both coordinates point at the same server, give an especially clear diagnostic.
-		$productionHost = self::normalizeHost((string) ($production['DB_HOST'] ?? ''));
-		if ($productionHost !== '' && $productionHost === $host
-			&& ($production['DB_NAME'] ?? '') !== ''
-			&& strcasecmp($name, (string) $production['DB_NAME']) === 0) {
-			throw new RuntimeException('Test and production database coordinates are identical.');
-		}
-
 		return [
-			'host' => $host,
+			'host' => $port === null ? $host : $host . ';port=' . $port,
 			'user' => $user,
 			'pass' => (string) ($environment['TEST_DB_PASS'] ?? ''),
 			'name' => $name,
@@ -77,11 +71,7 @@ final class TestDatabaseGuard
 		];
 	}
 
-	/**
-	 * Read literal define('DB_*', '...') calls without executing a production config file.
-	 *
-	 * @return array<string, string>
-	 */
+	/** @return array<string, string> */
 	public static function readLiteralDatabaseConfig(string $path): array
 	{
 		if ($path === '' || !is_file($path)) {
@@ -161,15 +151,13 @@ final class TestDatabaseGuard
 		return stripcslashes($value);
 	}
 
-	/**
-	 * @return list<string>
-	 */
+	/** @return list<string> */
 	private static function allowedHosts(string $configured): array
 	{
 		$hosts = self::DEFAULT_ALLOWED_HOSTS;
 		if (trim($configured) !== '') {
 			foreach (preg_split('/[\s,]+/', trim($configured)) ?: [] as $candidate) {
-				$normalized = self::normalizeHost($candidate);
+				[$normalized] = self::splitPort(self::normalizeHost($candidate));
 				if ($normalized === '' || str_contains($normalized, '*')) {
 					throw new RuntimeException('TEST_DB_ALLOWED_HOSTS accepts exact hosts only.');
 				}
@@ -177,6 +165,15 @@ final class TestDatabaseGuard
 			}
 		}
 		return array_values(array_unique($hosts));
+	}
+
+	/** @return array{0: string, 1: ?int} */
+	private static function splitPort(string $host): array
+	{
+		if (preg_match('/\A([^:]+):([1-9][0-9]{0,4})\z/D', $host, $match) === 1 && (int) $match[2] <= 65535) {
+			return [$match[1], (int) $match[2]];
+		}
+		return [$host, null];
 	}
 
 	private static function normalizeHost(string $host): string

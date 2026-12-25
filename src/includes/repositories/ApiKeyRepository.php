@@ -1,16 +1,11 @@
 <?php
-/**
- * ApiKeyRepository (Faza 5 · #2).
- *
- * Per-user API keys (Faza 3.3) for programmatic / ShareX uploads. Only a SHA-256
- * hash of the key is stored (keys are high-entropy, so a fast deterministic hash is
- * enough and lets the upload server look a key up by hashing what the client presents).
- * Revoking = deleting the row. Extracted from the Database god-object; the matching
- * Database::* methods delegate here.
- */
+
 final class ApiKeyRepository
 {
-	public static function create(int $userId, string $keyHash, string $prefix, string $label): int|false
+	public const SCOPES = ['upload', 'read', 'edit', 'delete'];
+
+	/** @param list<string>|null $scopes */
+	public static function create(int $userId, string $keyHash, string $prefix, string $label, ?array $scopes = null, ?int $expiresAt = null): int|false
 	{
 		$pdo = Database::getInstance();
 		if (!$pdo) {
@@ -18,8 +13,10 @@ final class ApiKeyRepository
 		}
 		$table = Database::table('api_keys');
 		try {
-			$stmt = $pdo->prepare("INSERT INTO `{$table}` (`user_id`, `key_hash`, `key_prefix`, `label`, `created_at`) VALUES (?, ?, ?, ?, ?)");
-			$stmt->execute([$userId, $keyHash, $prefix, $label, time()]);
+			$stmt = $pdo->prepare(
+				"INSERT INTO `{$table}` (`user_id`, `key_hash`, `key_prefix`, `label`, `created_at`, `scopes`, `expires_at`) VALUES (?, ?, ?, ?, ?, ?, ?)"
+			);
+			$stmt->execute([$userId, $keyHash, $prefix, $label, time(), $scopes === null ? null : implode(',', $scopes), $expiresAt]);
 			return (int) $pdo->lastInsertId();
 		} catch (PDOException $e) {
 			return false;
@@ -34,7 +31,7 @@ final class ApiKeyRepository
 		}
 		$table = Database::table('api_keys');
 		try {
-			$stmt = $pdo->prepare("SELECT `id`, `key_prefix`, `label`, `created_at`, `last_used_at` FROM `{$table}` WHERE `user_id` = ? ORDER BY `created_at` DESC");
+			$stmt = $pdo->prepare("SELECT `id`, `key_prefix`, `label`, `created_at`, `last_used_at`, `scopes`, `expires_at` FROM `{$table}` WHERE `user_id` = ? ORDER BY `created_at` DESC");
 			$stmt->execute([$userId]);
 			return $stmt->fetchAll(PDO::FETCH_ASSOC);
 		} catch (PDOException $e) {
@@ -42,7 +39,6 @@ final class ApiKeyRepository
 		}
 	}
 
-	/** Count a user's keys — used to cap how many they can create. */
 	public static function countForUser(int $userId): int
 	{
 		$pdo = Database::getInstance();
@@ -75,28 +71,16 @@ final class ApiKeyRepository
 		}
 	}
 
-	/**
-	 * Resolve an API key (raw, or "Bearer <key>") to its owner's user_id, stamping
-	 * last_used_at. Only the SHA-256 is stored, so we hash the presented key and look it up.
-	 * Mirrors the upload server's resolve_api_key. Returns null for a missing/unknown key.
-	 */
 	public static function resolve(string $raw): ?int
 	{
 		return self::resolveIdentity($raw)['user_id'] ?? null;
 	}
 
-	/**
-	 * Resolve both the credential and its owner so each key gets an independent rate bucket.
-	 *
-	 * @return array{id:int,user_id:int}|null
-	 */
+	/** @return array{id: int, user_id: int, scopes: list<string>, expires_at: int}|null */
 	public static function resolveIdentity(string $raw): ?array
 	{
-		$key = trim($raw);
-		if (stripos($key, 'bearer ') === 0) {
-			$key = trim(substr($key, 7));
-		}
-		if ($key === '') {
+		$hash = self::hashOf($raw);
+		if ($hash === '') {
 			return null;
 		}
 		$pdo = Database::getInstance();
@@ -106,27 +90,52 @@ final class ApiKeyRepository
 		$table = Database::table('api_keys');
 		$users = Database::table('users');
 		try {
-			$hash = hash('sha256', $key);
+			$now = time();
 			$stmt = $pdo->prepare(
-				"SELECT k.`id`, k.`user_id`
+				"SELECT k.`id`, k.`user_id`, k.`scopes`, k.`expires_at`
 				 FROM `{$table}` k
 				 INNER JOIN `{$users}` u ON u.`id` = k.`user_id`
-				 WHERE k.`key_hash` = ? AND u.`is_active` = 1"
+				 WHERE k.`key_hash` = ? AND u.`is_active` = 1 AND (k.`expires_at` IS NULL OR k.`expires_at` > ?)"
 			);
-			$stmt->execute([$hash]);
+			$stmt->execute([$hash, $now]);
 			$row = $stmt->fetch(PDO::FETCH_ASSOC);
 			if (!$row) {
 				return null;
 			}
-			$now = time();
 			$upd = $pdo->prepare(
 				"UPDATE `{$table}` SET `last_used_at` = ?
 				 WHERE `id` = ? AND (`last_used_at` IS NULL OR `last_used_at` < ?)"
 			);
 			$upd->execute([$now, (int) $row['id'], $now - 60]);
-			return ['id' => (int) $row['id'], 'user_id' => (int) $row['user_id']];
+			return [
+				'id' => (int) $row['id'],
+				'user_id' => (int) $row['user_id'],
+				'scopes' => self::scopes($row['scopes']) ?? self::SCOPES,
+				'expires_at' => (int) $row['expires_at'],
+			];
 		} catch (PDOException $e) {
-			return null;
+			throw Database::unavailable('An API key', $e);
 		}
+	}
+	/** @return list<string>|null */
+	public static function scopes(?string $stored): ?array
+	{
+		return $stored === null ? null : array_values(array_intersect(self::SCOPES, explode(',', $stored)));
+	}
+
+	private static function hashOf(string $raw): string
+	{
+		$key = trim($raw);
+		if (stripos($key, 'bearer ') === 0) {
+			$key = trim(substr($key, 7));
+		}
+		return $key === '' ? '' : hash('sha256', $key);
+	}
+
+	public static function hasExpired(string $raw): bool
+	{
+		$stmt = Database::getInstance()->prepare('SELECT 1 FROM `' . Database::table('api_keys') . '` WHERE `key_hash` = ? AND `expires_at` <= ?');
+		$stmt->execute([self::hashOf($raw), time()]);
+		return $stmt->fetchColumn() !== false;
 	}
 }

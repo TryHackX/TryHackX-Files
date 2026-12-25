@@ -1,108 +1,93 @@
 <?php
-/**
- * Payment provider catalogue.
- *
- * A catalogue entry either describes an external checkout preset or one of the native
- * server-side clients:
- *
- *   - Some providers really are a **link**. A Stripe Payment Link, a PayPal.me address, a
- *     Gumroad product — you paste the URL and you are done. Those presets work end to end with
- *     nothing else to write (`server_side = false`).
- *   - Przelewy24 and PayU are native integrations. TryHackX Files registers the order, validates the
- *     provider callback, reconciles lost callbacks and fulfills the immutable ledger snapshot.
- *
- * Only providers get an entry. BLIK, Apple Pay and Google Pay are payment *methods*: you never
- * integrate them here, you tick them on inside P24 / PayU / Stripe and they appear in that
- * provider's checkout. They are listed in each provider's `methods` line for exactly that
- * reason — a card of their own would have been a setup screen with nothing to set.
- *
- * Credentials typed into a plugin are stored as ordinary settings under
- * `payplugin_<plugin>_<field>` (secret-looking ones encrypted), so they can be filled in once
- * and reused by every plan.
- */
+
 final class PaymentPlugins
 {
-	/** Field names whose values are stored encrypted rather than in plain text. */
 	private const SECRET_FIELDS = ['crc', 'api_key', 'secret', 'client_secret', 'md5'];
 
-	/**
-	 * The catalogue. `type` is the checkout mode the preset suggests for a plan;
-	 * `url_template` / `html_template` may use `{{field}}` placeholders, filled from the values
-	 * saved for that plugin.
-	 */
+	private const MASK = '••••••••';
+
+	public const ENVIRONMENTS = ['sandbox', 'production'];
+
+	public const CURRENCIES = ['PLN', 'EUR', 'USD', 'GBP', 'CZK', 'RON', 'BGN', 'CHF', 'SEK', 'NOK', 'DKK', 'UAH'];
+
+	/** @return array<string, array<string, mixed>> */
 	public static function all(): array
 	{
 		return [
 			'link' => [
-				'name' => 'Payment link (Stripe, PayPal, Gumroad...)',
+				'name' => __('panel.plug.name_link'),
 				'icon' => 'fa-link',
 				'methods' => 'Stripe Payment Link · PayPal.me · Gumroad · Buy Me a Coffee',
 				'type' => 'link',
 				'server_side' => false,
 				'docs' => 'https://docs.stripe.com/payment-links',
 				'url_template' => '{{checkout_url}}',
-				'fields' => ['checkout_url' => 'Hosted checkout page URL'],
+				'fields' => ['checkout_url'],
 				'notes' => 'panel.plug.notes_link',
 			],
 			'przelewy24' => [
 				'name' => 'Przelewy24',
 				'icon' => 'fa-building-columns',
-				'methods' => 'BLIK · cards · bank transfers · Apple Pay · Google Pay',
+				'methods' => __('panel.plug.methods_p24'),
 				'type' => 'builtin',
 				'server_side' => true,
 				'built_in' => true,
 				'docs' => 'https://developers.przelewy24.pl/',
-				'fields' => [
-					'merchant_id' => 'Merchant ID',
-					'pos_id' => 'POS ID',
-					'crc' => 'CRC key',
-					'api_key' => 'REST API key',
-					'currency' => 'Account currency (PLN / EUR...)',
-					'environment' => 'Environment (sandbox / production)',
-				],
+				'fields' => ['merchant_id', 'pos_id', 'crc', 'api_key', 'currency', 'environment'],
 				'notes' => 'panel.plug.notes_p24',
 			],
 			'payu' => [
 				'name' => 'PayU',
 				'icon' => 'fa-wallet',
-				'methods' => 'BLIK · cards · bank transfers · Google Pay · Apple Pay',
-				// `builtin`: the plan carries no checkout URL at all. The buy button is generated
-				// from the plan's own id at render time, so nothing has to substitute a
-				// `{{plan_id}}` placeholder by hand and the address is never frozen into a row
-				// (which would break the day the site moves to another domain).
+				'methods' => __('panel.plug.methods_payu'),
 				'type' => 'builtin',
 				'server_side' => true,
 				'built_in' => true,
 				'docs' => 'https://developers.payu.com/europe/pl/docs/testing/sandbox/',
-				'fields' => [
-					'pos_id' => 'POS ID (merchantPosId)',
-					'client_id' => 'OAuth client_id (usually the POS ID)',
-					'client_secret' => 'OAuth client_secret',
-					'md5' => 'Second MD5 key (notification signature)',
-					'currency' => 'POS currency (PLN / BGN / RON...)',
-					'environment' => 'Environment (sandbox / production)',
-				],
+				'fields' => ['pos_id', 'client_id', 'client_secret', 'md5', 'currency', 'environment'],
 				'notes' => 'panel.plug.notes_payu',
 			],
 			'transfer' => [
-				'name' => 'Manual bank transfer',
+				'name' => __('panel.plug.name_transfer'),
 				'icon' => 'fa-money-bill-transfer',
-				'methods' => 'manual confirmation by an administrator',
+				'methods' => __('panel.plug.methods_transfer'),
 				'type' => 'html',
 				'server_side' => false,
 				'docs' => '',
-				'html_template' => "<p><strong>Bank transfer details</strong><br>\n{{account_name}}<br>\n{{account_number}}<br>\nReference: {{title}}</p>",
-				'fields' => [
-					'account_name' => 'Recipient',
-					'account_number' => 'Account number',
-					'title' => 'Transfer reference',
-				],
+				'fields' => ['account_name', 'account_number', 'title'],
 				'notes' => 'panel.plug.notes_transfer',
 			],
 		];
 	}
 
-	/** Setting key holding one plugin field's value. */
+	/** @return list<array{key: string, label: string, type: string, options: list<string>, value: string, saved: bool}> */
+	public static function form(string $plugin): array
+	{
+		$values = self::values($plugin);
+		$out = [];
+		foreach (self::all()[$plugin]['fields'] ?? [] as $field) {
+			$secret = self::isSecret($field);
+			$value = $values[$field] ?? '';
+			$options = [];
+			if ($field === 'environment') {
+				$options = self::ENVIRONMENTS;
+				$value = strtolower($value) === 'production' ? 'production' : 'sandbox';
+			} elseif ($field === 'currency') {
+				$value = strtoupper($value) ?: 'PLN';
+				$options = array_values(array_unique([...self::CURRENCIES, $value]));
+			}
+			$out[] = [
+				'key' => $field,
+				'label' => __('panel.plug.field_' . $field),
+				'type' => $secret ? 'secret' : ($options !== [] ? 'select' : 'text'),
+				'options' => $options,
+				'value' => $secret ? '' : $value,
+				'saved' => $value !== '',
+			];
+		}
+		return $out;
+	}
+
 	private static function key(string $plugin, string $field): string
 	{
 		return 'payplugin_' . $plugin . '_' . $field;
@@ -113,21 +98,14 @@ final class PaymentPlugins
 		return in_array($field, self::SECRET_FIELDS, true);
 	}
 
-	/**
-	 * Saved values for a plugin. Secrets come back as a fixed marker rather than the value —
-	 * the panel only needs to know whether one is set, never what it is.
-	 */
+	/** @return array<string, string> */
 	public static function values(string $plugin, bool $reveal = false): array
 	{
-		$catalog = self::all();
-		if (!isset($catalog[$plugin])) {
-			return [];
-		}
 		$out = [];
-		foreach (array_keys($catalog[$plugin]['fields']) as $field) {
+		foreach (self::all()[$plugin]['fields'] ?? [] as $field) {
 			if (self::isSecret($field)) {
 				$stored = (string) Database::getSecretSetting(self::key($plugin, $field), '');
-				$out[$field] = $reveal ? $stored : ($stored !== '' ? '••••••••' : '');
+				$out[$field] = $reveal ? $stored : ($stored !== '' ? self::MASK : '');
 			} else {
 				$out[$field] = (string) Database::getSetting(self::key($plugin, $field), '');
 			}
@@ -135,13 +113,41 @@ final class PaymentPlugins
 		return $out;
 	}
 
-	/** Store a plugin's field values. A secret left at the masked marker keeps its old value. */
-	public static function save(string $plugin, array $values): bool
+	/** @param array<string, mixed> $values */
+	public static function problem(string $plugin, array $values): ?string
 	{
 		$catalog = self::all();
 		if (!isset($catalog[$plugin])) {
+			return 'unknown';
+		}
+		foreach ($catalog[$plugin]['fields'] as $field) {
+			$value = trim((string) ($values[$field] ?? ''));
+			if ($value === '') {
+				continue;
+			}
+			if (self::isSecret($field)) {
+				if ($value !== self::MASK && mb_strpos($value, '•') !== false) {
+					return 'masked';
+				}
+			} elseif ($field === 'environment' && !in_array(strtolower($value), self::ENVIRONMENTS, true)) {
+				return 'environment';
+			} elseif ($field === 'currency' && preg_match('/\A[A-Za-z]{3}\z/', $value) !== 1) {
+				return 'currency';
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * @param array<string, mixed> $values
+	 * @param list<string> $clear
+	 */
+	public static function save(string $plugin, array $values, array $clear = []): bool
+	{
+		if (self::problem($plugin, $values) !== null) {
 			return false;
 		}
+		$definition = self::all()[$plugin];
 		$pdo = Database::getInstance();
 		if (!$pdo) {
 			return false;
@@ -151,29 +157,31 @@ final class PaymentPlugins
 			if ($ownsTransaction) {
 				$pdo->beginTransaction();
 			}
-			foreach (array_keys($catalog[$plugin]['fields']) as $field) {
+			foreach ($definition['fields'] as $field) {
+				$value = trim((string) ($values[$field] ?? ''));
+				if (self::isSecret($field)) {
+					$delete = in_array($field, $clear, true);
+					if (!$delete && ($value === '' || $value === self::MASK)) {
+						continue;
+					}
+					if (!Database::setSecretSetting(self::key($plugin, $field), $delete ? '' : $value)) {
+						throw new RuntimeException("Could not store payment field {$field}.");
+					}
+					continue;
+				}
 				if (!array_key_exists($field, $values)) {
 					continue;
 				}
-				$value = trim((string) $values[$field]);
-				if (self::isSecret($field)) {
-					if ($value === '••••••••') {
-						continue; // untouched in the form
-					}
-					if (!Database::setSecretSetting(self::key($plugin, $field), $value)) {
-						throw new RuntimeException("Could not store payment field {$field}.");
-					}
-				} elseif (!Database::setSetting(self::key($plugin, $field), $value)) {
+				if ($field === 'environment') {
+					$value = strtolower($value) ?: 'sandbox';
+				} elseif ($field === 'currency') {
+					$value = strtoupper($value) ?: 'PLN';
+				}
+				if (!Database::setSetting(self::key($plugin, $field), $value)) {
 					throw new RuntimeException("Could not store payment field {$field}.");
 				}
 			}
-			if (!Database::setSetting(
-				'payplugin_' . $plugin . '_config_version',
-				bin2hex(random_bytes(16))
-			)) {
-				throw new RuntimeException('Could not publish payment configuration version.');
-			}
-			if (!empty($catalog[$plugin]['built_in'])
+			if (!empty($definition['built_in'])
 				&& !Database::setSetting('payment_builtin_provider', $plugin)) {
 				throw new RuntimeException('Could not select the built-in payment provider.');
 			}
@@ -186,24 +194,20 @@ final class PaymentPlugins
 			}
 			if ($ownsTransaction) {
 				$pdo->commit();
+				Database::invalidateSettingsCache();
 			}
 			return true;
 		} catch (Throwable $e) {
 			if ($ownsTransaction && $pdo->inTransaction()) {
 				$pdo->rollBack();
+				Database::invalidateSettingsCache();
 			}
 			error_log('Payment plugin configuration failed: ' . $e->getMessage());
 			return false;
 		}
 	}
 
-	/**
-	 * The checkout a plan should get from this plugin, with `{{field}}` placeholders resolved.
-	 * `{{plan_id}}` is left in place — the plan may not exist yet when the preset is applied,
-	 * and the bridge script is what fills it in anyway.
-	 *
-	 * @return array{checkout_type: string, checkout_url: string, checkout_html: string}|null
-	 */
+	/** @return array{checkout_type: string, checkout_url: string, checkout_html: string}|null */
 	public static function checkoutFor(string $plugin): ?array
 	{
 		$catalog = self::all();
@@ -212,29 +216,42 @@ final class PaymentPlugins
 		}
 		$def = $catalog[$plugin];
 		$values = self::values($plugin, true);
-
-		// `{{app_url}}` is not a plugin field — it is this installation's own address, which a
-		// built-in integration's checkout URL points back at (pt 10).
-		$values['app_url'] = defined('APP_URL') ? rtrim(APP_URL, '/') : '';
-
-		$fill = function (string $tpl) use ($values): string {
-			foreach ($values as $field => $value) {
-				$tpl = str_replace('{{' . $field . '}}', $value, $tpl);
-			}
-			return $tpl;
-		};
+		$url = (string) ($def['url_template'] ?? '');
+		foreach ($values as $field => $value) {
+			$url = str_replace('{{' . $field . '}}', $value, $url);
+		}
 
 		return [
 			'checkout_type' => $def['type'],
-			'checkout_url' => isset($def['url_template']) ? $fill($def['url_template']) : '',
-			'checkout_html' => isset($def['html_template']) ? $fill($def['html_template']) : '',
+			'checkout_url' => $url,
+			'checkout_html' => $plugin === 'transfer' ? self::transferBlock($values) : '',
 		];
 	}
 
-	/**
-	 * Active server-side checkout. Saving a built-in provider selects it; the fallback keeps
-	 * installations created before the selector was introduced fully backward compatible.
-	 */
+	/** @param array<string, string> $values */
+	private static function transferBlock(array $values): string
+	{
+		$language = (string) Database::getSetting('default_language', 'pl');
+		$text = static fn(string $key): string => htmlspecialchars(Lang::translateFor($language, $key), ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+		$value = static fn(string $field): string => htmlspecialchars($values[$field] ?? '', ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+		return '<p><strong>' . $text('panel.plug.transfer_heading') . '</strong><br>' . "\n"
+			. $value('account_name') . "<br>\n"
+			. $value('account_number') . "<br>\n"
+			. $text('panel.plug.transfer_title') . ' ' . $value('title') . '</p>';
+	}
+
+	public static function isTestMode(?string $provider = null): bool
+	{
+		$provider ??= self::builtinProvider();
+		return ($provider === 'przelewy24' ? P24::config() : PayU::config())['sandbox'];
+	}
+
+	public static function currency(?string $provider = null): string
+	{
+		$provider ??= self::builtinProvider();
+		return ($provider === 'przelewy24' ? P24::config() : PayU::config())['currency'];
+	}
+
 	public static function builtinProvider(): string
 	{
 		$selected = strtolower(trim((string) Database::getSetting('payment_builtin_provider', '')));

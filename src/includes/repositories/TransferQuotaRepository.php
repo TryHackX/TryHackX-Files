@@ -1,14 +1,7 @@
 <?php
+
 require_once __DIR__ . '/../ClientIp.php';
 
-/**
- * The transfer allowance: read for the account pages, and charged for the bytes PHP serves
- * itself (previews and embeds). upload_server.py charges its own downloads to the same rows.
- *
- * Accounts are counted per user, guests per network — the throttling key, so an IPv6 guest is
- * one subject per /64 rather than one per address it can pick freely. Both sides must use the
- * same subjects and the same UTC period windows.
- */
 final class TransferQuotaRepository
 {
 	/** @return array{start:int,end:int} */
@@ -42,7 +35,6 @@ final class TransferQuotaRepository
 		return self::forSubject('user', (string) $userId, $group);
 	}
 
-	/** The row a downloader is charged to: [subject_type, subject_key]. */
 	private static function subject(?int $userId, string $ip): array
 	{
 		return $userId
@@ -50,9 +42,6 @@ final class TransferQuotaRepository
 			: ['ip', filehostThrottleKey($ip)];
 	}
 
-	/**
-	 * Would $bytes more push this downloader past the allowance upload_server.py enforces?
-	 */
 	public static function wouldExceed(?int $userId, string $ip, ?array $group, int $bytes): bool
 	{
 		[$type, $key] = self::subject($userId, $ip);
@@ -60,16 +49,12 @@ final class TransferQuotaRepository
 		return $state['limit'] > 0 && $state['used'] + $state['reserved'] + max(0, $bytes) > $state['limit'];
 	}
 
-	/**
-	 * Reserve $bytes of this downloader's allowance before PHP starts sending them.
-	 *
-	 * The check and the reservation are one locked step, so parallel previews cannot each see
-	 * room for themselves and overshoot together. Returns null when the allowance cannot cover
-	 * the bytes, an empty array when no allowance applies (or there is nothing to charge), and
-	 * otherwise the reservation, to grow with extend() and to settle with commit().
-	 *
-	 * @return array{subject_type:string,subject_key:string,period:string,period_start:int,limit:int,reserved_bytes:int}|array{}|null
-	 */
+	public static function resetsAt(?array $group): int
+	{
+		return self::periodWindow((string) ($group['transfer_quota_period'] ?? 'week'))['end'];
+	}
+
+	/** @return array{subject_type:string,subject_key:string,period:string,period_start:int,limit:int,reserved_bytes:int}|array{}|null */
 	public static function reserve(?int $userId, string $ip, ?array $group, int $bytes): ?array
 	{
 		$limit = max(0, (int) ($group['transfer_quota_bytes'] ?? 0));
@@ -93,11 +78,7 @@ final class TransferQuotaRepository
 		return self::extend($reservation, $bytes) ? $reservation : null;
 	}
 
-	/**
-	 * Add $bytes to a reservation, if the allowance still covers them. A long stream grows its
-	 * reservation step by step instead of holding the whole file from the first byte: a worker
-	 * that dies mid-stream (and never settles) then strands at most one step, not the file.
-	 */
+	// A reservation grows step by step, so a worker that dies strands one step and not the whole file.
 	public static function extend(array &$reservation, int $bytes): bool
 	{
 		$bytes = max(0, $bytes);
@@ -160,11 +141,6 @@ final class TransferQuotaRepository
 		return true;
 	}
 
-	/**
-	 * Settle a reservation: release it and charge the bytes actually sent (never more than
-	 * were reserved). Charged to the period the reservation was made in, even when a stream
-	 * crosses into the next one — exactly as the upload server settles its own.
-	 */
 	public static function commit(array $reservation, int $sentBytes): void
 	{
 		if (!isset($reservation['subject_type'], $reservation['subject_key'], $reservation['period'], $reservation['period_start'])) {
@@ -222,7 +198,6 @@ final class TransferQuotaRepository
 				$used = max(0, (int) ($row['used_bytes'] ?? 0));
 				$reserved = max(0, (int) ($row['reserved_bytes'] ?? 0));
 			} catch (PDOException $e) {
-				// A status widget must not make the account page unavailable.
 			}
 		}
 		return [

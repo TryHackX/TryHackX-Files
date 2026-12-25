@@ -10,7 +10,7 @@ Before staging files:
 
 1. finish the release notes and version update. The number appears in `src/config.php`
    (`APP_VERSION`), the fallback in `scripts/mail-worker.php`, `SERVER_VERSION` in
-   `upload_server.py`, the first `## [x.y.z]` heading of `CHANGELOG.md` and the sentences in
+   `sidecar/config.py`, the first `## [x.y.z]` heading of `CHANGELOG.md` and the sentences in
    `docs/MIGRATION.md`, `docs/P24.md` and `docs/ROADMAP.md`; `scripts/check-repository-policy.php`
    fails when they disagree. Also state the schema version in `docs/MIGRATION.md` and describe any
    change to `scripts/*.service` or `requirements-lock.txt` there, because the operator applies
@@ -19,11 +19,23 @@ Before staging files:
 3. identify the copyright holder and an approved commercial-licensing contact channel;
 4. preserve the licenses and notices of bundled third-party components;
 5. back up the database, `config/config.local.php`, `data/` and `uploads/` outside the
-   repository.
+   repository;
+6. keep one version in `CHANGELOG.md`: the new section replaces the one of the previous release. Facts that stay
+   true belong in the guides, not there.
 
 Never publish an installation key, database credentials, sessions, payment credentials, uploaded
 files, thumbnails, advertisements or logs. Do not use `git clean -fdx` or `git clean -fdX` in an
 installed TryHackX Files tree: both commands can erase ignored production state.
+
+Then compare the locked libraries with the public list of known holes:
+
+```bash
+python3 scripts/check-known-vulnerabilities.py
+```
+
+GitHub does the same every Monday (**Actions → Known holes in libraries**) and sends a mail when something
+turns up. It stops doing so after 60 days without a commit, until somebody switches the workflow on again.
+Neither covers `ffmpeg`, which comes from the system: check that the server has the current version.
 
 ## 2. Remove only reproducible local artifacts
 
@@ -118,42 +130,11 @@ not be staged or deleted as release cleanup.
 
 ## 4. Run the release gates
 
-Run the repository policy and all locally available checks. The complete commands, including the
-mandatory isolated-database setup for PHPUnit, are documented in [TESTING.md](TESTING.md).
+Run everything in [tests/README.md](../tests/README.md): the quick checks, PHPUnit on a fresh test database, pytest and
+the page tests. A change of the schema also needs its entry in the contract snapshots described there, and an upgrade
+of a copy of a real installation by [MIGRATION.md](MIGRATION.md).
 
-Common cross-platform gates:
-
-```text
-php scripts/check-repository-policy.php
-composer validate --strict
-composer analyse
-python -m ruff check upload_server.py tests/python
-python -m pytest tests/python -q
-node --test tests/js/*.test.js
-```
-
-Use `venv\\Scripts\\python.exe` instead of `python` in PowerShell and `venv/bin/python` on
-Debian when running from the project virtual environment.
-
-PowerShell PHP syntax check:
-
-```powershell
-Get-ChildItem public,scripts,src,tests/php -Recurse -Filter *.php |
-    ForEach-Object {
-        php -l $_.FullName
-        if ($LASTEXITCODE -ne 0) { throw "PHP syntax check failed: $($_.FullName)" }
-    }
-```
-
-Debian PHP syntax check:
-
-```bash
-find public scripts src tests/php -type f -name '*.php' -print0 |
-  xargs -0 -n1 php -l
-```
-
-Docker is optional on a workstation. The GitHub Actions Docker smoke job remains a required gate
-before tagging a release.
+The Docker job runs on GitHub and has to pass before the tag.
 
 ## 5. Stage and inspect the exact release
 
@@ -241,14 +222,16 @@ git push origin vX.Y.Z
 ```
 
 Only the newest release is supported ([SECURITY.md](../SECURITY.md)), so only its tag is kept.
-Delete the previous tag locally and on GitHub once the new one is pushed:
+Publish a GitHub Release from the new tag with the text of the version's section in `CHANGELOG.md`, then
+delete the previous release and tag:
 
 ```text
+gh release create vX.Y.Z --verify-tag --title "TryHackX Files X.Y.Z" --notes-file notes.md
+gh release delete vA.B.C --yes
 git tag -d vA.B.C
 git push origin --delete refs/tags/vA.B.C
 ```
 
-The release notes are the version's section in `CHANGELOG.md`; no GitHub Release is published.
 Operators deploy the tagged source archive
 (`https://github.com/TryHackX/TryHackX-Files/archive/refs/tags/vX.Y.Z.tar.gz`) or a checkout of
 the tag, never a copy made from a live working directory. Security-relevant configuration and

@@ -1,17 +1,14 @@
 (function () {
     'use strict';
 
-    const bootstrap = document.getElementById('collectionBootstrap');
-    if (!bootstrap) return;
+    if (!document.getElementById('collectionBootstrap')) return;
 
-    let config = {};
-    try {
-        config = JSON.parse(bootstrap.dataset.config || '{}');
-    } catch (_error) {
-        config = {};
-    }
+    const config = window.FHUtil.readConfig('collectionBootstrap');
 
-    let passwordToken = '';
+    const byId = (id) => document.getElementById(id);
+    const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+    let memberFields = null;
+    let memberRun = 0;
     let memberModalPreviousFocus = null;
     let memberModalPreviousOverflow = '';
     let memberModalDownTarget = null;
@@ -23,30 +20,41 @@
     }
 
     function showError(message) {
-        if (window.FHUi && typeof window.FHUi.toast === 'function') {
-            window.FHUi.toast(String(message || config.connectionError || ''), { type: 'error' });
-            return;
-        }
-        window.alert(String(message || config.connectionError || ''));
+        window.FHUi.toast(String(message || window.t('common.connection_error')), { type: 'error' });
     }
 
-    async function fetchZipToken(passwords = null) {
+    function memberMessage(text) {
+        const box = byId('collMembersMessage');
+        box.textContent = String(text || '');
+        box.hidden = !text;
+    }
+
+    async function fetchZipToken(passwords) {
+        const run = memberRun;
         const body = { id: config.collectionId };
         if (passwords !== null) {
             body.passwords = passwords;
             body.confirm_member_passwords = true;
         }
-        const response = await window.FHApi.post('collection_zip_token', {
-            ...body,
-        });
-        if (response && response.require_member_passwords) {
-            openMemberPasswords(response.protected || []);
-            return null;
-        }
-        if (!response || !response.success) {
-            throw new Error((response && response.error) || 'token');
-        }
-        return response;
+        const response = await window.FHCaptcha.withProof((proof) => window.FHFilePasswords.send(
+            'collection_zip_token',
+            proof ? { ...body, captcha_proof: proof } : body,
+            memberMessage,
+            () => run !== memberRun
+        ));
+        return run === memberRun ? response : null;
+    }
+
+    function askForPasswordAgain() {
+        const url = new URL(window.location.href);
+        url.searchParams.set('refused', 'locked');
+        window.location.assign(url.toString());
+    }
+
+    function showPasswordError(text) {
+        const box = byId('collPwError');
+        box.textContent = text;
+        box.hidden = text === '';
     }
 
     function openMemberPasswords(files) {
@@ -57,102 +65,104 @@
             memberModalPreviousFocus = document.activeElement;
             memberModalPreviousOverflow = document.body.style.overflow;
         }
-        list.replaceChildren(...files.map((file, index) => {
-            const row = document.createElement('div');
-            row.className = 'coll-member-row';
-            const label = document.createElement('label');
-            label.textContent = String(file.name || file.id || '');
-            label.title = label.textContent;
-            const input = document.createElement('input');
-            input.id = `collMemberPassword_${index}`;
-            input.type = 'password';
-            input.maxLength = 1024;
-            input.autocomplete = 'current-password';
-            input.dataset.fileId = String(file.id || '');
-            label.htmlFor = input.id;
-            row.append(label, input);
-            return row;
-        }));
-		modal.classList.add('show');
+        memberFields = window.FHFilePasswords.mount(list, files);
+        memberMessage('');
+        offerSkip(false);
+        modal.classList.add('show');
         modal.setAttribute('aria-hidden', 'false');
         document.body.style.overflow = 'hidden';
-        requestAnimationFrame(() => list.querySelector('input')?.focus());
+        requestAnimationFrame(() => memberFields.focus());
+    }
+
+    function offerSkip(on) {
+        const button = document.getElementById('collMembersSkip');
+        if (button) button.hidden = !on;
     }
 
     function closeMemberPasswords() {
         const modal = document.getElementById('collMembersModal');
         if (!modal?.classList.contains('show')) return;
+        memberRun += 1;
         modal.classList.remove('show');
         modal.setAttribute('aria-hidden', 'true');
         document.body.style.overflow = memberModalPreviousOverflow;
-        try { memberModalPreviousFocus?.focus?.(); } catch (_error) { /* detached trigger */ }
+        try { memberModalPreviousFocus?.focus?.(); } catch (_error) { }
         memberModalPreviousFocus = null;
     }
 
-    function followZip(response) {
+    async function followZip(response) {
         if (!response) return;
         const url = new URL(config.zipUrl, window.location.href);
         url.searchParams.set('dt', response.token);
-        if (passwordToken) url.searchParams.set('t', passwordToken);
+        if (response.unlock) url.searchParams.set('t', response.unlock);
         if (response.member_token) url.searchParams.set('m', response.member_token);
-        if (Array.isArray(response.skipped) && response.skipped.length && window.FHUi?.toast) {
-            window.FHUi.toast(String(config.skippedNotice || '').replace(':n', response.skipped.length), { type: 'info' });
+        if (Array.isArray(response.skipped) && response.skipped.length) {
+            window.FHUi.toast(window.t('collection.skipped_protected', { n: response.skipped.length }), { type: 'info' });
         }
         window.location.assign(url.toString());
+        await pause(2000);
     }
 
-    async function startZip(event) {
-        event.preventDefault();
-        // The button of a locked collection waits under the password form until it is
-        // unlocked; without the password token the ZIP server only answers "Password required".
-        if (event.currentTarget && event.currentTarget.closest && event.currentTarget.closest('[hidden]')) return;
+    async function requestZip(passwords) {
+        const say = passwords === null ? showError : memberMessage;
         try {
-            followZip(await fetchZipToken());
-        } catch (error) {
-            showError(error instanceof Error ? error.message : error);
-        }
-    }
-
-    async function unlockCollection(event) {
-        event.preventDefault();
-        const input = document.getElementById('collPwInput');
-        const errorBox = document.getElementById('collPwError');
-        const button = document.getElementById('collPwBtn');
-        if (!input || !errorBox || !button) return;
-
-        errorBox.hidden = true;
-        button.disabled = true;
-        try {
-            const response = await window.FHApi.post('verify_collection_password', {
-                id: config.collectionId,
-                password: input.value,
-            });
-            if (!response || !response.success) {
-                errorBox.textContent = response && response.error ? response.error : '';
-                errorBox.hidden = false;
-                input.select();
-                return;
+            const response = await fetchZipToken(passwords);
+            if (!response) return;
+            if (response.require_password) {
+                askForPasswordAgain();
+            } else if (response.require_member_passwords) {
+                openMemberPasswords(response.protected || []);
+            } else if (response.wrong) {
+                memberFields.markWrong(response.wrong);
+                memberMessage(response.error);
+                offerSkip(true);
+            } else if (response.success) {
+                closeMemberPasswords();
+                await followZip(response);
+            } else {
+                say(response.error || window.t('common.connection_error'));
             }
-
-            passwordToken = response.token || '';
-            const lock = document.querySelector('.coll-lock');
-            const unlocked = document.getElementById('collUnlocked');
-            if (lock) lock.hidden = true;
-            if (unlocked) unlocked.hidden = false;
         } catch (_error) {
-            errorBox.textContent = config.connectionError || '';
-            errorBox.hidden = false;
-        } finally {
-            button.disabled = false;
+            say(window.t('common.connection_error'));
         }
     }
 
-    document.querySelectorAll('.cthumb').forEach((thumbnail) => {
-        thumbnail.addEventListener('error', () => thumbnail.remove(), { once: true });
-    });
+    function sendMemberPasswords(control) {
+        memberMessage('');
+        return window.FHUi.singleFlight('collection-members', () => requestZip(memberFields.values()), control);
+    }
+
+    function unlockCollection(event) {
+        event.preventDefault();
+        const input = byId('collPwInput');
+        showPasswordError('');
+        return window.FHUi.singleFlight('collection-unlock', async () => {
+            try {
+                const response = await window.FHCaptcha.withProof((proof) => window.FHApi.post('verify_collection_password', {
+                    id: config.collectionId,
+                    password: input.value,
+                    captcha_proof: proof || undefined,
+                }));
+                if (!response) return;
+                if (!response.success) {
+                    showPasswordError(response.error || window.t('common.connection_error'));
+                    input.select();
+                    return;
+                }
+                window.location.reload();
+            } catch (_error) {
+                showPasswordError(window.t('common.connection_error'));
+            }
+        }, byId('collPwBtn'));
+    }
+
+    document.querySelectorAll('.cthumb').forEach(window.FHUtil.removeBrokenImage);
 
     document.querySelectorAll('[data-collection-download]').forEach((link) => {
-        link.addEventListener('click', startZip);
+        link.addEventListener('click', (event) => {
+            event.preventDefault();
+            window.FHUi.singleFlight('collection-zip', () => requestZip(null), link);
+        });
     });
 
     const passwordForm = document.getElementById('collPwForm');
@@ -190,18 +200,15 @@
         memberModalDownTarget = null;
     });
 
-    document.getElementById('collMembersForm')?.addEventListener('submit', async (event) => {
+    byId('collMembersForm')?.addEventListener('submit', (event) => {
         event.preventDefault();
-        const passwords = {};
-        document.querySelectorAll('#collMemberPasswordList input[data-file-id]').forEach((input) => {
-            passwords[input.dataset.fileId] = input.value;
-        });
-        try {
-            const response = await fetchZipToken(passwords);
-            closeMemberPasswords();
-            followZip(response);
-        } catch (error) {
-            showError(error instanceof Error ? error.message : error);
-        }
+        sendMemberPasswords(event.submitter || null);
     });
+    byId('collMembersSkip')?.addEventListener('click', (event) => {
+        memberFields.dropWrong();
+        offerSkip(false);
+        sendMemberPasswords(event.currentTarget);
+    });
+
+    window.FHUtil.forgetParam('refused');
 }());

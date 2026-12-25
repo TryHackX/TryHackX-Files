@@ -1,6 +1,6 @@
 <?php
-// On the maintenance notice (MaintenanceMode::guardPage) only signing in is open: the dialog
-// leaves out sign-up, password recovery and the account statistics, which would answer 503.
+
+require_once __DIR__ . '/password_checklist.php';
 $authModalMaintenance = !empty($authModalMaintenance);
 ?>
 <div class="auth-modal" id="authModal">
@@ -18,13 +18,14 @@ $authModalMaintenance = !empty($authModalMaintenance);
             <h3><?= _h('auth.greeting') ?></h3>
             <p><?= _h($authModalMaintenance ? 'auth.greeting_sub_maintenance' : 'auth.greeting_sub') ?></p>
 
-            <div class="auth-tabs"<?= $authModalMaintenance ? ' hidden' : '' ?>>
-                <button class="auth-tab active" type="button" data-auth-tab="login"><?= _h('auth.tab_login') ?></button>
+            <div class="auth-tabs" role="tablist" aria-label="<?= _h('auth.greeting') ?>"<?= $authModalMaintenance ? ' hidden' : '' ?>>
+                <button class="auth-tab active" type="button" role="tab" id="authTabLogin" aria-selected="true" aria-controls="authPanelLogin" data-auth-tab="login"><?= _h('auth.tab_login') ?></button>
                 <?php if (!$authModalMaintenance): ?>
-                    <button class="auth-tab" type="button" data-auth-tab="register"><?= _h('auth.tab_register') ?></button>
+                    <button class="auth-tab" type="button" role="tab" id="authTabRegister" aria-selected="false" aria-controls="authPanelRegister" tabindex="-1" data-auth-tab="register"><?= _h('auth.tab_register') ?></button>
                 <?php endif; ?>
             </div>
 
+            <div class="auth-panel" role="tabpanel" id="authPanelLogin" aria-labelledby="authTabLogin">
             <form class="auth-form active" id="loginForm">
                 <div class="form-group">
                     <label for="loginUsername"><?= _h('auth.username') ?></label>
@@ -38,9 +39,6 @@ $authModalMaintenance = !empty($authModalMaintenance);
                 </div>
                 <?php if (RememberTokenRepository::enabled()): ?>
                     <?php
-                    // Offered durations are capped by the administrator, so a 30-day option on
-                    // an installation that allows seven would be a lie. Anything above the cap
-                    // simply is not listed.
                     $rememberMax = RememberTokenRepository::maxLifetime();
                     $rememberChoices = [
                         0 => 'auth.remember_session',
@@ -70,14 +68,13 @@ $authModalMaintenance = !empty($authModalMaintenance);
                             data-auth-action="recovery"><?= _h('auth.forgot') ?></a>
                     </div>
                 <?php endif; ?>
-                <!-- Recaptcha Container -->
                 <div id="recaptchaContainer" class="form-group" style="display:none; justify-content:center;">
                     <div id="authCaptchaWidget"></div>
                 </div>
                 <button type="submit" class="auth-submit" id="loginBtn"><?= _h('auth.login_btn') ?></button>
             </form>
+            </div>
 
-            <!-- Second login factor (Faza 4.4): shown only when the account has 2FA on. -->
             <form class="auth-form" id="twofaForm">
                 <h4 style="margin: 0 0 8px; text-align: center;"><?= _h('auth.2fa_title') ?></h4>
                 <p style="font-size: 0.9rem; color: var(--text-secondary); margin-bottom: 18px; text-align: center;">
@@ -96,45 +93,41 @@ $authModalMaintenance = !empty($authModalMaintenance);
                 </div>
             </form>
 
+            <div class="auth-panel" role="tabpanel" id="authPanelRegister" aria-labelledby="authTabRegister">
             <form class="auth-form" id="registerForm">
                 <div class="form-group">
                     <label for="regUsername"><?= _h('auth.username') ?></label>
-					<input type="text" class="auth-input" id="regUsername" name="username" placeholder="<?= _h('auth.reg_username_ph') ?>"
-						pattern="[A-Za-z0-9_.-]{<?= InputLimits::usernameMin() ?>,<?= InputLimits::usernameMax() ?>}"
-						required minlength="<?= InputLimits::usernameMin() ?>" maxlength="<?= InputLimits::usernameMax() ?>" autocomplete="username">
-                    <div class="field-status" id="usernameStatus"></div>
+					<input type="text" class="auth-input" id="regUsername" name="username" placeholder="<?= _h('js.name_min_configured', ['min' => InputLimits::usernameMin()]) ?>"
+						pattern="[A-Za-z0-9_.\-]{<?= InputLimits::usernameMin() ?>,<?= InputLimits::usernameMax() ?>}" title="<?= htmlspecialchars(InputLimits::usernameRule(), ENT_QUOTES) ?>"
+						required minlength="<?= InputLimits::usernameMin() ?>" maxlength="<?= InputLimits::usernameMax() ?>" autocomplete="username" aria-describedby="usernameStatus">
+                    <div class="field-status" id="usernameStatus" role="status"></div>
                 </div>
                 <div class="form-group">
                     <label for="regEmail"><?= _h('auth.email') ?></label>
 					<input type="email" class="auth-input" id="regEmail" name="email" placeholder="<?= _h('auth.email_ph') ?>"
-						required maxlength="<?= InputLimits::emailMax() ?>" autocomplete="email">
-                    <div class="field-status" id="emailStatus"></div>
+						required maxlength="<?= InputLimits::emailMax() ?>" autocomplete="email" aria-describedby="emailStatus">
+                    <div class="field-status" id="emailStatus" role="status"></div>
                 </div>
                 <div class="form-group">
                     <label for="regPassword"><?= _h('auth.password') ?></label>
 					<input type="password" class="auth-input" id="regPassword" name="password" placeholder="<?= _h('auth.strong_password_ph') ?>"
 						required minlength="<?= InputLimits::accountPasswordMin() ?>" maxlength="<?= InputLimits::accountPasswordMax() ?>" autocomplete="new-password">
-                    <div class="pwd-meter">
-                        <div class="pwd-meter-fill" id="pwdBar"></div>
-                    </div>
-                    <ul class="pwd-reqs">
-						<li id="reqLen"><?= _h('pwd.req_len_configured', ['min' => InputLimits::accountPasswordMin()]) ?></li>
-                        <li id="reqUpper"><?= _h('pwd.req_upper') ?></li>
-                        <li id="reqDigit"><?= _h('pwd.req_digit') ?></li>
-                        <li id="reqSpec"><?= _h('pwd.req_special') ?></li>
-                    </ul>
+                    <?= passwordChecklist('reg', InputLimits::accountPasswordMin()) ?>
                 </div>
                 <div class="form-group">
 					<input type="password" class="auth-input" id="regPassword2" name="password2" aria-label="<?= _h('pwd.repeat') ?>"
 						placeholder="<?= _h('pwd.repeat') ?>" required maxlength="<?= InputLimits::accountPasswordMax() ?>" autocomplete="new-password">
-                    <div class="field-status" id="passMatchStatus"></div>
+                    <div class="field-status" id="regPassMatch"></div>
                 </div>
-                <!-- Recaptcha Container for Register -->
                 <div id="recaptchaRegisterContainer" class="form-group" style="display:none; justify-content:center;">
                     <div id="authCaptchaRegisterWidget"></div>
                 </div>
+                <?php if (($registerConsent = SitePages::consent('legal.register')) !== ''): ?>
+                    <p class="consent-note"><?= $registerConsent ?></p>
+                <?php endif; ?>
                 <button type="submit" class="auth-submit" id="registerBtn"><?= _h('auth.register_btn') ?></button>
             </form>
+            </div>
 
             <form class="auth-form" id="recoveryForm">
                 <h4 style="margin: 0 0 16px; text-align: center;"><?= _h('auth.recovery_title') ?></h4>
@@ -204,7 +197,7 @@ $authModalMaintenance = !empty($authModalMaintenance);
                     </div>
                     <div class="user-stat-card">
                         <span><?= _h('auth.stat_size') ?></span>
-                        <strong id="statSize">0 MB</strong>
+                        <strong id="statSize">0</strong>
                     </div>
                     <div class="user-stat-card">
                         <span><?= _h('auth.stat_downloads') ?></span>
@@ -230,8 +223,6 @@ $authModalMaintenance = !empty($authModalMaintenance);
                     </svg>
                     <?= _h('panel.title') ?>
                 </a>
-
-
 
                 <a href="#" class="auth-link danger" data-auth-action="logout">
                     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">

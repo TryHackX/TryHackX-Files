@@ -12,12 +12,13 @@
          failOnWarning="true"
          failOnNotice="true"
          failOnDeprecation="true"
+         failOnRisky="true"
          displayDetailsOnTestsThatTriggerWarnings="true"
          displayDetailsOnTestsThatTriggerNotices="true"
          displayDetailsOnTestsThatTriggerDeprecations="true"
          cacheDirectory=".phpunit.cache">
     <testsuites>
-        <testsuite name="repositories">
+        <testsuite name="php">
             <directory suffix="Test.php">.</directory>
         </testsuite>
     </testsuites>

@@ -1,41 +1,10 @@
 <?php
-/**
- * StorageEnforcer — what happens to files a user is no longer allowed to keep (pkt B).
- *
- * Group limits can shrink under an account: an admin moves someone to a smaller group, or a
- * paid plan lapses and GroupRepository::forUser drops them back to the default. Nothing about
- * the *past* uploads changes at that moment, so an account can end up over its quota, or
- * holding files bigger than its new per-file limit.
- *
- * The other limits need no help, and it is worth being precise about why:
- *
- *   - **Upload size / quota / files per session** are checked before a byte is written
- *     (upload_server.py), so a shrunken limit bites on the very next upload. Being over quota
- *     already blocks new uploads — it is a leftover, never a way to gain storage.
- *   - **Speed limits** are applied per request, so a transfer already in flight keeps the rate
- *     it started with and the next one gets the new rate. Nothing is throttled mid-stream.
- *   - **Concurrent downloads / connections** are counted when a download *starts*
- *     (FileManager::streamFile). Dropping the limit from 8 to 4 does not kill four running
- *     transfers; it refuses new ones until the count is back under the limit. There is nothing
- *     to gain by starting downloads ahead of a downgrade — they finish, and then the cap holds.
- *
- * That leaves stored files, which is what this class handles. The policy is deliberately slow
- * and visible:
- *
- *   1. The account is checked; if it is within its limits the clock is cleared and nothing
- *      happens.
- *   2. The first time it is found over, `users.limits_over_since` is stamped. The user is told
- *      what is wrong and when it will be acted on.
- *   3. Once `storage_grace_days` have passed, files are removed until the account fits again:
- *      first the ones that break the per-file size limit (largest first — the clearest
- *      violation), then the oldest, until the quota is met.
- *
- * Every deletion is written to the audit log. Nothing here is reachable from a request a user
- * controls, so there is no way to trigger someone else's cleanup.
- */
+
 final class StorageEnforcer
 {
-	/** Grace period, in days, before an over-limit account starts losing files. */
+	private const OVER_QUOTA = 1;
+	private const LARGE_FILES = 2;
+
 	public static function graceDays(): int
 	{
 		return max(0, (int) Database::getSetting('storage_grace_days', 15));
@@ -46,18 +15,17 @@ final class StorageEnforcer
 		return Database::getSetting('storage_enforce', '1') === '1';
 	}
 
-	/**
-	 * The effective storage limits for a user: their per-account override or the group's.
-	 *
-	 * @return array{quota: int, maxFile: int} both in bytes; 0 means "no limit"
-	 */
+	public static function removesLargeFiles(): bool
+	{
+		return Database::getSetting('storage_enforce_file_size', '0') === '1';
+	}
+
+	/** @return array{quota: int, maxFile: int} */
 	public static function limitsFor(int $userId): array
 	{
 		$user = Database::getUserById($userId);
 		$group = Database::getUserEffectiveGroup($userId);
 
-		// users.storage_limit (bytes) is the per-account override and wins when set, matching
-		// get_user_quota() in upload_server.py.
 		$quota = (int) ($user['storage_limit'] ?? 0);
 		if ($quota <= 0) {
 			$quota = ((int) ($group['storage_quota_mb'] ?? 0)) * 1024 * 1024;
@@ -72,8 +40,6 @@ final class StorageEnforcer
 	}
 
 	/**
-	 * How the account currently stands. Read-only — safe to call on any page render.
-	 *
 	 * @return array{
 	 *   over: bool, used: int, quota: int, maxFile: int, overBy: int,
 	 *   oversize: array<int, array{id: string, name: string, size: int}>,
@@ -95,7 +61,7 @@ final class StorageEnforcer
 				);
 				$stmt->execute([$userId]);
 				$used = (int) $stmt->fetchColumn();
-				if ($limits['maxFile'] > 0) {
+				if ($limits['maxFile'] > 0 && self::removesLargeFiles()) {
 					$stmt = $pdo->prepare(
 						"SELECT `id`, `original_name`, `size` FROM `{$files}`
 						 WHERE `user_id` = ? AND `size` > ?
@@ -111,7 +77,7 @@ final class StorageEnforcer
 					}
 				}
 			} catch (PDOException $e) {
-				// Treat an unreadable account as compliant — never delete on a failed read.
+				// An account that cannot be read counts as compliant: nothing is deleted.
 				return self::compliant($limits);
 			}
 		}
@@ -142,15 +108,8 @@ final class StorageEnforcer
 		];
 	}
 
-	/**
-	 * Bring one account back into line, if its grace has run out.
-	 *
-	 * Starts (or clears) the clock as a side effect, so calling this regularly is what keeps
-	 * `limits_over_since` honest. Returns what it did.
-	 *
-	 * @return array{state: string, deleted: int, freed: int, deadline: ?int}
-	 */
-	public static function enforce(int $userId): array
+	/** @return array{state: string, deleted: int, freed: int, deadline: ?int} */
+	public static function enforce(int $userId, bool $mayDelete = true): array
 	{
 		$status = self::status($userId);
 
@@ -159,56 +118,65 @@ final class StorageEnforcer
 			return ['state' => 'ok', 'deleted' => 0, 'freed' => 0, 'deadline' => null];
 		}
 		if (!self::enabled()) {
+			self::setOverSince($userId, null);
 			return ['state' => 'disabled', 'deleted' => 0, 'freed' => 0, 'deadline' => null];
 		}
 
-		// First sighting: start the clock and warn, delete nothing.
-		if (!$status['since']) {
-			$now = time();
-			self::setOverSince($userId, $now);
-			Database::logAudit(
-				'storage_over_limit',
-				sprintf('user #%d over limits (used %d B, quota %d B, %d oversize)',
-					$userId, $status['used'], $status['quota'], count($status['oversize'])),
-				$userId
-			);
-			$deadline = $now + (self::graceDays() * 86400);
-			// The grace period only means anything if the account knows it started. Once per
-			// stretch of being over: `limits_over_since` is cleared the moment they get back
-			// under, so going over again later is genuinely new and says so again.
-			Notifications::send($userId, 'storage.quota', [
-				'data' => ['date' => date('d.m.Y', $deadline), 'days' => self::graceDays()],
-				'group' => 'storage.quota:' . $now,
-				'once' => true,
-				'link' => (defined('APP_URL') ? APP_URL : '') . '/panel.php?tab=myfiles',
-			]);
-			return ['state' => 'grace', 'deleted' => 0, 'freed' => 0,
-				'deadline' => $deadline];
+		$kinds = ($status['overBy'] > 0 ? self::OVER_QUOTA : 0) | ($status['oversize'] !== [] ? self::LARGE_FILES : 0);
+		$known = (int) (Database::getUserById($userId)['limits_over_kinds'] ?? $kinds);
+		if (!$status['since'] || ($kinds & ~$known) !== 0) {
+			return self::startGrace($userId, $status, $kinds, $status['since'] ? $known : 0);
 		}
-
-		if (time() < $status['since'] + (self::graceDays() * 86400)) {
+		if (time() < $status['since'] + (self::graceDays() * 86400) || !$mayDelete) {
 			return ['state' => 'grace', 'deleted' => 0, 'freed' => 0, 'deadline' => $status['deadline']];
 		}
-
 		return self::reclaim($userId, $status);
 	}
 
-	/**
-	 * Delete until the account fits: the files that break the per-file limit first (largest
-	 * first), then the oldest, until the quota is met.
-	 */
+	private static function startGrace(int $userId, array $status, int $kinds, int $known): array
+	{
+		$now = time();
+		self::setOverSince($userId, $now, $kinds | $known);
+		Database::logAudit(
+			'storage_over_limit',
+			sprintf('user #%d over limits (used %d B, quota %d B, %d oversize)',
+				$userId, $status['used'], $status['quota'], count($status['oversize'])),
+			$userId
+		);
+		$deadline = $now + (self::graceDays() * 86400);
+		$notice = static fn(string $type, array $more = []): bool => Notifications::send($userId, $type, [
+			'group' => $type . ':' . $now,
+			'once' => true,
+			'link' => filehostUrl('/panel.php?tab=myfiles'),
+			...$more,
+			'data' => ['date' => ['day' => $deadline], 'days' => self::graceDays()] + ($more['data'] ?? []),
+		]);
+		if (($kinds & ~$known & self::OVER_QUOTA) !== 0) {
+			$notice('storage.quota');
+		}
+		if (($kinds & ~$known & self::LARGE_FILES) !== 0) {
+			$notice('storage.large_files', [
+				'subject' => $status['oversize'][0]['name'],
+				'by' => count($status['oversize']),
+				'data' => ['max' => ['size' => $status['maxFile']]],
+			]);
+		}
+		return ['state' => 'grace', 'deleted' => 0, 'freed' => 0, 'deadline' => $deadline];
+	}
+
 	private static function reclaim(int $userId, array $status): array
 	{
 		$deleted = 0;
 		$freed = 0;
+		$example = '';
 
-		// 1. Files that are simply not allowed at this size any more.
 		$oversize = $status['oversize'];
 		usort($oversize, fn($a, $b) => $b['size'] <=> $a['size']);
 		foreach ($oversize as $file) {
-			if (FileManager::deleteForStoragePolicy($file['id'], $userId)) {
+			if (FileDeletion::deleteForStoragePolicy($file['id'], $userId)) {
 				$deleted++;
 				$freed += $file['size'];
+				$example = $example !== '' ? $example : $file['name'];
 				Database::logAudit(
 					'storage_file_removed',
 					sprintf('user #%d: "%s" (%d B) exceeds the per-file limit of %d B',
@@ -218,7 +186,6 @@ final class StorageEnforcer
 			}
 		}
 
-		// 2. Oldest first, until the quota is met.
 		$used = $status['used'] - $freed;
 		if ($status['quota'] > 0 && $used > $status['quota']) {
 			$pdo = Database::getInstance();
@@ -233,12 +200,13 @@ final class StorageEnforcer
 						break;
 					}
 					if (in_array($row['id'], $removedIds, true)) {
-						continue; // already gone in step 1
+						continue;
 					}
-					if (FileManager::deleteForStoragePolicy($row['id'], $userId)) {
+					if (FileDeletion::deleteForStoragePolicy($row['id'], $userId)) {
 						$deleted++;
 						$freed += (int) $row['size'];
 						$used -= (int) $row['size'];
+						$example = $example !== '' ? $example : (string) $row['original_name'];
 						Database::logAudit(
 							'storage_file_removed',
 							sprintf('user #%d: "%s" (%d B) removed to meet the %d B quota',
@@ -248,37 +216,42 @@ final class StorageEnforcer
 					}
 				}
 			} catch (PDOException $e) {
-				// Partial reclaim is fine — the next sweep picks up where this stopped.
 			}
 		}
 
-		// Re-check rather than assume: if something could not be deleted the clock stays on.
 		$after = self::status($userId);
-		self::setOverSince($userId, $after['over'] ? ($status['since'] ?: time()) : null);
+		if (!$after['over']) {
+			self::setOverSince($userId, null);
+		}
+		if ($deleted > 0) {
+			Notifications::send($userId, 'storage.reclaimed', [
+				'subject' => $example,
+				'by' => $deleted,
+				'data' => ['files' => $deleted, 'size' => ['size' => $freed]],
+				'group' => 'storage.reclaimed',
+				'link' => filehostUrl('/panel.php?tab=myfiles'),
+			]);
+		}
 
 		return ['state' => 'enforced', 'deleted' => $deleted, 'freed' => $freed, 'deadline' => null];
 	}
 
-	private static function setOverSince(int $userId, ?int $ts): void
+	private static function setOverSince(int $userId, ?int $ts, ?int $kinds = null): void
 	{
 		$pdo = Database::getInstance();
 		if (!$pdo) {
 			return;
 		}
 		try {
-			$stmt = $pdo->prepare("UPDATE `" . Database::table('users') . "` SET `limits_over_since` = ? WHERE `id` = ?");
-			$stmt->execute([$ts, $userId]);
+			$stmt = $pdo->prepare(
+				"UPDATE `" . Database::table('users') . "` SET `limits_over_since` = ?, `limits_over_kinds` = ? WHERE `id` = ?"
+			);
+			$stmt->execute([$ts, $kinds, $userId]);
 		} catch (PDOException $e) {
-			// Not fatal: the next run re-derives the state from the files themselves.
 		}
 	}
 
-	/**
-	 * Run over every account that has files (cron). Bounded work per user — one query for the
-	 * file list, deletions only for accounts whose grace has actually expired.
-	 *
-	 * @return array{checked: int, grace: int, enforced: int, deleted: int, freed: int}
-	 */
+	/** @return array{checked: int, grace: int, enforced: int, deleted: int, freed: int} */
 	public static function sweep(): array
 	{
 		$out = ['checked' => 0, 'grace' => 0, 'enforced' => 0, 'deleted' => 0, 'freed' => 0];
@@ -288,8 +261,6 @@ final class StorageEnforcer
 		}
 
 		try {
-			// Accounts that either hold files or are already on the clock. A persisted keyset
-			// cursor bounds each cron run without starving high-id accounts.
 			$users = Database::table('users');
 			$files = Database::table('files');
 			$cursor = max(0, (int) Database::getSetting('storage_sweep_cursor', 0));

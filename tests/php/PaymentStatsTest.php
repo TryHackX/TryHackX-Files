@@ -1,11 +1,5 @@
 <?php
 
-/**
- * The numbers behind the Premium tab (pt 6).
- *
- * Money reported wrongly is worse than money not reported, so the two rules that are easy to
- * get quietly wrong get tests: only paid orders count, and currencies are never added together.
- */
 final class PaymentStatsTest extends RepoTestCase
 {
 	private int $userA = 0;
@@ -15,6 +9,7 @@ final class PaymentStatsTest extends RepoTestCase
 	protected function setUp(): void
 	{
 		$this->truncate('payments', 'plans');
+		FakeProvider::configure('payu');
 		$pdo = Database::getInstance();
 		$pdo->prepare(
 			'INSERT INTO `' . Database::table('plans') . '`
@@ -25,14 +20,11 @@ final class PaymentStatsTest extends RepoTestCase
 		$this->userB = $this->makeUser();
 	}
 
-	private function makeUser(): int
+	protected function tearDown(): void
 	{
-		$name = 'payuser' . bin2hex(random_bytes(4));
-		Database::registerUser($name, $name . '@example.com', 'Str0ng!pass');
-		return (int) Database::loginUser($name, 'Str0ng!pass')['user']['id'];
+		FakeProvider::forget();
 	}
 
-	/** Insert a payment directly, so a status can be set without going near a provider. */
 	private function payment(int $userId, int $minor, string $currency, string $status, int $ageDays = 0): string
 	{
 		$ext = PaymentRepository::start('payu', $this->planId, $userId, $minor, $currency);
@@ -49,7 +41,7 @@ final class PaymentStatsTest extends RepoTestCase
 		$this->payment($this->userA, 5000, 'PLN', PaymentRepository::PENDING);
 		$this->payment($this->userB, 9900, 'PLN', PaymentRepository::CANCELED);
 
-		$s = PaymentRepository::stats(30);
+		$s = PaymentStats::totals(30);
 		$this->assertCount(1, $s['revenue']);
 		$this->assertSame(1900, $s['revenue'][0]['minor'], 'a started checkout is not a sale');
 		$this->assertSame(1, $s['orders']);
@@ -58,12 +50,25 @@ final class PaymentStatsTest extends RepoTestCase
 		$this->assertSame(1, $s['buyers']);
 	}
 
+	public function testMoneyFromTheTestModeIsNotRevenue(): void
+	{
+		$real = $this->payment($this->userA, 1900, 'PLN', PaymentRepository::COMPLETED);
+		FakeProvider::configure('payu', 'sandbox');
+		$test = $this->payment($this->userB, 9900, 'PLN', PaymentRepository::COMPLETED);
+		$this->assertSame([0, 1], [(int) PaymentRepository::byExtOrderId($real)['is_test'], (int) PaymentRepository::byExtOrderId($test)['is_test']]);
+
+		$s = PaymentStats::totals(30);
+		$this->assertSame([[1900], 1, 1], [array_column($s['revenue'], 'minor'), $s['orders'], $s['buyers']]);
+		$this->assertSame(19.0, array_sum(PaymentStats::series(30)['revenue']));
+		$this->assertCount(2, PaymentStats::browse()['payments'], 'both stay on the list');
+	}
+
 	public function testCurrenciesAreReportedSeparately(): void
 	{
 		$this->payment($this->userA, 1900, 'PLN', PaymentRepository::COMPLETED);
 		$this->payment($this->userB, 1900, 'EUR', PaymentRepository::COMPLETED);
 
-		$s = PaymentRepository::stats(30);
+		$s = PaymentStats::totals(30);
 		$this->assertCount(2, $s['revenue'], '19 PLN + 19 EUR is not 38 of anything');
 		$byCurrency = [];
 		foreach ($s['revenue'] as $r) {
@@ -80,7 +85,7 @@ final class PaymentStatsTest extends RepoTestCase
 		$this->payment($this->userA, 1900, 'PLN', PaymentRepository::COMPLETED);
 		$this->payment($this->userA, 1900, 'PLN', PaymentRepository::COMPLETED);
 
-		$s = PaymentRepository::stats(30);
+		$s = PaymentStats::totals(30);
 		$this->assertSame(2, $s['orders']);
 		$this->assertSame(1, $s['buyers'], 'two purchases by one person is one buyer');
 		$this->assertSame(3800, $s['revenue'][0]['minor']);
@@ -91,19 +96,18 @@ final class PaymentStatsTest extends RepoTestCase
 		$this->payment($this->userA, 1900, 'PLN', PaymentRepository::COMPLETED, 2);
 		$this->payment($this->userB, 9900, 'PLN', PaymentRepository::COMPLETED, 60);
 
-		$this->assertSame(1900, PaymentRepository::stats(7)['revenue'][0]['minor']);
-		$this->assertSame(11800, PaymentRepository::stats(90)['revenue'][0]['minor']);
+		$this->assertSame(1900, PaymentStats::totals(7)['revenue'][0]['minor']);
+		$this->assertSame(11800, PaymentStats::totals(90)['revenue'][0]['minor']);
 	}
 
 	public function testSeriesHasOneEntryPerDayIncludingEmptyOnes(): void
 	{
 		$this->payment($this->userA, 2500, 'PLN', PaymentRepository::COMPLETED);
 
-		$series = PaymentRepository::series(7);
+		$series = PaymentStats::series(7);
 		$this->assertCount(7, $series['days']);
 		$this->assertCount(7, $series['revenue']);
 		$this->assertSame('PLN', $series['currency']);
-		// Today is the last bucket, and it holds the payment in major units.
 		$this->assertSame(25.0, $series['revenue'][6]);
 		$this->assertSame(0.0, $series['revenue'][0], 'a quiet day is a real zero');
 	}
@@ -113,9 +117,9 @@ final class PaymentStatsTest extends RepoTestCase
 		$this->payment($this->userA, 1900, 'PLN', PaymentRepository::COMPLETED);
 		$this->payment($this->userA, 1900, 'PLN', PaymentRepository::CANCELED);
 
-		$this->assertSame(2, PaymentRepository::browse()['total']);
-		$this->assertSame(1, PaymentRepository::browse(['status' => PaymentRepository::COMPLETED])['total']);
-		$this->assertSame(1, PaymentRepository::browse(['status' => PaymentRepository::CANCELED])['total']);
+		$this->assertSame(2, PaymentStats::browse()['total']);
+		$this->assertSame(1, PaymentStats::browse(['status' => PaymentRepository::COMPLETED])['total']);
+		$this->assertSame(1, PaymentStats::browse(['status' => PaymentRepository::CANCELED])['total']);
 	}
 
 	public function testBulkBuyerCandidatesFreezeOnlyCompletedPurchasesInRange(): void
@@ -125,7 +129,7 @@ final class PaymentStatsTest extends RepoTestCase
 		$this->payment($this->userB, 1900, 'PLN', PaymentRepository::COMPLETED, 60);
 		$this->payment($this->userB, 1900, 'PLN', PaymentRepository::PENDING);
 
-		$ids = PaymentRepository::bulkGrantCandidates([
+		$ids = PaymentStats::bulkGrantCandidates([
 			'source' => 'buyers',
 			'from' => time() - (7 * 86400),
 			'to' => time() + 86400,

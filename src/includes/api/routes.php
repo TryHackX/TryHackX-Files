@@ -1,10 +1,9 @@
 <?php
-/**
- * Declarative browser-API route table.
- *
- * Every action names its allowed methods and security policy. There is no method fallback:
- * adding a controller method without adding a complete descriptor leaves it unreachable.
- */
+
+require_once __DIR__ . '/RoutePolicy.php';
+foreach (glob(__DIR__ . '/*Controller.php') ?: [] as $controller) {
+	require_once $controller;
+}
 
 $read = static fn(array $handler, bool $auth = false, ?string $permission = null, ?string $rate = 'read'): array =>
 	ApiRoutePolicy::route($handler, ['GET'], false, $auth, $permission, $rate);
@@ -12,40 +11,29 @@ $write = static fn(array $handler, bool $auth = false, ?string $permission = nul
 	ApiRoutePolicy::route($handler, ['POST'], true, $auth, $permission, $rate);
 $capabilityGet = static fn(array $handler, bool $auth = false, ?string $permission = null, ?string $rate = 'read'): array =>
 	ApiRoutePolicy::route($handler, ['GET'], false, $auth, $permission, $rate);
+$glance = static fn(array $handler): array =>
+	ApiRoutePolicy::route($handler, ['GET', 'HEAD'], false, false, null, 'read');
 $externalPost = static fn(array $handler, ?string $rate = 'write'): array =>
 	ApiRoutePolicy::route($handler, ['POST'], false, false, null, $rate);
-$checkout = static fn(array $handler): array =>
-	ApiRoutePolicy::route($handler, ['POST'], true, true, null, 'write', true, 303);
-// Writes that hand out privileges, take over accounts or rewire payments and the page policy:
-// they need a password typed in the last few minutes (see bootstrap.php), not just a session.
+$checkout = static fn(array $handler, string $refusalUrl): array =>
+	ApiRoutePolicy::route($handler, ['POST'], true, true, null, 'write', true, 303, false, false, $refusalUrl);
+$panelRead = static fn(array $handler, string $permission = 'admin'): array =>
+	ApiRoutePolicy::route($handler, ['GET'], false, true, $permission, 'read', false, null, false, true);
+$panelWrite = static fn(array $handler, string $permission = 'admin'): array =>
+	ApiRoutePolicy::route($handler, ['POST'], true, true, $permission, 'write', false, null, false, true);
 $sensitive = static fn(array $handler, string $permission = 'admin'): array =>
-	ApiRoutePolicy::route($handler, ['POST'], true, true, $permission, 'write', false, null, true);
+	ApiRoutePolicy::route($handler, ['POST'], true, true, $permission, 'write', false, null, true, true);
+$confirmed = static fn(array $handler): array =>
+	ApiRoutePolicy::route($handler, ['POST'], true, true, null, 'write', false, null, true);
 
 $routes = [
-	// Upload rollback has no public action name; public/api.php selects it only for a
-	// no-action DELETE. It still participates in the same method and CSRF policy.
-	'__revert' => ApiRoutePolicy::route(
-		[FileController::class, 'handleRevert'],
-		['DELETE'],
-		true,
-		false,
-		null,
-		'write'
-	),
-
-	// ---- Files: streaming, capabilities, previews, info/stats/health ----
-	// These three GETs are capability/resource reads by design. `download` and `embed` may
-	// account a transfer, but cannot be converted to POST without breaking browser navigation
-	// and <img> embedding.
-	'download' => $capabilityGet([FileController::class, 'handleDownload'], false, null, null),
-	'preview' => $capabilityGet([FileController::class, 'handlePreview']),
-	'embed' => $capabilityGet([FileController::class, 'handleEmbed']),
+	'preview' => $glance([FileController::class, 'handlePreview']),
+	'embed' => $glance([FileController::class, 'handleEmbed']),
 	'get_download_token' => $write([FileController::class, 'handleGetDownloadToken']),
 	'preview_auth' => $write([FileController::class, 'handlePreviewAuth']),
 	'info' => $read([FileController::class, 'handleInfo']),
+	'files_state' => $read([FileController::class, 'handleFilesState']),
 	'delete' => $write([FileController::class, 'handleDelete']),
-	// GET renders a no-store form. POST is authorised by a one-time capability-bound nonce in
-	// FileController, so this route intentionally does not use the session CSRF token.
 	'delete_link' => ApiRoutePolicy::route(
 		[FileController::class, 'handleDeleteLink'],
 		['GET', 'POST'],
@@ -54,56 +42,69 @@ $routes = [
 		null,
 		'write'
 	),
-	'list' => $read([FileController::class, 'handleList'], true, 'files.view_all'),
-	'file_facets' => $read([FileController::class, 'handleFileFacets'], true, 'files.advanced_filters'),
-	// Public and polled by monitors, so it shares the ordinary read budget: every call makes
-	// the upload server run its readiness probe, which must not be free to repeat unthrottled.
-	'health' => $read([FileController::class, 'handleHealth']),
-	'verify_captcha' => $write([FileController::class, 'handleVerifyCaptcha'], false, null, 'auth'),
-	'upload_status' => $read([FileController::class, 'handleUploadStatus']),
-	'token_info' => $read([FileController::class, 'handleTokenInfo']),
+	'list' => $panelRead([FileController::class, 'handleList'], 'files.view_all'),
+	'file_facets' => $panelRead([FileController::class, 'handleFileFacets'], 'files.advanced_filters'),
+	'health' => $glance([HealthController::class, 'handleHealth']),
+	'verify_captcha' => $write([UploadSessionController::class, 'handleVerifyCaptcha']),
+	'upload_status' => $read([UploadSessionController::class, 'handleUploadStatus']),
+	'token_info' => $read([UploadSessionController::class, 'handleTokenInfo']),
+	'upload_password' => $write([UploadSessionController::class, 'handleUploadPassword']),
 
-	// ---- A user's own files, options, collections, keys and webhooks ----
 	'user_files' => $read([FileController::class, 'handleUserFiles'], true),
 	'my_file_facets' => $read([FileController::class, 'handleMyFileFacets'], true),
 	'user_delete_files' => $write([FileController::class, 'handleUserDeleteFiles'], true, null, 'auth'),
+	'delete_my_files' => $write([BulkController::class, 'handleUserDeleteFiles'], true),
+	'delete_my_collections' => $write([BulkController::class, 'handleUserDeleteCollections'], true, 'myfiles.coll_delete'),
+	'trash' => $read([TrashController::class, 'handleOwn'], true),
+	'trash_restore' => $write([TrashController::class, 'handleOwnRestore'], true),
+	'trash_purge' => $write([TrashController::class, 'handleOwnPurge'], true),
 	'user_set_file_options' => $write([FileController::class, 'handleUserSetFileOptions'], true),
+	'user_set_files_options' => $write([BulkController::class, 'handleSetFilesOptions'], true),
 	'set_file_password' => $write([FileController::class, 'handleSetFilePassword']),
-	'user_create_collection' => $write([FileController::class, 'handleUserCreateCollection'], true, 'myfiles.coll_create'),
-	'check_files_protected' => $write([FileController::class, 'handleCheckFilesProtected'], true, 'files.collection_all'),
-	'create_collection_from_all' => $write([FileController::class, 'handleCreateCollectionFromAll'], true, 'files.collection_all'),
-	'user_collections' => $read([FileController::class, 'handleUserCollections'], true),
-	'verify_collection_password' => $write([FileController::class, 'handleVerifyCollectionPassword']),
-	'collection_zip_token' => $write([FileController::class, 'handleCollectionZipToken']),
-	'user_update_collection' => $write([FileController::class, 'handleUserUpdateCollection'], true),
-	'user_collection_files' => $read([FileController::class, 'handleUserCollectionFiles'], true),
-	'user_collection_remove_file' => $write([FileController::class, 'handleUserCollectionRemoveFile'], true),
-	'user_collection_reorder' => $write([FileController::class, 'handleUserCollectionReorder'], true),
-	'user_delete_collection' => $write([FileController::class, 'handleUserDeleteCollection'], true),
-	'add_file_to_collection' => $write([FileController::class, 'handleAddFileToCollection'], true),
-	'user_create_api_key' => $write([FileController::class, 'handleUserCreateApiKey'], true),
-	'user_api_keys' => $read([FileController::class, 'handleUserApiKeys'], true),
-	'user_revoke_api_key' => $write([FileController::class, 'handleUserRevokeApiKey'], true),
-	'user_create_webhook' => $write([FileController::class, 'handleUserCreateWebhook'], true),
-	'user_webhooks' => $read([FileController::class, 'handleUserWebhooks'], true),
-	'user_delete_webhook' => $write([FileController::class, 'handleUserDeleteWebhook'], true),
+	'user_create_collection' => $write([CollectionController::class, 'handleUserCreateCollection'], true, 'myfiles.coll_create'),
+	'check_files_protected' => $panelWrite([CollectionController::class, 'handleCheckFilesProtected'], 'files.collection_all'),
+	'create_collection_from_all' => $panelWrite([CollectionController::class, 'handleCreateCollectionFromAll'], 'files.collection_all'),
+	'drop_boxes' => $read([DropBoxController::class, 'handleList'], true, DropBoxes::PERMISSION),
+	'drop_box_save' => $write([DropBoxController::class, 'handleSave'], true, DropBoxes::PERMISSION),
+	'drop_boxes_delete' => $write([DropBoxController::class, 'handleDelete'], true, DropBoxes::PERMISSION),
+	'drop_unlock' => $write([DropBoxController::class, 'handleUnlock']),
+	'drop_session' => $write([DropBoxController::class, 'handleSession']),
+	'user_collections' => $read([CollectionController::class, 'handleUserCollections'], true),
+	'verify_collection_password' => $write([CollectionController::class, 'handleVerifyCollectionPassword']),
+	'collection_zip_token' => $write([CollectionController::class, 'handleCollectionZipToken']),
+	'user_update_collection' => $write([CollectionController::class, 'handleUserUpdateCollection'], true),
+	'user_collection_files' => $read([CollectionController::class, 'handleUserCollectionFiles'], true),
+	'user_collection_remove_file' => $write([CollectionController::class, 'handleUserCollectionRemoveFile'], true),
+	'user_collection_reorder' => $write([CollectionController::class, 'handleUserCollectionReorder'], true),
+	'user_delete_collection' => $write([CollectionController::class, 'handleUserDeleteCollection'], true),
+	'add_file_to_collection' => $write([CollectionController::class, 'handleAddFileToCollection'], true),
+	'user_create_api_key' => $confirmed([IntegrationController::class, 'handleUserCreateApiKey']),
+	'user_api_keys' => $read([IntegrationController::class, 'handleUserApiKeys'], true),
+	'user_revoke_api_key' => $write([IntegrationController::class, 'handleUserRevokeApiKey'], true),
+	'user_create_webhook' => $confirmed([IntegrationController::class, 'handleUserCreateWebhook']),
+	'user_webhooks' => $read([IntegrationController::class, 'handleUserWebhooks'], true),
+	'user_delete_webhook' => $write([IntegrationController::class, 'handleUserDeleteWebhook'], true),
 
-	// ---- Auth / account / session ----
 	'user_login' => $write([AuthController::class, 'handleUserLogin'], false, null, 'auth'),
 	'user_register' => $write([AuthController::class, 'handleUserRegister'], false, null, 'auth'),
 	'user_logout' => $write([AuthController::class, 'handleUserLogout'], true),
+	'session' => $read([AuthController::class, 'handleSession'], false, null, 'lookup'),
 	'config' => $read([AuthController::class, 'handleConfig']),
-	'captcha_config' => $read([AuthController::class, 'handleConfig']),
 	'check_username' => $read([AuthController::class, 'handleCheckUsername'], false, null, 'lookup'),
 	'check_email' => $read([AuthController::class, 'handleCheckEmail'], false, null, 'lookup'),
-	// E-mail links carry high-entropy, one-purpose capabilities and cannot attach a browser
-	// CSRF header. Their token lifecycle is handled by the authentication repository.
 	'verify_email' => $capabilityGet([AuthController::class, 'handleVerifyEmail'], false, null, 'auth'),
 	'resend_verification' => $write([AuthController::class, 'handleResendVerification'], false, null, 'auth'),
 	'user_stats' => $read([AuthController::class, 'handleUserStats'], true),
 	'user_change_password' => $write([AuthController::class, 'handleUserChangePassword'], true, null, 'auth'),
 	'user_request_email_change' => $write([AuthController::class, 'handleUserRequestEmailChange'], true, null, 'auth'),
-	'user_verify_email_change' => $capabilityGet([AuthController::class, 'handleUserVerifyEmailChange'], false, null, 'auth'),
+	'user_verify_email_change' => ApiRoutePolicy::route(
+		[AuthController::class, 'handleUserVerifyEmailChange'],
+		['GET', 'POST'],
+		false,
+		false,
+		null,
+		'auth'
+	),
 	'user_delete_account' => $write([AuthController::class, 'handleUserDeleteAccount'], true, null, 'auth'),
 	'recover_password' => $write([AuthController::class, 'handleRecoverPassword'], false, null, 'auth'),
 	'reset_password_submit' => $write([AuthController::class, 'handleResetPasswordSubmit'], false, null, 'auth'),
@@ -115,99 +116,120 @@ $routes = [
 	'user_2fa_recovery_codes' => $write([AuthController::class, 'handleUser2faRecoveryCodes'], true, null, 'auth'),
 	'user_remember_devices' => $read([AuthController::class, 'handleUserRememberDevices'], true),
 	'user_remember_revoke' => $write([AuthController::class, 'handleUserRememberRevoke'], true, null, 'auth'),
+	'user_device_sign_out' => $write([AuthController::class, 'handleUserDeviceSignOut'], true, null, 'auth'),
+	'user_not_me' => ApiRoutePolicy::route([AuthController::class, 'handleUserNotMe'], ['GET', 'POST'], false, false, null, 'auth'),
 	'user_set_language' => $write([AuthController::class, 'handleUserSetLanguage'], true),
-	// Re-enter the password from inside the panel when an action answers recent_auth_required.
 	'user_reauth' => $write([AuthController::class, 'handleUserReauth'], true, null, 'auth'),
 
-	// ---- Admin panel ----
-	'admin_users' => $read([AdminController::class, 'handleAdminUsers'], true, 'admin'),
-	'admin_create_user' => $sensitive([AdminController::class, 'handleAdminCreateUser']),
-	'admin_user_action' => $write([AdminController::class, 'handleAdminUserAction'], true, 'admin'),
-	'admin_update_user' => $sensitive([AdminController::class, 'handleAdminUpdateUser']),
-	'admin_active_downloads' => $read([AdminController::class, 'handleAdminActiveDownloads'], true, 'admin'),
-	'admin_kill_download' => $write([AdminController::class, 'handleAdminKillDownload'], true, 'admin'),
-	'admin_kill_upload' => $write([AdminController::class, 'handleAdminKillUpload'], true, 'admin'),
-	'admin_groups' => $read([AdminController::class, 'handleAdminGroups'], true, 'admin'),
-	'admin_group_save' => $sensitive([AdminController::class, 'handleAdminGroupSave']),
-	'admin_group_delete' => $write([AdminController::class, 'handleAdminGroupDelete'], true, 'admin'),
-	'admin_set_user_group' => $sensitive([AdminController::class, 'handleAdminSetUserGroup']),
-	'admin_dashboard' => $read([AdminController::class, 'handleAdminDashboard'], true, 'admin'),
-	'admin_top_files' => $read([AdminController::class, 'handleAdminTopFiles'], true, 'admin'),
-	'admin_traffic' => $read([AdminController::class, 'handleAdminTraffic'], true, 'moderation.traffic.view'),
-	'admin_audit_log' => $read([AdminController::class, 'handleAdminAuditLog'], true, 'moderation.audit.view'),
-	'admin_cleanup_preview' => $write([AdminController::class, 'handleAdminCleanupPreview'], true, 'admin'),
-	'admin_cleanup_execute' => $write([AdminController::class, 'handleAdminCleanupExecute'], true, 'admin'),
+	'admin_users' => $panelRead([AdminUsersController::class, 'handleAdminUsers']),
+	'admin_create_user' => $sensitive([AdminUsersController::class, 'handleAdminCreateUser']),
+	'admin_user_action' => $panelWrite([AdminUsersController::class, 'handleAdminUserAction']),
+	'admin_update_user' => $sensitive([AdminUsersController::class, 'handleAdminUpdateUser']),
+	'admin_user_change_email' => $sensitive([AdminUsersController::class, 'handleAdminUserChangeEmail']),
+	'admin_active_downloads' => $panelRead([AdminStatsController::class, 'handleAdminActiveDownloads']),
+	'admin_kill_download' => $panelWrite([AdminStatsController::class, 'handleAdminKillDownload']),
+	'admin_kill_upload' => $panelWrite([AdminStatsController::class, 'handleAdminKillUpload']),
+	'admin_groups' => $panelRead([AdminGroupsController::class, 'handleAdminGroups']),
+	'admin_group_save' => $sensitive([AdminGroupsController::class, 'handleAdminGroupSave']),
+	'admin_group_delete' => $sensitive([AdminGroupsController::class, 'handleAdminGroupDelete']),
+	'admin_set_user_group' => $sensitive([AdminGroupsController::class, 'handleAdminSetUserGroup']),
+	'admin_dashboard' => $panelRead([AdminStatsController::class, 'handleAdminDashboard']),
+	'admin_health' => $panelRead([HealthController::class, 'handleAdminHealth']),
+	'admin_top_files' => $panelRead([AdminStatsController::class, 'handleAdminTopFiles']),
+	'admin_traffic' => $panelRead([AdminStatsController::class, 'handleAdminTraffic'], 'moderation.traffic.view'),
+	'admin_audit_log' => $panelRead([AdminStatsController::class, 'handleAdminAuditLog'], 'moderation.audit.view'),
+	'admin_storage_impact' => $panelWrite([AdminMaintenanceController::class, 'handleAdminStorageImpact']),
+	'admin_cleanup_preview' => $panelWrite([AdminMaintenanceController::class, 'handleAdminCleanupPreview']),
+	'admin_cleanup_execute' => $sensitive([AdminMaintenanceController::class, 'handleAdminCleanupExecute']),
 
-	// ---- Premium / payments ----
-	'premium_plans' => $read([PremiumController::class, 'handlePremiumPlans']),
-	'premium_activate' => $externalPost([PremiumController::class, 'handlePremiumActivate']),
-	'admin_plans' => $read([PremiumController::class, 'handleAdminPlans'], true, 'admin'),
-	'admin_plan_save' => $sensitive([PremiumController::class, 'handleAdminPlanSave']),
-	'admin_plan_delete' => $write([PremiumController::class, 'handleAdminPlanDelete'], true, 'admin'),
-	'admin_plan_grant' => $sensitive([PremiumController::class, 'handleAdminPlanGrant'], 'premium.grants'),
-	'admin_premium_settings' => $write([PremiumController::class, 'handleAdminPremiumSettings'], true, 'admin'),
-	'admin_premium_token' => $sensitive([PremiumController::class, 'handleAdminPremiumToken']),
-	'admin_payment_plugins' => $read([PremiumController::class, 'handleAdminPaymentPlugins'], true, 'admin'),
-	'admin_payment_plugin_save' => $sensitive([PremiumController::class, 'handleAdminPaymentPluginSave']),
-	'admin_payment_plugin_test' => $write([PremiumController::class, 'handleAdminPaymentPluginTest'], true, 'admin'),
-	'premium_overview' => $read([PremiumController::class, 'handlePremiumOverview'], true, 'premium.metrics'),
-	'premium_payments' => $read([PremiumController::class, 'handlePremiumPayments'], true, 'premium.payments'),
-	'premium_subscribers' => $read([PremiumController::class, 'handlePremiumSubscribers'], true, 'premium.subscribers'),
-	'premium_bulk_preview' => $write([PremiumController::class, 'handleBulkPlanPreview'], true, 'premium.bulk_grants'),
-	'premium_bulk_execute' => $write([PremiumController::class, 'handleBulkPlanExecute'], true, 'premium.bulk_grants'),
-	'admin_premium_refund' => $write([PremiumController::class, 'handleAdminPremiumRefund'], true, 'premium.refunds'),
-	'promo_check' => $read([PremiumController::class, 'handlePromoCheck'], true),
+	'premium_activate' => $externalPost([PremiumActivateController::class, 'handlePremiumActivate']),
+	'admin_plans' => $panelRead([PremiumAdminController::class, 'handleAdminPlans']),
+	'admin_plan_save' => $sensitive([PremiumAdminController::class, 'handleAdminPlanSave']),
+	'admin_plan_delete' => $sensitive([PremiumAdminController::class, 'handleAdminPlanDelete']),
+	'admin_plan_grant' => $sensitive([PremiumGrantController::class, 'handleAdminPlanGrant'], 'premium.grants'),
+	'admin_premium_settings' => $panelWrite([PremiumAdminController::class, 'handleAdminPremiumSettings']),
+	'admin_premium_token' => $sensitive([PremiumAdminController::class, 'handleAdminPremiumToken']),
+	'admin_payment_plugins' => $panelRead([PremiumAdminController::class, 'handleAdminPaymentPlugins']),
+	'admin_payment_plugin_save' => $sensitive([PremiumAdminController::class, 'handleAdminPaymentPluginSave']),
+	'admin_payment_plugin_test' => $panelWrite([PremiumAdminController::class, 'handleAdminPaymentPluginTest']),
+	'premium_overview' => $panelRead([PremiumSalesController::class, 'handlePremiumOverview'], 'premium.metrics'),
+	'premium_payments' => $panelRead([PremiumSalesController::class, 'handlePremiumPayments'], 'premium.payments'),
+	'premium_subscribers' => $panelRead([PremiumSalesController::class, 'handlePremiumSubscribers'], 'premium.subscribers'),
+	'premium_bulk_preview' => $panelWrite([PremiumGrantController::class, 'handleBulkPlanPreview'], 'premium.bulk_grants'),
+	'premium_bulk_execute' => $sensitive([PremiumGrantController::class, 'handleBulkPlanExecute'], 'premium.bulk_grants'),
+	'admin_premium_refund' => $sensitive([PremiumSalesController::class, 'handleAdminPremiumRefund'], 'premium.refunds'),
+	'premium_refund_preview' => $panelRead([PremiumSalesController::class, 'handlePremiumRefundPreview'], 'premium.refunds'),
+	'admin_premium_retry' => $sensitive([PremiumSalesController::class, 'handleAdminPremiumRetry'], 'premium.refunds'),
+	'promo_check' => $read([PromoController::class, 'handlePromoCheck'], true),
 	'invoice' => $read([PremiumController::class, 'handleInvoice'], true),
-	'admin_promo_codes' => $read([PremiumController::class, 'handleAdminPromoCodes'], true, 'admin'),
-	'admin_promo_code_save' => $write([PremiumController::class, 'handleAdminPromoCodeSave'], true, 'admin'),
-	'admin_promo_code_delete' => $write([PremiumController::class, 'handleAdminPromoCodeDelete'], true, 'admin'),
+	'admin_promo_codes' => $panelRead([PromoController::class, 'handleAdminPromoCodes']),
+	'admin_promo_code_save' => $panelWrite([PromoController::class, 'handleAdminPromoCodeSave']),
+	'admin_promo_code_delete' => $sensitive([PromoController::class, 'handleAdminPromoCodeDelete']),
 	'my_premium' => $read([PremiumController::class, 'handleMyPremium'], true),
-	'checkout' => $checkout([PaymentController::class, 'handleCheckout']),
+	'checkout' => $checkout([PaymentController::class, 'handleCheckout'], '/premium.php?err='),
+	'order_status' => $read([PaymentController::class, 'handleOrderStatus'], true),
 	'payu_notify' => $externalPost([PaymentController::class, 'handlePayuNotify'], null),
 	'p24_notify' => $externalPost([P24Controller::class, 'handleNotify'], null),
 	'p24_refund_notify' => $externalPost([P24Controller::class, 'handleRefundNotify'], null),
 
-	// ---- Advertising ----
-	// Public tracking is deliberately not session-CSRF protected; the opaque active-creative
-	// id and per-session damping are its authority. It is nevertheless method-locked to POST.
-	'ad_track' => $externalPost([AdsController::class, 'handleAdTrack']),
-	'ad_click' => $capabilityGet([AdsController::class, 'handleAdClick']),
-	'ad_banner' => $capabilityGet([AdsController::class, 'handleAdBanner']),
-	'ad_packages' => $read([AdsController::class, 'handleAdPackages'], true),
-	'ad_checkout' => $checkout([AdsController::class, 'handleAdCheckout']),
-	'my_ads' => $read([AdsController::class, 'handleMyAds'], true, 'ads.buy'),
-	'my_ad_save' => $write([AdsController::class, 'handleMyAdSave'], true, 'ads.buy'),
-	'my_ad_metrics' => $read([AdsController::class, 'handleMyAdMetrics'], true, 'ads.buy'),
-	'my_ad_toggle' => $write([AdsController::class, 'handleMyAdToggle'], true, 'ads.buy'),
-	'admin_ads' => $read([AdsController::class, 'handleAdminAds'], true),
-	'admin_ad_save' => $write([AdsController::class, 'handleAdminAdSave'], true, 'ads.manage'),
-	'admin_ad_delete' => $write([AdsController::class, 'handleAdminAdDelete'], true, 'ads.manage'),
-	'admin_ad_action' => $write([AdsController::class, 'handleAdminAdAction'], true),
-	'admin_ad_queue' => $read([AdsController::class, 'handleAdminAdQueue'], true, 'ads.approve'),
-	// Buyers upload their own image creative through the same owner-scoped handler.
+	'ad_track' => $externalPost([AdsPublicController::class, 'handleAdTrack']),
+	'ad_click' => $capabilityGet([AdsPublicController::class, 'handleAdClick']),
+	'ad_banner' => $glance([AdsPublicController::class, 'handleAdBanner']),
+	'ad_packages' => $read([MyAdsController::class, 'handleAdPackages'], true, 'ads.buy'),
+	'ad_checkout' => $checkout([AdCheckoutController::class, 'handleAdCheckout'], '/panel.php?tab=myads&aderr='),
+	'my_ads' => $read([MyAdsController::class, 'handleMyAds'], true, 'ads.buy'),
+	'my_ad_save' => $write([MyAdsController::class, 'handleMyAdSave'], true, 'ads.buy'),
+	'my_ad_metrics' => $read([MyAdsController::class, 'handleMyAdMetrics'], true, 'ads.buy'),
+	'my_ad_toggle' => $write([MyAdsController::class, 'handleMyAdToggle'], true, 'ads.buy'),
+	'my_ad_delete' => $write([MyAdsController::class, 'handleMyAdDelete'], true, 'ads.buy'),
+	'my_ad_remove_zone' => $write([MyAdsController::class, 'handleMyAdRemoveZone'], true, 'ads.buy'),
+	'my_ad_rebuy' => $write([MyAdsController::class, 'handleMyAdRebuy'], true, 'ads.buy'),
+	'admin_ads' => $panelRead([AdsController::class, 'handleAdminAds'], 'ads.manage|ads.approve|ads.metrics|ads.packages'),
+	'admin_ad_save' => $panelWrite([AdsController::class, 'handleAdminAdSave'], 'ads.manage'),
+	'admin_ad_delete' => $sensitive([AdsController::class, 'handleAdminAdDelete'], 'ads.manage'),
+	'admin_ad_action' => $panelWrite([AdsController::class, 'handleAdminAdAction'], 'ads.approve|ads.manage'),
+	'admin_ad_queue' => $panelRead([AdsController::class, 'handleAdminAdQueue'], 'ads.approve'),
 	'admin_ad_upload' => $write([AdsController::class, 'handleAdUpload'], true),
-	'admin_ad_packages' => $read([AdsController::class, 'handleAdminAdPackages'], true),
-	'admin_ad_package_save' => $write([AdsController::class, 'handleAdminAdPackageSave'], true, 'ads.packages'),
-	'admin_ad_package_delete' => $write([AdsController::class, 'handleAdminAdPackageDelete'], true, 'ads.packages'),
+	'admin_ad_packages' => $panelRead([AdsController::class, 'handleAdminAdPackages'], 'ads.packages|ads.manage'),
+	'admin_ad_package_save' => $panelWrite([AdsController::class, 'handleAdminAdPackageSave'], 'ads.packages'),
+	'admin_ad_package_delete' => $sensitive([AdsController::class, 'handleAdminAdPackageDelete'], 'ads.packages'),
 	'admin_ads_settings' => $sensitive([AdsController::class, 'handleAdminAdsSettings']),
-	'admin_ads_stats' => $read([AdsController::class, 'handleAdminAdsStats'], true, 'ads.metrics'),
+	'admin_ads_stats' => $panelRead([AdsController::class, 'handleAdminAdsStats'], 'ads.metrics'),
 
-	// ---- Collections, language and bans (admin) ----
-	'admin_collections' => $read([AdminController::class, 'handleAdminCollections'], true, 'collections.view_all'),
-	'collection_facets' => $read([AdminController::class, 'handleCollectionFacets'], true, 'collections.filters'),
-	'admin_delete_collections' => $write([AdminController::class, 'handleAdminDeleteCollections'], true, 'collections.delete_all'),
-	'admin_doc' => $read([AdminController::class, 'handleAdminDoc'], true, 'admin'),
-	'admin_languages' => $read([AdminController::class, 'handleAdminLanguages'], true, 'admin'),
-	'admin_language_toggle' => $write([AdminController::class, 'handleAdminLanguageToggle'], true, 'admin'),
-	'admin_language_upload' => $write([AdminController::class, 'handleAdminLanguageUpload'], true, 'admin'),
-	'admin_language_duplicate' => $write([AdminController::class, 'handleAdminLanguageDuplicate'], true, 'admin'),
-	'admin_language_delete' => $write([AdminController::class, 'handleAdminLanguageDelete'], true, 'admin'),
-	'admin_language_export' => $read([AdminController::class, 'handleAdminLanguageExport'], true, 'admin'),
-	'admin_ip_bans' => $read([AdminController::class, 'handleAdminIPBans'], true, 'admin'),
-	'admin_ban_ip' => $write([AdminController::class, 'handleAdminBanIP'], true, 'admin'),
-	'admin_unban_ip' => $write([AdminController::class, 'handleAdminUnbanIP'], true, 'admin'),
+	'admin_collections' => $panelRead([AdminMaintenanceController::class, 'handleAdminCollections'], 'collections.view_all'),
+	'collection_facets' => $panelRead([AdminMaintenanceController::class, 'handleCollectionFacets'], 'collections.filters'),
+	'admin_delete_files' => $sensitive([BulkController::class, 'handleAdminDeleteFiles']),
+	'admin_trash' => $panelRead([TrashController::class, 'handleAll']),
+	'admin_trash_restore' => $sensitive([TrashController::class, 'handleAllRestore']),
+	'admin_trash_purge' => $sensitive([TrashController::class, 'handleAllPurge']),
+	'admin_trash_block' => $sensitive([BlockedFilesController::class, 'handleBlockDeleted']),
+	'admin_blocked_files' => $panelRead([BlockedFilesController::class, 'handleList'], 'moderation.files.delete'),
+	'admin_unblock_file' => $sensitive([BlockedFilesController::class, 'handleRemove'], 'moderation.files.delete'),
+	'admin_delete_blocked_copies' => $sensitive([BlockedFilesController::class, 'handleDeleteCopies'], 'moderation.files.delete'),
+	'admin_delete_collections' => $sensitive([BulkController::class, 'handleAdminDeleteCollections'], 'collections.delete_all'),
+	'admin_doc' => $panelRead([AdminMaintenanceController::class, 'handleAdminDoc']),
+	'user_doc' => $read([AdminMaintenanceController::class, 'handleUserDoc'], true),
+	'admin_languages' => $panelRead([LanguageController::class, 'handleList']),
+	'admin_language_toggle' => $sensitive([LanguageController::class, 'handleToggle']),
+	'admin_language_upload' => $sensitive([LanguageController::class, 'handleUpload']),
+	'admin_language_duplicate' => $sensitive([LanguageController::class, 'handleDuplicate']),
+	'admin_language_delete' => $sensitive([LanguageController::class, 'handleDelete']),
+	'admin_language_export' => $panelRead([LanguageController::class, 'handleExport']),
+	'admin_ip_bans' => $panelRead([AdminUsersController::class, 'handleAdminIPBans']),
+	'admin_ban_ip' => $sensitive([AdminUsersController::class, 'handleAdminBanIP']),
+	'admin_unban_ip' => $sensitive([AdminUsersController::class, 'handleAdminUnbanIP']),
 
-	// ---- Notifications ----
+	'admin_settings_history' => $panelRead([SettingsController::class, 'handleHistory']),
+	'admin_settings_undo' => $sensitive([SettingsController::class, 'handleUndo']),
+	'admin_site_pages' => $panelRead([SitePageController::class, 'handleList']),
+	'admin_site_page' => $panelRead([SitePageController::class, 'handleRead']),
+	'admin_site_page_save' => $sensitive([SitePageController::class, 'handleSave']),
+	'admin_site_page_preview' => $panelWrite([SitePageController::class, 'handlePreview']),
+
+	'admin_mail_queue' => $panelRead([MailController::class, 'handleQueue']),
+	'admin_mail_test' => $panelWrite([MailController::class, 'handleTest']),
+	'admin_mail_resend' => $panelWrite([MailController::class, 'handleResend']),
+
 	'notifications' => $read([NotificationController::class, 'handleNotifications'], true),
 	'notification_count' => $read([NotificationController::class, 'handleNotificationCount'], true),
 	'notification_seen' => $write([NotificationController::class, 'handleNotificationSeen'], true),
@@ -215,17 +237,17 @@ $routes = [
 	'notification_delete' => $write([NotificationController::class, 'handleNotificationDelete'], true),
 	'notification_prefs' => $read([NotificationController::class, 'handleNotificationPrefs'], true),
 	'notification_prefs_save' => $write([NotificationController::class, 'handleNotificationPrefsSave'], true),
-	'admin_notification_defaults' => $read([NotificationController::class, 'handleAdminNotificationDefaults'], true, 'admin'),
-	'admin_notification_defaults_save' => $write([NotificationController::class, 'handleAdminNotificationDefaultsSave'], true, 'admin'),
+	'admin_notification_defaults' => $panelRead([NotificationController::class, 'handleAdminNotificationDefaults']),
+	'admin_notification_audience' => $panelRead([NotificationController::class, 'handleAdminNotificationAudience']),
+	'admin_notification_defaults_save' => $sensitive([NotificationController::class, 'handleAdminNotificationDefaultsSave']),
 	'admin_notification_broadcast' => $sensitive([NotificationController::class, 'handleAdminNotificationBroadcast']),
 
-	// ---- Abuse reports ----
 	'report_file' => $write([ReportController::class, 'handleReportFile']),
-	'get_report_config' => $read([ReportController::class, 'handleGetReportConfig']),
-	'get_reported_files' => $read([ReportController::class, 'handleGetReportedFiles'], true, 'moderation.reports.view'),
-	'get_report_details' => $read([ReportController::class, 'handleGetReportDetails'], true, 'moderation.reports.view'),
-	'reject_report' => $write([ReportController::class, 'handleRejectReport'], true, 'moderation.reports.resolve'),
-	'delete_reported_file' => $write([ReportController::class, 'handleDeleteReportedFile'], true, 'moderation.files.delete'),
+	'get_reported_files' => $panelRead([ReportController::class, 'handleGetReportedFiles'], 'moderation.reports.view'),
+	'get_report_details' => $panelRead([ReportController::class, 'handleGetReportDetails'], 'moderation.reports.view'),
+	'reject_report' => $panelWrite([ReportController::class, 'handleRejectReport'], 'moderation.reports.resolve'),
+	'close_report' => $panelWrite([ReportController::class, 'handleCloseReport'], 'moderation.reports.resolve'),
+	'delete_reported_file' => $sensitive([ReportController::class, 'handleDeleteReportedFile'], 'moderation.files.delete'),
 ];
 
 ApiRoutePolicy::assertTable($routes);

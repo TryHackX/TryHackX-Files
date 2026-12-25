@@ -1,44 +1,17 @@
 <?php
-/**
- * NotificationRepository — storage for in-app notifications and the per-account preferences
- * that decide which of them are ever written.
- *
- * Two ideas carry the whole design:
- *
- *   1. **Stacking.** A popular file is downloaded a hundred times and that is *one* thing the
- *      owner wants to know, not a hundred. Events carrying the same `group_key` merge into the
- *      account's live (unread) row and raise its `count`; reading closes the stack, so what
- *      happens next is news again rather than an old line silently ticking upward.
- *
- *   2. **Ask before writing.** `Notifications::notify()` checks the account's preferences and
- *      the operator's defaults before anything reaches this class. A muted type costs one cached
- *      lookup and no rows — which matters, because the busiest emitter sits in the download path.
- *
- * Message *text* is deliberately not stored. A row keeps the type, the subject and whatever
- * parameters the sentence needs; the wording is looked up per request, in the reader's language.
- * Storing the sentence would freeze it in whatever language happened to be current when a
- * stranger pressed download.
- */
+
 final class NotificationRepository
 {
-	/** How long a stack stays open even while unread. Beyond it, a new row starts. */
 	private const STACK_WINDOW = 86400;
 
-	/** Rows older than this are pruned by the cleanup job (read or not). */
 	public const RETENTION = 90 * 86400;
 
-	/** Hard cap per account, enforced on write, so one runaway emitter cannot fill the table. */
 	private const MAX_PER_USER = 500;
 
-	/**
-	 * Per-request preference cache, keyed by user id.
-	 *
-	 * A class property rather than a `static` inside prefs(), because saving has to be able to
-	 * drop it: a request that saves preferences and then emits a notification would otherwise
-	 * decide with the values it read before the save.
-	 *
-	 * @var array<int, array>
-	 */
+	/** @var array<string, true> */
+	private static array $reported = [];
+
+	/** @var array<int, array> */
 	private static array $prefsCache = [];
 
 	private static function table(): string
@@ -46,16 +19,14 @@ final class NotificationRepository
 		return Database::table('notifications');
 	}
 
-	/**
-	 * Record one event for one account, merging into an open stack when there is one.
-	 *
-	 * @param string $groupKey what this event is "the same as". Empty = never stacks.
-	 * @param int    $by       how many occurrences this call represents. A sweep that removes
-	 *                         forty files says 40 once instead of calling this forty times.
-	 * @param bool   $silent   write it already-read: a record that the account was told by some
-	 *                         other channel, without lighting up the bell (see Notifications).
-	 * @return bool whether a row was written or updated
-	 */
+	public static function reportFailure(string $type, Throwable $e): void
+	{
+		if (!isset(self::$reported[$type])) {
+			self::$reported[$type] = true;
+			error_log("A notification of the type {$type} was not stored: " . $e->getMessage());
+		}
+	}
+
 	public static function push(
 		int $userId,
 		string $type,
@@ -82,7 +53,6 @@ final class NotificationRepository
 
 		try {
 			if ($groupKey !== '') {
-				// Closing an expired stack frees its unique key. Reading does the same below.
 				$stmt = $pdo->prepare(
 					"UPDATE `{$table}` SET `open_stack_key` = NULL
 					 WHERE `user_id` = ? AND `open_stack_key` = ? AND `updated_at` < ?"
@@ -108,8 +78,7 @@ final class NotificationRepository
 			];
 
 			if ($dedupeValue !== null) {
-				// INSERT IGNORE turns the unique (user,dedupe_key) constraint into an atomic
-				// once-only claim. A duplicate must not send another mail either.
+				// INSERT IGNORE on the unique key is the once-only claim: a duplicate sends no letter either.
 				$stmt = $pdo->prepare(
 					"INSERT IGNORE INTO `{$table}` {$columns}
 					 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
@@ -141,11 +110,11 @@ final class NotificationRepository
 			self::trim($userId);
 			return true;
 		} catch (PDOException $e) {
+			self::reportFailure($type, $e);
 			return false;
 		}
 	}
 
-	/** Whether a notification was written under this dedupe key at or after $since. */
 	public static function dedupeKeySince(string $dedupeKey, int $since): bool
 	{
 		$pdo = Database::getInstance();
@@ -162,14 +131,7 @@ final class NotificationRepository
 		}
 	}
 
-	/**
-	 * The same one-off notice for many accounts, in a few multi-row statements instead of a
-	 * handful of queries per account — the broadcast path. Rows carry $dedupeKey, so a retried
-	 * request adds nothing for accounts that already have it.
-	 *
-	 * @param list<int> $userIds
-	 * @return int rows written
-	 */
+	/** @param list<int> $userIds */
 	public static function pushMany(array $userIds, string $type, string $subject, string $link, string $dedupeKey): int
 	{
 		$pdo = Database::getInstance();
@@ -206,10 +168,9 @@ final class NotificationRepository
 				$stmt->execute($params);
 				$written += $stmt->rowCount();
 
-				// Keep the per-account cap: trim only the accounts this pushed over it.
 				$in = implode(',', array_fill(0, count($chunk), '?'));
 				$over = $pdo->prepare(
-					"SELECT `user_id` FROM `{$table}` WHERE `user_id` IN ({$in})
+					"SELECT `user_id` FROM `{$table}` WHERE `user_id` IN ({$in}) AND `hidden_at` IS NULL
 					 GROUP BY `user_id` HAVING COUNT(*) > " . self::MAX_PER_USER
 				);
 				$over->execute($chunk);
@@ -223,7 +184,6 @@ final class NotificationRepository
 		return $written;
 	}
 
-	/** Drop the oldest rows once an account is past the cap. Read ones go first. */
 	private static function trim(int $userId): void
 	{
 		$pdo = Database::getInstance();
@@ -232,26 +192,21 @@ final class NotificationRepository
 		}
 		try {
 			$table = self::table();
-			$count = $pdo->prepare("SELECT COUNT(*) FROM `{$table}` WHERE `user_id` = ?");
+			$count = $pdo->prepare("SELECT COUNT(*) FROM `{$table}` WHERE `user_id` = ? AND `hidden_at` IS NULL");
 			$count->execute([$userId]);
 			$total = (int) $count->fetchColumn();
 			if ($total <= self::MAX_PER_USER) {
 				return;
 			}
 			$excess = $total - self::MAX_PER_USER;
-			// `read_at IS NULL` sorts last, so anything already dealt with is discarded first.
-			$del = $pdo->prepare("DELETE FROM `{$table}` WHERE `user_id` = ?
+			$del = $pdo->prepare("DELETE FROM `{$table}` WHERE `user_id` = ? AND `hidden_at` IS NULL
 				ORDER BY (`read_at` IS NULL) ASC, `updated_at` ASC LIMIT {$excess}");
 			$del->execute([$userId]);
 		} catch (PDOException $e) {
 		}
 	}
 
-	/**
-	 * A page of an account's notifications, newest activity first.
-	 *
-	 * @return array{items: array, total: int, unread: int}
-	 */
+	/** @return array{items: array, total: int, unread: int} */
 	public static function browse(int $userId, int $limit = 10, int $offset = 0, bool $unreadOnly = false): array
 	{
 		$pdo = Database::getInstance();
@@ -262,7 +217,7 @@ final class NotificationRepository
 		$table = self::table();
 		$limit = max(1, min(100, $limit));
 		$offset = max(0, $offset);
-		$where = $unreadOnly ? ' AND `read_at` IS NULL' : '';
+		$where = ' AND `hidden_at` IS NULL' . ($unreadOnly ? ' AND `read_at` IS NULL' : '');
 
 		try {
 			$stmt = $pdo->prepare("SELECT * FROM `{$table}` WHERE `user_id` = ?{$where}
@@ -287,7 +242,7 @@ final class NotificationRepository
 			return 0;
 		}
 		try {
-			$stmt = $pdo->prepare("SELECT COUNT(*) FROM `" . self::table() . "` WHERE `user_id` = ? AND `read_at` IS NULL");
+			$stmt = $pdo->prepare("SELECT COUNT(*) FROM `" . self::table() . "` WHERE `user_id` = ? AND `read_at` IS NULL AND `hidden_at` IS NULL");
 			$stmt->execute([$userId]);
 			return (int) $stmt->fetchColumn();
 		} catch (PDOException $e) {
@@ -295,12 +250,6 @@ final class NotificationRepository
 		}
 	}
 
-	/**
-	 * Unread rows the account has not even GLANCED at (runda 4, pt 4). "Seen" ≠ "read":
-	 * opening the bell popover stamps `users.notification_seen_at` and the badge counts
-	 * only what arrived after that stamp — the rows themselves stay unread until clicked.
-	 * This is what makes the badge a "something new" light instead of a to-do counter.
-	 */
 	public static function freshCount(int $userId): int
 	{
 		$pdo = Database::getInstance();
@@ -310,7 +259,7 @@ final class NotificationRepository
 		try {
 			$stmt = $pdo->prepare("SELECT COUNT(*) FROM `" . self::table() . "` n
 				JOIN `" . Database::table('users') . "` u ON u.`id` = n.`user_id`
-				WHERE n.`user_id` = ? AND n.`read_at` IS NULL AND n.`updated_at` > u.`notification_seen_at`");
+				WHERE n.`user_id` = ? AND n.`read_at` IS NULL AND n.`hidden_at` IS NULL AND n.`updated_at` > u.`notification_seen_at`");
 			$stmt->execute([$userId]);
 			return (int) $stmt->fetchColumn();
 		} catch (PDOException $e) {
@@ -318,7 +267,6 @@ final class NotificationRepository
 		}
 	}
 
-	/** Stamp "the account has looked at the bell" — the badge zeroes, the rows stay unread. */
 	public static function markSeen(int $userId): void
 	{
 		$pdo = Database::getInstance();
@@ -332,7 +280,6 @@ final class NotificationRepository
 		}
 	}
 
-	/** Mark specific rows read. Scoped to the owner — ids come from the browser. */
 	public static function markRead(int $userId, array $ids): int
 	{
 		$pdo = Database::getInstance();
@@ -371,39 +318,48 @@ final class NotificationRepository
 
 	public static function delete(int $userId, array $ids): int
 	{
-		$pdo = Database::getInstance();
-		$ids = array_values(array_unique(array_filter(array_map('intval', $ids), fn($i) => $i > 0)));
-		if (!$pdo || $userId <= 0 || !$ids) {
-			return 0;
-		}
+		$ids = array_values(array_unique(array_filter(array_map('intval', $ids), static fn(int $id): bool => $id > 0)));
+		return $ids === [] ? 0 : self::remove($userId, '`id` IN (' . implode(',', $ids) . ')');
+	}
+
+	public static function clear(int $userId, bool $readOnly = false): int
+	{
+		return self::remove($userId, $readOnly ? '`read_at` IS NOT NULL' : '1 = 1');
+	}
+
+	public static function withdraw(int $userId, string $groupKey): void
+	{
 		try {
-			$in = implode(',', array_fill(0, count($ids), '?'));
-			$stmt = $pdo->prepare("DELETE FROM `" . self::table() . "` WHERE `user_id` = ? AND `id` IN ({$in})");
-			$stmt->execute(array_merge([$userId], $ids));
-			return $stmt->rowCount();
+			Database::getInstance()?->prepare(
+				'DELETE FROM `' . self::table() . '` WHERE `user_id` = ? AND `group_key` = ? AND `read_at` IS NULL'
+			)->execute([$userId, $groupKey]);
 		} catch (PDOException $e) {
-			return 0;
+			self::reportFailure('withdrawn', $e);
 		}
 	}
 
-	/** Empty the list. `$readOnly` clears what has been dealt with and keeps the rest. */
-	public static function clear(int $userId, bool $readOnly = false): int
+	private static function remove(int $userId, string $where): int
 	{
 		$pdo = Database::getInstance();
 		if (!$pdo || $userId <= 0) {
 			return 0;
 		}
+		$table = self::table();
+		$now = time();
 		try {
-			$sql = "DELETE FROM `" . self::table() . "` WHERE `user_id` = ?" . ($readOnly ? ' AND `read_at` IS NOT NULL' : '');
-			$stmt = $pdo->prepare($sql);
-			$stmt->execute([$userId]);
-			return $stmt->rowCount();
+			$hide = $pdo->prepare(
+				"UPDATE `{$table}` SET `hidden_at` = ?, `read_at` = COALESCE(`read_at`, ?), `open_stack_key` = NULL
+				 WHERE `user_id` = ? AND `dedupe_key` IS NOT NULL AND `hidden_at` IS NULL AND {$where}"
+			);
+			$hide->execute([$now, $now, $userId]);
+			$delete = $pdo->prepare("DELETE FROM `{$table}` WHERE `user_id` = ? AND `dedupe_key` IS NULL AND {$where}");
+			$delete->execute([$userId]);
+			return $hide->rowCount() + $delete->rowCount();
 		} catch (PDOException $e) {
 			return 0;
 		}
 	}
 
-	/** Housekeeping: forget what nobody will read again. Called from scripts/cleanup.php. */
 	public static function prune(): int
 	{
 		$pdo = Database::getInstance();
@@ -419,16 +375,7 @@ final class NotificationRepository
 		}
 	}
 
-	/* ---------------- Preferences ---------------- */
-
-	/**
-	 * One account's raw preference map, or an empty array when it has never been saved.
-	 *
-	 * Cached per request: the download path asks this question once per file, and so does every
-	 * sweep over a long list of accounts.
-	 *
-	 * @return array<string, array{app?: bool, mail?: bool}>
-	 */
+	/** @return array<string, array{app?: bool, mail?: bool}> */
 	public static function prefs(int $userId): array
 	{
 		if (array_key_exists($userId, self::$prefsCache)) {
@@ -451,12 +398,7 @@ final class NotificationRepository
 		return self::$prefsCache[$userId];
 	}
 
-	/**
-	 * Load many accounts' preference maps in one query into the per-request cache, so a
-	 * broadcast's allows() checks cost nothing per account.
-	 *
-	 * @param list<int> $userIds
-	 */
+	/** @param list<int> $userIds */
 	public static function warmPrefs(array $userIds): void
 	{
 		$pdo = Database::getInstance();
@@ -482,11 +424,9 @@ final class NotificationRepository
 				self::$prefsCache = $loaded + self::$prefsCache;
 			}
 		} catch (PDOException $e) {
-			// prefs() falls back to one query per account for whatever is not cached.
 		}
 	}
 
-	/** Replace an account's preference map. */
 	public static function savePrefs(int $userId, array $prefs): bool
 	{
 		$pdo = Database::getInstance();
@@ -504,7 +444,6 @@ final class NotificationRepository
 		}
 	}
 
-	/** Every account id that could be notified — used by the broadcast. */
 	public static function allUserIds(): array
 	{
 		$pdo = Database::getInstance();
@@ -519,27 +458,24 @@ final class NotificationRepository
 		}
 	}
 
-	/**
-	 * Active recipients for a mail broadcast, fetched in one query to avoid looking every
-	 * account up separately while the request fills the durable outbox.
-	 *
-	 * @return list<array{id:int,email:string}>
-	 */
+	/** @return list<array{id: int, email: string, language: string}> */
 	public static function activeRecipients(): array
 	{
 		$pdo = Database::getInstance();
 		if (!$pdo) {
 			return [];
 		}
+		$default = (string) Database::getSetting('default_language', 'pl');
 		try {
 			$stmt = $pdo->query(
-				"SELECT `id`, `email` FROM `" . Database::table('users') . "`
+				"SELECT `id`, `email`, `language` FROM `" . Database::table('users') . "`
 				 WHERE `is_active` = 1 AND `email` <> '' ORDER BY `id`"
 			);
 			return array_values(array_map(
 				static fn(array $row): array => [
 					'id' => (int) $row['id'],
 					'email' => (string) $row['email'],
+					'language' => (string) ($row['language'] ?? '') ?: $default,
 				],
 				$stmt->fetchAll(PDO::FETCH_ASSOC)
 			));

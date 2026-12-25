@@ -1,4 +1,3 @@
-/* Command palette (Faza 2.3). */
 .cmd-palette {
     width: 100%;
     max-width: 560px;
@@ -7,7 +6,7 @@
     border-radius: 14px;
     overflow: hidden;
     box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
-    animation: modalSlideIn 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+    animation: modalPop 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .cmd-input {
@@ -94,7 +93,6 @@
     width: 46%;
 }
 
-/* Pulsing "live" indicator (active downloads header). */
 .live-dot {
     display: inline-block;
     width: 8px;
@@ -106,6 +104,11 @@
     animation: livePulse 1.6s ease-in-out infinite;
 }
 
+.live-dot.off {
+    background: var(--text-muted);
+    animation: none;
+}
+
 @keyframes livePulse {
     0%, 100% { opacity: 1; box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.5); }
     50% { opacity: 0.6; box-shadow: 0 0 0 5px rgba(34, 197, 94, 0); }
@@ -115,27 +118,10 @@
     .live-dot { animation: none; }
 }
 
-@media (max-width: 768px) {
-
-    th,
-    td {
-        padding: 10px 8px;
-        font-size: 0.8rem;
-    }
-
-    .file-info strong {
-        max-width: 120px;
-    }
-}
-
-/* The site header (base.css) sits a little tighter above the panel's tab bar. */
 header {
     margin-bottom: 24px;
 }
 
-/* Report Details Modal Styling (pt 8).
-   Three bands: what was reported (subject card), what the claim is, and who/where from. The
-   grid is now a real two-column meta grid rather than one column of stacked pairs. */
 .report-details-grid {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
@@ -149,8 +135,6 @@ header {
     margin-left: 4px;
 }
 
-/* The reported file itself, styled like the file cells in the tables so it reads as the
-   same object the moderator saw in the list. */
 .report-subject {
     display: flex;
     align-items: center;
@@ -171,7 +155,7 @@ header {
     justify-content: center;
     border-radius: 10px;
     background: rgba(139, 92, 246, 0.12);
-    color: var(--accent);
+    color: var(--accent-text);
     font-size: 1.1rem;
 }
 
@@ -207,7 +191,6 @@ header {
     color: var(--text-muted);
 }
 
-/* The accusation — the one thing a moderator reads first, so it gets the accent rule. */
 .report-claim {
     border-left: 3px solid var(--accent);
     padding: 2px 0 2px 14px;
@@ -271,7 +254,6 @@ header {
     grid-column: 1 / -1;
 }
 
-/* Four actions need to be able to wrap on a narrow window rather than overflow. */
 .report-actions {
     flex-wrap: wrap;
 }
@@ -298,15 +280,11 @@ header {
 }
 
 .detail-value.highlight {
-    color: var(--accent);
+    color: var(--accent-text);
     font-weight: 500;
 }
 
-/* D1: the reported-file link in Moderate is the only bare <a> in the panel, so it used to
-   fall back to the UA stylesheet (blue → purple once visited). It now carries .file-link and
-   simply reads as text, picking up the accent only on hover.
-   NB: do NOT reintroduce a global `a:visited` rule — its specificity (0,1,1) beats
-   single-class rules like .action-btn (0,1,0) and would recolour every icon button. */
+/* No global a:visited: it would outweigh the colour of every button that is a link. */
 .file-link,
 .file-link:visited {
     color: inherit;
@@ -314,18 +292,17 @@ header {
 }
 
 .file-link:hover {
-    color: var(--accent);
+    color: var(--accent-text);
     text-decoration: underline;
 }
 
-/* Icon buttons are never "links" visually — pin their visited state to the normal colour. */
 .action-btn:visited {
     color: var(--text-secondary);
 }
 
 .detail-link,
 .detail-link:visited {
-    color: var(--accent);
+    color: var(--accent-text);
     text-decoration: none;
     word-break: break-all;
 }
@@ -339,105 +316,3 @@ header {
     color: var(--text-muted);
     margin-top: 2px;
 }
-
-/* ---- Toast / notification ---- */
-.modern-notification {
-	position: fixed;
-	bottom: 30px;
-	left: 50%;
-	transform: translateX(-50%) translateY(20px);
-	background: rgba(20, 20, 25, 0.95);
-	color: #fff;
-	padding: 12px 24px;
-	border-radius: 12px;
-	backdrop-filter: blur(10px);
-	box-shadow: 0 10px 40px rgba(0, 0, 0, 0.4);
-	display: flex;
-	align-items: center;
-	gap: 12px;
-	font-weight: 500;
-	font-size: 0.85rem;
-	white-space: nowrap;
-	opacity: 0;
-	visibility: hidden;
-	transition: opacity 0.2s, transform 0.2s, visibility 0.2s;
-	z-index: 99999;
-	pointer-events: none;
-	border: 1px solid rgba(255, 255, 255, 0.1);
-	min-width: 300px;
-	justify-content: flex-start;
-}
-
-/* The light card needs dark text: with the white text above, light-theme panel toasts were
-   white on white. */
-.light .modern-notification {
-	background: rgba(255, 255, 255, 0.9);
-	color: var(--text);
-	border-color: var(--border);
-	box-shadow: 0 10px 30px rgba(0, 0, 0, 0.1);
-}
-
-.modern-notification.show {
-	opacity: 1;
-	visibility: visible;
-	transform: translateX(-50%) translateY(0);
-}
-
-.modern-notification-icon {
-	font-size: 1.4em;
-}
-
-.modern-notification.floating-mode {
-	position: fixed;
-	top: 0;
-	left: 0;
-	transform: none;
-	min-width: auto;
-	bottom: auto;
-	margin: 0;
-	padding: 8px 16px;
-	font-size: 0.9rem;
-}
-
-/* Keep the anchored tooltip put — the centered-toast transform must not apply here.
-   The transition is narrowed to opacity on purpose: the base rule animates `transform`, and
-   an anchored tip switching from `translateX(-50%) translateY(20px)` to `none` left a
-   transition running that could sit unfinished, so the computed transform stayed at the
-   slide-in offset and the tip rendered ~12px low, overlapping the control it points at.
-   A tooltip appearing at a fixed anchor should not slide anyway. */
-.modern-notification.floating-mode,
-.modern-notification.floating-mode.show {
-	transform: none;
-	transition: opacity 0.2s ease, visibility 0.2s ease;
-}
-
-/* pt 3: the close button is a `.btn-icon`, and that rule paints hover with `var(--bg-card)`
-   — which is the modal's own background, so hovering made the button disappear into the panel
-   instead of lighting up. The hover tint is mixed from `--text` so one rule reads correctly in
-   the light theme and the dark one. */
-.modal-close {
-	width: 28px;
-	height: 28px;
-	border: none;
-	border-radius: 8px;
-	background: transparent !important;
-	color: var(--text-muted);
-	cursor: pointer;
-	transition: background-color 0.18s ease, color 0.18s ease;
-}
-
-.modal-close:hover,
-.modal-close:focus-visible {
-	background: color-mix(in srgb, var(--text) 10%, transparent) !important;
-	color: var(--text);
-}
-
-/* A 28px target is too small for a finger. */
-@media (pointer: coarse) {
-	.modal-close {
-		width: 40px;
-		height: 40px;
-	}
-}
-
-

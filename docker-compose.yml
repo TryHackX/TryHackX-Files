@@ -32,6 +32,7 @@ services:
       context: .
       dockerfile: docker/Dockerfile
     restart: unless-stopped
+    stop_grace_period: 40s
     depends_on:
       db:
         condition: service_healthy
@@ -44,6 +45,7 @@ services:
       FILEHOST_THUMB_WORKERS: ${FILEHOST_THUMB_WORKERS:-2}
       FILEHOST_THUMB_MAX_INPUT_BYTES: ${FILEHOST_THUMB_MAX_INPUT_BYTES:-268435456}
       FILEHOST_THUMB_MAX_SOURCE_PIXELS: ${FILEHOST_THUMB_MAX_SOURCE_PIXELS:-40000000}
+      FILEHOST_THUMB_MAX_MEMORY_MB: ${FILEHOST_THUMB_MAX_MEMORY_MB:-1024}
       FILEHOST_DOWNLOAD_LEASE_SECONDS: ${FILEHOST_DOWNLOAD_LEASE_SECONDS:-120}
       # Compose reads .env only to fill in this file: a variable the app should see has to be
       # listed here, otherwise setting it in .env changes nothing.

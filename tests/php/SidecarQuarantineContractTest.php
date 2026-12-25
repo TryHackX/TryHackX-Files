@@ -1,14 +1,5 @@
 <?php
 
-/**
- * A file the Python upload server deletes after its last allowed download must be as
- * recoverable as one PHP deletes.
- *
- * upload_server.py (delete_file_after_limit) writes the quarantine row itself, in the shape
- * FileQuarantine::enqueue() uses; tests/python/test_upload_server.py pins its manifest to
- * tests/fixtures/sidecar-quarantine.json. This test writes that very row with the sidecar's
- * statements and restores the file from it through PHP's own deletion worker and restore.
- */
 final class SidecarQuarantineContractTest extends RepoTestCase
 {
 	/** @var array<string, mixed> */
@@ -29,26 +20,9 @@ final class SidecarQuarantineContractTest extends RepoTestCase
 		if ($id !== '') {
 			$this->removeTree(UPLOADS_DIR . '/' . $id);
 			$this->removeTree(UPLOADS_DIR . '/' . $id . '.restore-partial');
-			$this->removeTree(DATA_DIR . '/file-quarantine/' . $id);
-			$this->removeTree(DATA_DIR . '/file-quarantine/' . $id . '.partial');
+			$this->removeTree(UPLOADS_DIR . '/.quarantine/' . $id);
+			$this->removeTree(UPLOADS_DIR . '/.quarantine/' . $id . '.partial');
 		}
-	}
-
-	private function removeTree(string $path): void
-	{
-		if (is_file($path) || is_link($path)) {
-			@unlink($path);
-			return;
-		}
-		if (!is_dir($path)) {
-			return;
-		}
-		foreach (scandir($path) ?: [] as $entry) {
-			if ($entry !== '.' && $entry !== '..') {
-				$this->removeTree($path . '/' . $entry);
-			}
-		}
-		@rmdir($path);
 	}
 
 	public function testAFileTheSidecarDeletedAfterItsLimitIsRestoredFromItsManifest(): void
@@ -66,7 +40,6 @@ final class SidecarQuarantineContractTest extends RepoTestCase
 		mkdir(UPLOADS_DIR . '/' . $id, 0777, true);
 		file_put_contents(UPLOADS_DIR . '/' . $id . '/payload.bin', 'recoverable-bytes');
 
-		// delete_file_after_limit(): the same statements, in the same order, in one transaction.
 		$now = time();
 		$pdo->beginTransaction();
 		$pdo->prepare(
@@ -88,8 +61,8 @@ final class SidecarQuarantineContractTest extends RepoTestCase
 		$pdo->prepare('DELETE FROM `' . Database::table('files') . '` WHERE `id` = ?')->execute([$id]);
 		$pdo->commit();
 
-		$result = FileManager::processDeletionQueue(10);
-		$this->assertSame(1, $result['quarantined'], 'the bytes were copied to quarantine, not purged');
+		$result = FileDeletion::processDeletionQueue(10);
+		$this->assertSame(1, $result['quarantined'], 'the bytes went to quarantine, not away');
 		$this->assertDirectoryDoesNotExist(UPLOADS_DIR . '/' . $id);
 		$this->assertSame('quarantined', FileQuarantine::find($id)['state'] ?? null);
 

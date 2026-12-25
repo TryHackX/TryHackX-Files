@@ -1,57 +1,29 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const test = require('node:test');
-const vm = require('node:vm');
 
-const source = fs.readFileSync(
-	path.join(__dirname, '..', '..', 'public', 'assets', 'js', 'panel-languages.js'),
-	'utf8'
-);
+const { loadPanelModule, readScript } = require('./support/page');
 
-function loadModule() {
-	const context = {
-		document: {
-			getElementById: () => null,
-			querySelector: () => null
-		},
-		FHUtil: { esc: (value) => String(value) },
-		t: (key) => key,
-		setTimeout,
-		clearTimeout
-	};
-	context.window = context;
-	vm.createContext(context);
-	vm.runInContext(source, context, { filename: 'panel-languages.js' });
-	return context;
-}
+const source = readScript('panel-languages.js');
+const load = (options = {}) => loadPanelModule('panel-languages.js', Object.assign({ tab: 'settings', loose: false }, options));
 
 test('language module exposes a frozen language-management API', () => {
-	const context = loadModule();
-	assert.equal(Object.isFrozen(context.FHPanelLanguages), true);
-	for (const action of [
-		'loadLanguages',
-		'toggleLanguage',
-		'exportLanguage',
-		'openLanguageUpload',
-		'submitLanguageUpload',
-		'saveUserLanguage'
-	]) {
-		assert.equal(typeof context.FHPanelLanguages[action], 'function', action);
+	const { window } = load();
+	assert.equal(Object.isFrozen(window.FHPanelLanguages), true);
+	for (const action of ['loadLanguages', 'toggleLanguage', 'exportLanguage', 'openLanguageUpload', 'submitLanguageUpload', 'saveUserLanguage']) {
+		assert.equal(typeof window.FHPanelLanguages[action], 'function', action);
 	}
 });
 
 test('language loader is a no-op outside language settings', async () => {
-	await loadModule().FHPanelLanguages.loadLanguages();
+	const { window, calls } = load();
+	await window.FHPanelLanguages.loadLanguages();
+	assert.deepEqual(calls, []);
 });
 
 test('language templates use declarative event attributes', () => {
-	assert.doesNotMatch(
-		source,
-		/(?<!\.)\bon(?:click|submit|change|input|error|load)\s*=/i
-	);
+	assert.doesNotMatch(source, /(?<!\.)\bon(?:click|submit|change|input|error|load)\s*=/i);
 	assert.match(source, /data-fh-click=/);
 	assert.match(source, /data-fh-change=/);
 });

@@ -1,17 +1,9 @@
 <?php
-/**
- * TokenRepository (Faza 5 · #2).
- *
- * Upload-session tokens (captcha/anti-abuse) and single-use, IP-bound download
- * tokens. Extracted from the Database god-object; the matching Database::* methods
- * delegate here. Expired rows are purged by cron (Database::cleanupExpired), so the
- * hot paths only INSERT/SELECT — verify paths filter by timestamp.
- */
+
 final class TokenRepository
 {
-	/* ---------- upload tokens ---------- */
 
-	public static function createUpload(string $ip, ?int $userId = null): ?string
+	public static function createUpload(string $ip, ?int $userId = null, ?string $dropBox = null): ?string
 	{
 		$pdo = Database::getInstance();
 		if (!$pdo) {
@@ -22,8 +14,8 @@ final class TokenRepository
 		$token = bin2hex(random_bytes(32));
 
 		try {
-			$stmt = $pdo->prepare("INSERT INTO `{$table}` (`token`, `ip_address`, `user_id`, `created_at`, `files_count`) VALUES (?, ?, ?, ?, 0)");
-			$stmt->execute([$token, $ip, $userId, time()]);
+			$stmt = $pdo->prepare("INSERT INTO `{$table}` (`token`, `ip_address`, `user_id`, `created_at`, `files_count`, `drop_box_id`) VALUES (?, ?, ?, ?, 0, ?)");
+			$stmt->execute([$token, $ip, $userId, time(), $dropBox]);
 			return $token;
 		} catch (PDOException $e) {
 			error_log("Failed to create upload token: " . $e->getMessage());
@@ -38,20 +30,27 @@ final class TokenRepository
 			return false;
 		}
 
-		$table = Database::table('upload_tokens');
-		$tokenLifetime = (int) Database::getSetting('recaptcha_token_lifetime', 120);
-		$validTime = time() - ($tokenLifetime * 60);
-
-		// Whether the token is a live one of this address — the proof of a solved CAPTCHA. How
-		// many files its session may still upload is the upload server's question (and
-		// uploadInfo()'s for the page), not this one's.
 		try {
-			$stmt = $pdo->prepare("SELECT 1 FROM `{$table}` WHERE `token` = ? AND `ip_address` = ? AND `created_at` > ?");
-			$stmt->execute([$token, $ip, $validTime]);
-			return (bool) $stmt->fetchColumn();
+			return self::liveUpload($pdo, $token, $ip) !== null;
 		} catch (PDOException $e) {
 			return false;
 		}
+	}
+
+	/** @return array<string, mixed>|null */
+	private static function liveUpload(PDO $pdo, string $token, string $ip): ?array
+	{
+		$stmt = $pdo->prepare(
+			'SELECT * FROM `' . Database::table('upload_tokens') . '` WHERE `token` = ? AND `created_at` > ?'
+		);
+		$stmt->execute([$token, time() - self::uploadLifetime()]);
+		$row = $stmt->fetch(PDO::FETCH_ASSOC);
+		return $row && filehostThrottleKey((string) $row['ip_address']) === filehostThrottleKey($ip) ? $row : null;
+	}
+
+	private static function uploadLifetime(): int
+	{
+		return max(1, (int) Database::getSetting('recaptcha_token_lifetime', 120)) * 60;
 	}
 
 	public static function deleteUpload(string $token): bool
@@ -70,20 +69,7 @@ final class TokenRepository
 		}
 	}
 
-	/**
-	 * Make this browser's upload token belong to the account that just signed in.
-	 *
-	 * The upload token is what the upload server attributes files by, so it has to follow the
-	 * person at the keyboard. An anonymous token is claimed, as before. A token that already
-	 * belongs to a DIFFERENT account — the previous user of this tab — used to be left as it
-	 * was, so everything uploaded after the switch still went to that previous account. It is
-	 * now replaced by a new token for the signed-in account that keeps the same upload session
-	 * (start time, so the same expiry, and the per-session file count). An unknown, expired or
-	 * foreign-address token is left alone; the page fetches a new one the usual way.
-	 *
-	 * @return array{token:string,expires_at:int}|null the token the browser should use from
-	 *         now on, or null when it should keep what it has
-	 */
+	/** @return array{token:string,expires_at:int}|null */
 	public static function handOverOnLogin(string $token, int $userId, string $ip): ?array
 	{
 		$pdo = Database::getInstance();
@@ -91,14 +77,9 @@ final class TokenRepository
 			return null;
 		}
 		$table = Database::table('upload_tokens');
-		$lifetime = max(1, (int) Database::getSetting('recaptcha_token_lifetime', 120)) * 60;
+		$lifetime = self::uploadLifetime();
 		try {
-			$stmt = $pdo->prepare(
-				"SELECT `user_id`, `created_at`, `files_count` FROM `{$table}`
-				 WHERE `token` = ? AND `ip_address` = ? AND `created_at` > ?"
-			);
-			$stmt->execute([$token, $ip, time() - $lifetime]);
-			$row = $stmt->fetch(PDO::FETCH_ASSOC);
+			$row = self::liveUpload($pdo, $token, $ip);
 			if (!$row) {
 				return null;
 			}
@@ -127,11 +108,6 @@ final class TokenRepository
 		}
 	}
 
-	/**
-	 * Signing out ends the upload session the browser held for that account, so a later upload
-	 * in the same tab cannot be attributed to the account that just left. Only a token that
-	 * belongs to $userId is removed.
-	 */
 	public static function forgetForUser(string $token, int $userId): bool
 	{
 		$pdo = Database::getInstance();
@@ -149,42 +125,38 @@ final class TokenRepository
 		}
 	}
 
-	public static function uploadInfo(string $token, string $ip): ?array
+	public static function uploadInfo(string $token, string $ip, int $size = 0): ?array
 	{
 		$pdo = Database::getInstance();
 		if (!$pdo) {
 			return null;
 		}
 
-		$table = Database::table('upload_tokens');
-		$tokenLifetime = (int) Database::getSetting('recaptcha_token_lifetime', 120);
-		$validTime = time() - ($tokenLifetime * 60);
-
 		try {
-			$stmt = $pdo->prepare("SELECT * FROM `{$table}` WHERE `token` = ? AND `ip_address` = ? AND `created_at` > ?");
-			$stmt->execute([$token, $ip, $validTime]);
-			$row = $stmt->fetch();
-
+			$row = self::liveUpload($pdo, $token, $ip);
 			if (!$row) {
 				return null;
 			}
-			// The cap the upload server applies to this session: the token owner's group, or the
-			// flat per-session setting where the group leaves it at 0 (GroupRepository::
-			// filesPerSession). The flat setting alone ignored a group's own cap.
-			$maxFiles = GroupRepository::filesPerSession(!empty($row['user_id']) ? (int) $row['user_id'] : null);
+			$owner = !empty($row['user_id']) ? (int) $row['user_id'] : null;
+			$maxFiles = GroupRepository::filesPerSession($owner);
+			$box = $row['drop_box_id'] === null ? null : DropBoxes::find((string) $row['drop_box_id']);
+			if ($row['drop_box_id'] !== null && $box === null) {
+				return null;
+			}
+			$refused = $size > 0 ? UploadRefusal::find($owner, $size, $ip, $maxFiles, (int) $row['files_count']) : null;
 			return [
+				'max_size' => min(UploadRefusal::maxSize($owner), $box === null ? PHP_INT_MAX : (int) $box['max_bytes']),
+				'refused' => $size > 0 && $box !== null ? DropBoxes::refusal($box, $size) ?? $refused : $refused,
 				'valid' => true,
 				'files_uploaded' => (int) ($row['files_count'] ?? 0),
 				'files_limit' => $maxFiles,
 				'files_remaining' => $maxFiles > 0 ? max(0, $maxFiles - (int) ($row['files_count'] ?? 0)) : -1,
-				'expires_at' => (int) $row['created_at'] + ($tokenLifetime * 60),
+				'expires_at' => (int) $row['created_at'] + self::uploadLifetime(),
 			];
 		} catch (PDOException $e) {
 			return null;
 		}
 	}
-
-	/* ---------- download tokens (single-use, IP-bound) ---------- */
 
 	public static function createDownload(string $fileId, string $ip, ?int $userId = null): ?string
 	{
@@ -196,8 +168,6 @@ final class TokenRepository
 		$table = Database::table('download_tokens');
 		$token = bin2hex(random_bytes(32));
 
-		// Single-use and bound to this address. The upload server's /download endpoint is what
-		// consumes it, within the `download_token_ttl` setting (default 900 s).
 		try {
 			$stmt = $pdo->prepare("INSERT INTO `{$table}` (`token`, `file_id`, `ip_address`, `user_id`, `created_at`, `used`) VALUES (?, ?, ?, ?, ?, 0)");
 			$stmt->execute([$token, $fileId, $ip, $userId, time()]);

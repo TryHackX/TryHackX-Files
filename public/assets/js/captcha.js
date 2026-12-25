@@ -1,18 +1,3 @@
-/**
- * FHCaptcha — one front-end API for the four supported providers.
- *
- * reCAPTCHA v2, reCAPTCHA v3, Cloudflare Turnstile and hCaptcha all expose an
- * explicit-render SDK with the same shape (`render(container, options)` returning a widget
- * id, plus `getResponse(id)` and `reset(id)`), so the pages that show a challenge do not
- * need to care which one the operator picked. They call FHCaptcha and get the grecaptcha
- * verbs they were already written against.
- *
- * reCAPTCHA v3 is the one that is genuinely different: no visible widget, and the token
- * comes from `execute()` rather than from someone clicking a checkbox. It is folded into the
- * same API by hiding the container and running execute() where the others would render —
- * the caller's `callback` still fires with a token, so no call site needs a special case.
- * Its tokens expire after two minutes, so reset() re-executes instead of clearing a widget.
- */
 (function () {
 	'use strict';
 
@@ -43,16 +28,17 @@
 
 	var DEFAULT_PROVIDER = 'recaptcha_v2';
 
+	var LOAD_TIMEOUT_MS = 15000;
+
 	var state = {
 		provider: DEFAULT_PROVIDER,
 		siteKey: '',
 		action: 'submit',
 		loading: false,
-		loaded: false,
-		readyQueue: []
+		timer: null,
+		waiting: []
 	};
 
-	/* v3 has no widget object of its own, so we keep our own registry of pseudo-widgets. */
 	var v3Widgets = Object.create(null);
 	var v3NextId = 1;
 
@@ -68,10 +54,6 @@
 		return spec().invisible === true;
 	}
 
-	/**
-	 * Point the module at a provider and site key. Safe to call repeatedly; the config
-	 * usually arrives from `api.php?action=config`, which every caller fetches anyway.
-	 */
 	function configure(config) {
 		if (!config) return;
 		var provider = config.captcha_provider || config.captchaProvider;
@@ -83,55 +65,41 @@
 		return state.provider;
 	}
 
-	function provider() {
-		return state.provider;
-	}
-
-	function siteKey() {
-		return state.siteKey;
-	}
-
 	function isReady() {
 		var api = sdk();
 		return !!(api && (api.render || api.execute));
 	}
 
-	function flushReady() {
-		state.loaded = true;
+	function settle(outcome) {
+		clearTimeout(state.timer);
 		state.loading = false;
-		var queued = state.readyQueue.slice();
-		state.readyQueue.length = 0;
-		queued.forEach(function (fn) {
+		state.waiting.splice(0).forEach(function (entry) {
 			try {
-				fn();
+				entry[outcome]();
 			} catch (error) {
-				console.error('Captcha ready handler failed:', error);
+				console.error('Captcha handler failed:', error);
 			}
 		});
 	}
 
-	/**
-	 * Load the provider SDK once and call `onReady` when it can render.
-	 *
-	 * v3 wants the site key baked into the loader URL (`?render=KEY`); the other three are
-	 * loaded in explicit-render mode so nothing is auto-rendered behind our back.
-	 */
-	function load(onReady) {
-		if (typeof onReady === 'function') {
-			if (isReady()) {
-				onReady();
-				return;
-			}
-			state.readyQueue.push(onReady);
-		}
+	function flushReady() {
+		settle('ready');
+	}
+
+	function load(onReady, onError) {
 		if (isReady()) {
-			flushReady();
+			onReady();
 			return;
 		}
+		state.waiting.push({ ready: onReady, failed: onError || function () {} });
 		if (state.loading) return;
-		if (!state.siteKey) return;
+		if (!state.siteKey) {
+			settle('failed');
+			return;
+		}
 
 		state.loading = true;
+		state.timer = setTimeout(function () { settle('failed'); }, LOAD_TIMEOUT_MS);
 		var url = spec().script;
 		var script = document.createElement('script');
 		script.src = isInvisible()
@@ -140,13 +108,11 @@
 		script.async = true;
 		script.defer = true;
 		script.addEventListener('error', function () {
-			state.loading = false;
-			console.error('Captcha SDK failed to load:', script.src);
+			script.remove();
+			settle('failed');
 		});
 
 		if (isInvisible()) {
-			// No onload callback in this mode: grecaptcha.ready() is the documented hook and
-			// it fires whether or not we were listening when the script finished.
 			script.addEventListener('load', function () {
 				var api = sdk();
 				if (api && typeof api.ready === 'function') {
@@ -159,7 +125,6 @@
 		document.head.appendChild(script);
 	}
 
-	/* Explicit-render loaders call this global; all three use the same entry point. */
 	window.__fhCaptchaOnLoad = function () {
 		flushReady();
 	};
@@ -205,19 +170,12 @@
 		}
 	}
 
-	/**
-	 * Render a challenge into `container` (an id or an element).
-	 *
-	 * Returns a widget handle to hand back to getResponse()/reset(), or null when the SDK is
-	 * not up yet — callers already treat a null id as "not rendered".
-	 */
 	function render(container, options) {
 		options = options || {};
 		var element = typeof container === 'string' ? document.getElementById(container) : container;
 		if (!element || !state.siteKey) return null;
 
 		if (isInvisible()) {
-			// Nothing to click: keep the placeholder out of the layout and fetch a token.
 			element.style.display = 'none';
 			var id = 'v3-' + (v3NextId++);
 			v3Widgets[id] = '';
@@ -228,8 +186,7 @@
 		var api = sdk();
 		if (!api || typeof api.render !== 'function') return null;
 
-		// Follow the page: the widget used to be dark on the light theme.
-		var pageTheme = document.body && document.body.classList.contains('light') ? 'light' : 'dark';
+		var pageTheme = document.documentElement.classList.contains('light') ? 'light' : 'dark';
 		var params = {
 			sitekey: state.siteKey,
 			theme: options.theme || pageTheme
@@ -248,7 +205,6 @@
 		}
 	}
 
-	/** The solved token for a widget, or '' when there is none yet. */
 	function getResponse(id) {
 		if (id === null || id === undefined) return '';
 		if (typeof id === 'string' && id.indexOf('v3-') === 0) return v3Widgets[id] || '';
@@ -261,7 +217,13 @@
 		}
 	}
 
-	/** Clear a widget so the visitor can try again (v3: fetch a fresh token). */
+	function fresh(id) {
+		if (typeof id !== 'string' || id.indexOf('v3-') !== 0) return Promise.resolve(getResponse(id));
+		return new Promise(function (resolve) {
+			executeInvisible(id, { callback: resolve, 'error-callback': function () { resolve(''); } });
+		});
+	}
+
 	function reset(id, options) {
 		if (id === null || id === undefined) return;
 		if (typeof id === 'string' && id.indexOf('v3-') === 0) {
@@ -274,19 +236,140 @@
 		try {
 			api.reset(id);
 		} catch (error) {
-			/* A widget the SDK has already forgotten is nothing to report. */
 		}
 	}
 
+	var meta = document.querySelector('meta[name="captcha"]');
+	var settings = Object.assign(
+		{ enabled: false, lifetime: 120 },
+		meta ? JSON.parse(meta.getAttribute('content') || '{}') : {}
+	);
+	configure(settings);
+
+	function mount(container, options) {
+		var host = typeof container === 'string' ? document.getElementById(container) : container;
+		var ui = window.FHUi;
+		var msg = window.FHLang.msg;
+		var area = ui.node('div', 'captcha-widget');
+		var note = ui.node('div', 'captcha-note');
+		var widget = null;
+		area.setAttribute('data-fh-runtime', '');
+		note.setAttribute('data-fh-runtime', '');
+		host.replaceChildren(area, note);
+
+		function say(text, isError) {
+			note.classList.toggle('is-error', Boolean(isError));
+			note.setAttribute('role', isError ? 'alert' : 'status');
+			note.replaceChildren.apply(note, text ? [ui.node('span', '', text)] : []);
+		}
+
+		function start() {
+			say(msg('common.loading'));
+			load(function () {
+				say('');
+				widget = render(area, options || {});
+			}, function () {
+				var retry = ui.node('button', 'btn', msg('common.retry'));
+				retry.type = 'button';
+				retry.addEventListener('click', start);
+				say(msg('captcha.load_failed'), true);
+				note.appendChild(retry);
+			});
+		}
+
+		start();
+		return {
+			getResponse: function () { return getResponse(widget); },
+			fresh: function () { return fresh(widget); },
+			reset: function () { reset(widget, options || {}); },
+			say: say
+		};
+	}
+
+	var question = null;
+
+	function ask(options) {
+		if (question) return question;
+		var ui = window.FHUi;
+		var msg = window.FHLang.msg;
+		var before = document.activeElement;
+		var overlay = ui.node('div', 'captcha-overlay show');
+		var box = ui.node('div', 'captcha-box');
+		var title = ui.node('h3', '', msg('captcha.title'));
+		var place = ui.node('div', 'captcha-place');
+		var cancel = ui.node('button', 'btn', msg('common.cancel'));
+		var actions = ui.node('div', 'captcha-actions');
+		overlay.id = 'captchaOverlay';
+		overlay.setAttribute('data-fh-runtime', '');
+		overlay.setAttribute('role', 'dialog');
+		overlay.setAttribute('aria-modal', 'true');
+		overlay.setAttribute('aria-labelledby', 'captchaTitle');
+		title.id = 'captchaTitle';
+		cancel.type = 'button';
+		actions.appendChild(cancel);
+		box.append(title, ui.node('p', '', (options && options.text) || msg('captcha.subtitle_short')), place, actions);
+		overlay.appendChild(box);
+		var covered = Array.prototype.filter.call(document.body.children, function (element) {
+			return !element.inert && !element.classList.contains('toast-stack');
+		});
+		covered.forEach(function (element) { element.inert = true; });
+		document.body.appendChild(overlay);
+		cancel.focus();
+
+		question = new Promise(function (resolve) {
+			var widget = null;
+			function close(answer) {
+				document.removeEventListener('keydown', onKey, true);
+				covered.forEach(function (element) { element.inert = false; });
+				overlay.remove();
+				question = null;
+				if (before && before.isConnected && before.focus) before.focus();
+				resolve(answer);
+			}
+			function onKey(event) {
+				if (event.key !== 'Escape') return;
+				event.stopPropagation();
+				close(null);
+			}
+			function refuse(text) {
+				widget.say(text || msg('captcha.failed'), true);
+				widget.reset();
+			}
+			document.addEventListener('keydown', onKey, true);
+			cancel.addEventListener('click', function () { close(null); });
+			widget = mount(place, {
+				callback: function (token) {
+					window.FHApi.post('verify_captcha', { captcha_response: token }).then(function (answer) {
+						if (answer && answer.success && answer.token) close(answer);
+						else refuse(answer && answer.retry_after ? answer.error : '');
+					}, function () { refuse(msg('common.connection_error')); });
+				},
+				'error-callback': function () { if (widget) refuse(''); }
+			});
+		});
+		return question;
+	}
+
+	function withProof(send) {
+		function attempt(proof) {
+			return send(proof).then(function (answer) {
+				if (!answer || !answer.require_captcha) return answer;
+				return ask().then(function (solved) { return solved ? attempt(solved.token) : null; });
+			});
+		}
+		return attempt('');
+	}
+
 	window.FHCaptcha = Object.freeze({
+		settings: Object.freeze(settings),
 		configure: configure,
-		provider: provider,
-		siteKey: siteKey,
-		isInvisible: isInvisible,
 		isReady: isReady,
 		load: load,
 		render: render,
 		getResponse: getResponse,
-		reset: reset
+		reset: reset,
+		mount: mount,
+		ask: ask,
+		withProof: withProof
 	});
 }());

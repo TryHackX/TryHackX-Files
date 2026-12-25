@@ -1,0 +1,18 @@
+{
+  "_about": "Tokens PHP signs for the ZIP of a collection and the upload server checks: `t` (the password of the collection was given), `v` (who asks) and `m` (which protected files were unlocked). The key is the stored delete token of the collection. Read by tests/php/CollectionTokenContractTest.php and tests/python/test_access_rules.py. All of them end on 1 January 2100.",
+  "collection": "sharedcoll01",
+  "delete_token": "sha256:50d858e0985ecc7f60418aaf0cc5ab587f42c2570a884095a9e8ccacd0f6545c",
+  "until": 4102444800,
+  "unlock": "4102444800.7939046112f21fe2dd0a5bb706f8b66aeb674faa179cc35d891c9a55bada0d56",
+  "viewer": {
+    "user": 7,
+    "tag": "7.4102444800.40619e43da0830ba7979e379cfe8be7fdc349327a301e81bc1d5c71715ee9f92"
+  },
+  "members": {
+    "files": [
+      "filea",
+      "fileb"
+    ],
+    "token": "eyJlIjo0MTAyNDQ0ODAwLCJpIjpbImZpbGVhIiwiZmlsZWIiXX0.a5c308fad3a6b95b2f2cac1e257c1dc52f5cbdfb2f5e3ae56d07d5834e9b65b2"
+  }
+}

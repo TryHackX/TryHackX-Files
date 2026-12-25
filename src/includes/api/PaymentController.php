@@ -1,184 +1,156 @@
 <?php
-/**
- * PaymentController (pt 10) — the two ends of a real payment.
- *
- * `checkout` sends a signed-in buyer to the provider; `payu_notify` receives the provider's
- * verdict and grants the plan. Between them sits a `payments` row, which is what makes the
- * second able to trust the first.
- *
- * This does not replace `premium_activate` — that endpoint is still how an operator wires up
- * Stripe, Gumroad or a script of their own, and it remains the only way in for anything this
- * project has no client for. What it replaces is the "write your own bridge script" note in
- * the PayU preset, which was the honest answer right up until there were credentials to test
- * against.
- *
- * Fulfilment goes through `PlanRepository::grant()` in-process rather than by calling
- * `premium_activate` over HTTP: same code path, one less shared secret in flight, and no
- * dependency on the instance being able to reach itself.
- */
+
 final class PaymentController
 {
-	/**
-	 * Start a checkout: `?plan=<id>`.
-	 *
-	 * Requires a session, because the entire product is "this account gets that group" — an
-	 * anonymous purchase would have nothing to grant. Hands the buyer to the provider on
-	 * success (a same-origin page that moves on by script, see CheckoutHtml::handOffPage) and
-	 * redirects back to the plans page with an error code otherwise, since this is a browser
-	 * navigation and not an API call.
-	 */
 	public static function handleCheckout()
 	{
 		$back = APP_URL . '/premium.php';
 
-		if (!PremiumController::isEnabled()) {
+		if (!PremiumSettings::isEnabled()) {
 			self::bounce($back, 'disabled');
 		}
-		if (empty($_SESSION['user_id'])) {
-			// Nothing to grant without an account; the plans page prompts for sign-in.
-			self::bounce($back, 'login');
-		}
-
 		$plan = PlanRepository::get((int) ($_GET['plan'] ?? 0));
-		if (!$plan || empty($plan['enabled'])) {
-			self::bounce($back, 'plan');
-		}
-		// A showcase card (`free` / `guest`) describes a tier nobody pays for. The page renders
-		// no button for it, but the checkout URL is just a plan id in a query string — so the
-		// refusal belongs here, where it cannot be routed around.
-		if (($plan['kind'] ?? 'paid') !== 'paid') {
-			self::bounce($back, 'plan');
-		}
-		if (empty($plan['group_id'])) {
+		if (!$plan || empty($plan['enabled']) || ($plan['kind'] ?? 'paid') !== 'paid'
+			|| ($plan['checkout_type'] ?? '') !== 'builtin' || empty($plan['group_id'])) {
 			self::bounce($back, 'plan');
 		}
 
 		$amount = (int) ($plan['amount_minor'] ?? 0);
 		if ($amount <= 0) {
-			// The plan has display copy but no chargeable amount — an operator oversight, not
-			// something to improvise a number for.
 			self::bounce($back, 'amount');
 		}
-		$provider = PaymentPlugins::builtinProvider();
-		if (($provider === 'przelewy24' && !P24::isConfigured())
-			|| ($provider === 'payu' && !PayU::isConfigured())) {
-			self::bounce($back, 'unconfigured');
+		$provider = PaymentCheckout::provider();
+		$problem = PaymentCheckout::problem($provider, $plan);
+		if ($provider === null || $problem !== null) {
+			self::bounce($back, $problem ?? 'unconfigured');
 		}
 
 		$user = Database::getUserById((int) $_SESSION['user_id']);
 		if (!$user) {
 			self::bounce($back, 'login');
 		}
+		$userId = (int) $user['id'];
+		$change = PlanRepository::changeFor($userId, (int) $plan['group_id']);
+		if ($change['forever']) {
+			self::bounce($back, 'owned_forever');
+		}
+		if ($change['loses'] !== null && empty($_POST['switch'])) {
+			self::bounce($back, 'switch');
+		}
 
-		// A promo code rides the URL (runda 9): validated here, priced here, but REDEEMED
-		// only at fulfilment — a failed payment must not spend one of the code's uses. An
-		// invalid code bounces rather than silently charging full price.
 		$promo = null;
-		$promoCode = trim((string) ($_GET['code'] ?? ''));
+		$promoCode = PromoCodeRepository::normalize((string) ($_GET['code'] ?? ''));
+		PaymentRepository::clearOpenPlanOrders($userId, (int) $plan['id'], $promoCode);
 		if ($promoCode !== '') {
-			$promo = PromoCodeRepository::validate($promoCode, (int) $plan['id']);
+			$busy = false;
+			$promo = PromoCodeRepository::validate($promoCode, (int) $plan['id'], $userId, $busy);
 			if (!$promo) {
-				self::bounce($back, 'code');
+				self::bounce($back, $busy ? 'code_busy' : 'code');
 			}
 			$amount = PromoCodeRepository::discountedAmount($promo, $amount);
 		}
 
 		$currency = strtoupper((string) ($plan['currency'] ?? 'PLN'));
-		$extOrderId = PaymentRepository::start(
-			$provider,
-			(int) $plan['id'],
-			(int) $user['id'],
-			$amount,
-			$currency,
-			$promo
-		);
+		$startProblem = '';
+		$extOrderId = PaymentRepository::start($provider, (int) $plan['id'], $userId, $amount, $currency, $promo, $startProblem);
 		if ($extOrderId === null) {
-			self::bounce($back, 'internal');
+			self::bounce($back, $startProblem);
 		}
 
-		$order = [
-			'ext_order_id' => $extOrderId,
+		$res = PaymentCheckout::begin($provider, $extOrderId, [
 			'amount_minor' => $amount,
 			'currency' => $currency,
 			'description' => (string) $plan['name'],
 			'customer_ip' => getClientIP(),
-			'buyer_email' => (string) $user['email'],
-			'buyer_name' => (string) $user['username'],
-			'language' => Lang::current(),
-			'notify_url' => APP_URL . '/api.php?action=' . ($provider === 'przelewy24' ? 'p24_notify' : 'payu_notify'),
 			'continue_url' => APP_URL . '/premium.php?order=' . urlencode($extOrderId),
-		];
-		$res = $provider === 'przelewy24' ? P24::createOrder($order) : PayU::createOrder($order);
-
-		if (!empty($res['success']) && !CheckoutHtml::isHandOffUrl((string) ($res['redirectUri'] ?? ''))) {
-			$res = ['success' => false, 'error' => 'unusable_payment_url'];
-		}
+		], $user, 'plan #' . $plan['id']);
 		if (empty($res['success'])) {
-			PaymentRepository::setStatus($extOrderId, PaymentRepository::CANCELED);
-			Database::logAudit('payment_start_failed', $provider . ', plan #' . $plan['id'] . ', ' . ($res['error'] ?? '?'), (int) $user['id']);
-			self::bounce($back, 'provider');
+			self::bounce($back, ($res['error'] ?? '') === 'email_long' ? 'email_long' : 'provider');
 		}
 
-		if (!empty($res['orderId'])) {
-			PaymentRepository::setProviderOrderId($extOrderId, (string) $res['orderId']);
-		}
-		PaymentRepository::setStatus($extOrderId, PaymentRepository::PENDING);
-		Database::logAudit('payment_started', $provider . ', plan #' . $plan['id'] . ', order ' . $extOrderId, (int) $user['id']);
-
-		// A same-origin page rather than a redirect: see CheckoutHtml::handOffPage().
 		CheckoutHtml::sendHandOff((string) $res['redirectUri']);
 		exit;
 	}
 
-	/**
-	 * PayU's order notification.
-	 *
-	 * Three rules, in order of importance:
-	 *   1. **Verify before reading.** The signature is checked against the raw body before the
-	 *      JSON is trusted for anything. An unsigned or badly signed call is a stranger asking
-	 *      for a free plan.
-	 *   2. **Grant once.** `claimForGrant()` is an atomic claim, so PayU's retries (and its
-	 *      several status updates per order) cannot pay out twice.
-	 *   3. **Answer 200 whenever the message was understood.** PayU retries anything else for
-	 *      days. A PENDING status is understood — it just is not a reason to grant.
-	 */
+	public static function handleOrderStatus(): void
+	{
+		$notice = PaymentCheckout::notice((string) ($_GET['order'] ?? ''), (int) ($_SESSION['user_id'] ?? 0));
+		echo json_encode($notice !== null
+			? ['success' => true, 'icon' => PaymentCheckout::NOTICE_ICONS[$notice['kind']]] + $notice
+			: ['success' => false, 'error' => __('api.payment_not_found')]);
+	}
+
+	private const NOTIFY_MAX_BYTES = 65536;
+
+	public static function notificationBody(bool $configured, string $event): ?string
+	{
+		if (!$configured) {
+			self::answer(404, false);
+			return null;
+		}
+		$raw = (string) file_get_contents('php://input', false, null, 0, self::NOTIFY_MAX_BYTES + 1);
+		if ($raw === '' || strlen($raw) > self::NOTIFY_MAX_BYTES) {
+			self::refuse($event, strlen($raw) . ' bytes');
+			return null;
+		}
+		return $raw;
+	}
+
+	public static function refuse(string $event, string $detail): void
+	{
+		AuditService::logOncePerWindow($event, $detail);
+		self::answer(400, false);
+	}
+
+	public static function answer(int $status, bool $success): void
+	{
+		http_response_code($status);
+		echo json_encode(['success' => $success]);
+	}
+
+	public static function shouldRetry(string $extOrderId): bool
+	{
+		$fresh = PaymentRepository::byExtOrderId($extOrderId);
+		return ($fresh['status'] ?? '') !== PaymentRepository::COMPLETED
+			&& !PaymentReconciler::isPermanentError($fresh['fulfillment_last_error'] ?? null);
+	}
+
 	public static function handlePayuNotify()
 	{
-		header('Content-Type: application/json');
-
-		$raw = (string) file_get_contents('php://input');
+		$raw = self::notificationBody(PayU::isConfigured(), 'payu_notify_rejected');
+		if ($raw === null) {
+			return;
+		}
 		$signature = (string) ($_SERVER['HTTP_OPENPAYU_SIGNATURE'] ?? $_SERVER['HTTP_X_OPENPAYU_SIGNATURE'] ?? '');
-
 		if (!PayU::verifyNotification($raw, $signature)) {
-			http_response_code(400);
-			Database::logAudit('payu_notify_rejected', 'bad signature, ' . strlen($raw) . ' bytes');
-			echo json_encode(['success' => false]);
+			self::refuse('payu_notify_rejected', 'bad signature, ' . strlen($raw) . ' bytes');
 			return;
 		}
 
 		$body = json_decode($raw, true) ?: [];
-		$order = $body['order'] ?? [];
-		$extOrderId = (string) ($order['extOrderId'] ?? '');
-		$status = strtoupper((string) ($order['status'] ?? ''));
-		PaymentRepository::recordProviderEvent(
-			'payu',
-			hash('sha256', $raw),
-			$extOrderId,
-			$status
-		);
+		$isRefund = is_array($body['refund'] ?? null);
+		$order = is_array($body['order'] ?? null) ? $body['order'] : [];
+		$extOrderId = (string) (($isRefund ? $body : $order)['extOrderId'] ?? '');
+		$status = strtoupper((string) (($isRefund ? $body['refund'] : $order)['status'] ?? ''));
+		PaymentRepository::recordProviderEvent('payu', hash('sha256', $raw), $extOrderId, $status);
 
-		if ($extOrderId === '') {
-			// A signed message we have no use for (a refund notification, say). Understood.
-			http_response_code(200);
-			echo json_encode(['success' => true]);
+		try {
+			$payment = $extOrderId !== '' ? PaymentRepository::findOrFail($extOrderId) : null;
+			if (!$payment && $isRefund && !empty($body['orderId'])) {
+				$payment = PaymentRepository::findOrFail((string) $body['orderId'], 'provider_order_id');
+			}
+		} catch (Throwable $e) {
+			error_log('PayU notification could not be stored: ' . $e->getMessage());
+			self::answer(503, false);
 			return;
 		}
-
-		$payment = PaymentRepository::byExtOrderId($extOrderId);
-		if (!$payment) {
-			http_response_code(200);
-			Database::logAudit('payu_notify_unknown_order', $extOrderId);
-			echo json_encode(['success' => true]);
+		if (!$payment || (string) ($payment['provider'] ?? '') !== 'payu') {
+			AuditService::logOncePerWindow('payu_notify_unknown_order', $extOrderId);
+			self::answer(200, true);
+			return;
+		}
+		if ($isRefund) {
+			self::payuRefund($payment, $body['refund'], $status);
 			return;
 		}
 
@@ -187,25 +159,68 @@ final class PaymentController
 				$extOrderId,
 				in_array($status, ['CANCELED', 'REJECTED'], true) ? PaymentRepository::CANCELED : PaymentRepository::PENDING
 			);
-			http_response_code(200);
-			echo json_encode(['success' => true]);
+			self::answer(200, true);
 			return;
 		}
 
-		// From here the notification and the polling path are the same code: same amount check,
-		// same atomic claim, same grant. Whichever arrives first wins; the other is a no-op.
-		PaymentReconciler::fulfil(
+		$granted = PaymentReconciler::fulfil(
 			$payment,
 			(int) ($order['totalAmount'] ?? 0),
 			(string) ($order['currencyCode'] ?? ''),
 			'notify'
 		);
-
-		http_response_code(200);
-		echo json_encode(['success' => true]);
+		if (!$granted && self::shouldRetry($extOrderId)) {
+			self::answer(503, false);
+			return;
+		}
+		self::answer(200, true);
 	}
 
-	/** Send the browser back to the plans page with a code the page can explain. */
+	/**
+	 * @param array<string, mixed> $payment
+	 * @param array<string, mixed> $refund
+	 */
+	private static function payuRefund(array $payment, array $refund, string $status): void
+	{
+		$extOrderId = (string) $payment['ext_order_id'];
+		if ((string) $payment['status'] === PaymentRepository::REFUNDED) {
+			self::answer(200, true);
+			return;
+		}
+		$token = (string) $payment['status'] === PaymentRepository::REFUNDING ? (string) ($payment['processing_token'] ?? '') : '';
+		if ((int) ($refund['amount'] ?? 0) !== (int) $payment['amount_minor']) {
+			Database::logAudit('payu_refund_partial', $extOrderId . ' ' . (int) ($refund['amount'] ?? 0) . ' ' . $status);
+			if ($status === 'FINALIZED') {
+				PaymentRefunds::tellAdmins(
+					$payment,
+					'partial:' . (string) ($refund['refundId'] ?? ''),
+					'partial',
+					PaymentRefunds::amountLabel(['amount_minor' => (int) ($refund['amount'] ?? 0)] + $payment)
+				);
+			}
+			self::answer(200, true);
+			return;
+		}
+		if ($status === 'CANCELED') {
+			if ($token !== '') {
+				PaymentRefunds::refused($payment, $token, 'refused by the provider');
+			}
+			self::answer(200, true);
+			return;
+		}
+		if ($status !== 'FINALIZED') {
+			self::answer(200, true);
+			return;
+		}
+		if ($token === '') {
+			$token = (string) RefundLedger::claim($extOrderId);
+		}
+		$done = $token !== ''
+			? PaymentRefunds::complete($payment, $token, (int) (RefundLedger::context($payment)['actorId'] ?? 0))
+			: ['state' => 'failed'];
+		self::answer($done['state'] === 'ok' ? 200 : 503, $done['state'] === 'ok');
+	}
+
 	private static function bounce(string $url, string $code): never
 	{
 		header('Location: ' . $url . (strpos($url, '?') === false ? '?' : '&') . 'err=' . urlencode($code));

@@ -6,8 +6,7 @@ final class ReportControllerSecurityTest extends RepoTestCase
 {
 	private function accepts(string $url): bool
 	{
-		// No setAccessible(): reflection has reached private members unaided since PHP 8.1, and
-		// the call is deprecated as of 8.5 — it would fail the suite under `failOnWarning`.
+		// No setAccessible(): it does nothing since PHP 8.1 and is deprecated in 8.5.
 		$method = new ReflectionMethod(ReportController::class, 'safeHttpUrl');
 		return (bool) $method->invoke(null, $url);
 	}

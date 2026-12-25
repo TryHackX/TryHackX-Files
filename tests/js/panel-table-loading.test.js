@@ -10,10 +10,6 @@ const panelSource = fs.readFileSync(
 	path.join(__dirname, '../../public/assets/js/panel.js'),
 	'utf8'
 );
-const filesSource = fs.readFileSync(
-	path.join(__dirname, '../../public/assets/js/panel-files.js'),
-	'utf8'
-);
 
 class FakeClassList {
 	constructor(initial = []) {
@@ -163,7 +159,7 @@ function createHarness({ realRows = false, autoScan = false, columns = 3 } = {})
 	const moduleNames = [
 		'FHPanelFiles', 'FHPanelAccountTools', 'FHPanelUsers', 'FHPanelPremium',
 		'FHPanelLanguages', 'FHPanelGroups', 'FHPanelModeration', 'FHPanelDashboard',
-		'FHPanelSettings', 'FHPanelAds'
+		'FHPanelSettings', 'FHPanelAds', 'FHPanelLists', 'FHPanelDialogs'
 	];
 	const window = {
 		document,
@@ -171,12 +167,14 @@ function createHarness({ realRows = false, autoScan = false, columns = 3 } = {})
 		FHUtil: {
 			esc: value => String(value ?? ''),
 			formatSize: value => String(value),
-			formatDate: value => String(value)
+			formatDate: value => String(value),
+			readConfig: id => JSON.parse(document.getElementById(id).dataset.config)
 		},
 		requestAnimationFrame(callback) { frames.push(callback); },
 		addEventListener() {}
 	};
 	moduleNames.forEach(name => { window[name] = inertModule(); });
+	window.FHUi = { passwordMeter: () => () => {} };
 	window.window = window;
 
 	const context = {
@@ -296,17 +294,4 @@ test('a refresh with real rows stays visible and receives no overlay', () => {
 	assert.equal(harness.wrapper.querySelector('.table-loading-overlay'), null);
 	assert.equal(harness.table.classList.contains('table-loading-target'), false);
 	assert.equal(harness.table.getAttribute('aria-busy'), null);
-});
-
-test('file loader reserves ETags for silent polling and always settles an explicit loader', () => {
-	const start = filesSource.indexOf('async function loadFiles(');
-	const end = filesSource.indexOf('\n\tfunction sortBy(', start);
-	assert.ok(start >= 0 && end > start);
-	const loadFilesSource = filesSource.slice(start, end);
-
-	assert.ok(
-		loadFilesSource.includes("fetchLive(`${apiUrl}?${params}`, 'files', silent)"),
-		'loadFiles must pass silent as fetchLive useEtag argument'
-	);
-	assert.match(loadFilesSource, /finally\s*\{\s*if\s*\(!silent\)\s*finishSkeleton\('filesBody'\);\s*\}/);
 });

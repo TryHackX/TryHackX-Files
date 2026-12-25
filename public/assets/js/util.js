@@ -1,11 +1,3 @@
-/**
- * Shared front-end helpers (Q7 / Faza 5 · #3).
- *
- * One source of truth for the small formatting/escaping helpers that used to be
- * copy-pasted into index.js and panel.js. Load this BEFORE those scripts; they
- * pick the functions up from `window.FHUtil`. Kept dependency-free and framework
- * -agnostic, mirroring the file-icons.js pattern.
- */
 (function () {
 	'use strict';
 
@@ -17,27 +9,14 @@
 		"'": '&#39;'
 	};
 
-	/**
-	 * HTML-escape a value for insertion into innerHTML — as element text AND as the value of a
-	 * quoted attribute. Quotes are escaped on purpose: the old text-node trick left `"` and `'`
-	 * alone, so a stored name containing `"` closed the attribute and could add `data-fh-*`
-	 * attributes, which panel-events.js executes.
-	 */
+	// Quotes too: the result also goes into attributes.
 	function esc(s) {
 		if (s === null || s === undefined) return '';
 		return String(s).replace(/[&<>"']/g, function (ch) { return HTML_ESCAPES[ch]; });
 	}
 
-	/** Alias of esc(), named for the call sites that fill an attribute value. */
 	var attr = esc;
 
-	/**
-	 * A string argument for a declarative handler such as
-	 * `data-fh-click="askDelete(<jsArg>)"` (see panel-events.js): a single-quoted literal with
-	 * backslash, quote and line breaks escaped the way that parser reads them, then HTML-escaped
-	 * so the whole thing can sit inside a double-quoted attribute. Use it for every value that
-	 * is not a number or a server-generated hex id.
-	 */
 	function jsArg(value) {
 		var text = String(value === null || value === undefined ? '' : value)
 			.replace(/\\/g, '\\\\')
@@ -47,11 +26,7 @@
 		return esc("'" + text + "'");
 	}
 
-	/**
-	 * Return a browser-navigable HTTP(S) or relative URL, rejecting executable and
-	 * ambiguous schemes. Callers must still HTML-escape the result when interpolating it
-	 * into markup.
-	 */
+	// The result still has to be escaped before it goes into markup.
 	function safeHttpUrl(value) {
 		var raw = String(value === null || value === undefined ? '' : value).trim();
 		if (!raw || /[\u0000-\u001F\u007F]/.test(raw)) return '';
@@ -61,33 +36,89 @@
 		return raw;
 	}
 
-	/**
-	 * Human-readable byte size using IEC units (KiB/MiB/…), 2 decimals.
-	 * Exact bytes below 1 KiB; 0/negative/NaN collapse to "0 B".
-	 */
 	function formatSize(bytes) {
-		var b = Number(bytes);
-		if (!b || b < 0) return '0 B';
-		if (b < 1024) return b + ' B';
-		var units = ['KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
-		var i = -1;
-		do { b /= 1024; i++; } while (b >= 1024 && i < units.length - 1);
-		return b.toFixed(2) + ' ' + units[i];
+		var value = Math.max(0, Number(bytes) || 0);
+		var units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB'];
+		var i = 0;
+		while (value >= 1024 && i < units.length - 1) { value /= 1024; i++; }
+		var sign = (window.I18N && window.I18N['common.decimal_separator']) || '.';
+		return value.toFixed(2).replace(/\.00$/, '').replace('.', sign) + ' ' + units[i];
 	}
 
-	/** Format a UNIX timestamp (seconds) as a locale date + HH:MM; empty → "-". */
+	function formatNumber(value) {
+		return (Number(value) || 0).toLocaleString(window.LANG || 'pl');
+	}
+
+	function formatDuration(seconds) {
+		var total = Math.max(0, Math.round(Number(seconds) || 0));
+		if (total < 60) return window.t('js.duration_s', { s: total });
+		var minutes = Math.round(total / 60);
+		if (minutes < 60) return window.t('js.duration_m', { m: minutes });
+		var hours = Math.floor(minutes / 60);
+		return minutes % 60 ? window.t('js.duration_hm', { h: hours, m: minutes % 60 }) : window.t('js.duration_h', { h: hours });
+	}
+
+	function formatDay(ts) {
+		if (!ts) return '-';
+		var date = new Date(ts * 1000);
+		return window.t('common.date_format', {
+			day: date.getDate(), month: window.t('common.months').split(' ')[date.getMonth()], year: date.getFullYear()
+		});
+	}
+
 	function formatDate(ts) {
 		if (!ts) return '-';
-		var d = new Date(ts * 1000);
-		return d.toLocaleDateString() + ' ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+		var date = new Date(ts * 1000);
+		return formatDay(ts) + ', ' + [date.getHours(), date.getMinutes()].map(function (part) {
+			return String(part).padStart(2, '0');
+		}).join(':');
 	}
 
-	/**
-	 * A UNIX timestamp (seconds) as the "YYYY-MM-DD" of a date field, in the server's time zone
-	 * (`timeZone`, an IANA name the panel gets from the server). The API reads those fields with
-	 * strtotime() in that zone, so formatting them in UTC moved the date back a day on every save
-	 * on a server east of UTC (and a promo's expiry forward a day west of it). Empty → ''.
-	 */
+	var sharePrefixes = null;
+	function shareUrl(kind, id) {
+		if (!sharePrefixes) {
+			var meta = document.querySelector('meta[name="share-links"]');
+			try { sharePrefixes = JSON.parse(meta.getAttribute('content')); } catch (e) { sharePrefixes = {}; }
+		}
+		return (sharePrefixes[kind] || (kind === 'file' ? '/f/' : '/c/')) + encodeURIComponent(id);
+	}
+
+	function formatServerDay(text) {
+		var parts = String(text || '').split(/[- :]/);
+		if (parts.length < 2) return String(text || '');
+		var day = formatDay(new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2] || 1)).getTime() / 1000);
+		if (!parts[2]) return window.t('common.months').split(' ')[Number(parts[1]) - 1] + ' ' + parts[0];
+		return parts[3] ? day + ', ' + parts[3] + ':' + parts[4] : day;
+	}
+
+	function readConfig(id) {
+		try {
+			return JSON.parse(document.getElementById(id).dataset.config) || {};
+		} catch (_error) {
+			return {};
+		}
+	}
+
+	function saveBlob(blob, name) {
+		var link = document.createElement('a');
+		link.href = URL.createObjectURL(blob);
+		link.download = name;
+		document.body.appendChild(link);
+		link.click();
+		link.remove();
+		setTimeout(function () { URL.revokeObjectURL(link.href); }, 1000);
+	}
+
+	function days(n) {
+		var count = Number(n) || 0;
+		var few = document.documentElement.lang === 'pl' && count % 10 >= 2 && count % 10 <= 4 && Math.floor(count % 100 / 10) !== 1;
+		return window.t(count === 1 ? 'time.days_one' : few ? 'time.days_few' : 'time.days_many', { n: count });
+	}
+
+	function sortValue(number) {
+		return ' data-sort-value="' + (Number(number) || 0) + '"';
+	}
+
 	function serverDate(ts, timeZone) {
 		if (!ts) return '';
 		var date = new Date(ts * 1000);
@@ -98,17 +129,29 @@
 			}).formatToParts(date).forEach(function (part) { parts[part.type] = part.value; });
 			return parts.year + '-' + parts.month + '-' + parts.day;
 		} catch (error) {
-			return date.toISOString().slice(0, 10);   // unknown zone name: the old UTC reading
+			return date.toISOString().slice(0, 10);
 		}
 	}
 
-	/**
-	 * Copy text to the clipboard and report whether it really happened.
-	 *
-	 * `navigator.clipboard` is missing on plain-http installs and rejects when the document is
-	 * not focused or the permission is refused, so callers must not announce "copied" before this
-	 * promise settles. Falls back to a hidden textarea + execCommand('copy').
-	 */
+	function formatMoney(minor, currency) {
+		return ((Number(minor) || 0) / 100).toLocaleString(window.LANG || 'pl', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+			+ ' ' + (currency || '');
+	}
+
+	function parseAmount(text) {
+		var clean = String(text || '').trim().replace(/\s/g, '').replace(',', '.');
+		if (clean === '') return 0;
+		return /^\d+(\.\d{1,2})?$/.test(clean) ? Math.round(Number(clean) * 100) : NaN;
+	}
+
+	function fillCurrencies(select, selected, currencies) {
+		if (!select) return;
+		var list = (currencies || []).slice();
+		if (list.indexOf(selected) === -1) list.push(selected);
+		select.innerHTML = list.map(function (code) { return '<option value="' + esc(code) + '">' + esc(code) + '</option>'; }).join('');
+		select.value = selected;
+	}
+
 	function copyText(text) {
 		var value = String(text === null || text === undefined ? '' : text);
 		var viaTextarea = function () {
@@ -136,14 +179,43 @@
 		return Promise.resolve(viaTextarea());
 	}
 
+	function removeBrokenImage(image) {
+		if (image.complete && image.naturalWidth === 0 && image.getAttribute('src')) {
+			image.remove();
+			return;
+		}
+		image.addEventListener('error', function () { image.remove(); }, { once: true });
+	}
+
+	function forgetParam(name) {
+		var url = new URL(window.location.href);
+		if (!url.searchParams.has(name)) return;
+		url.searchParams.delete(name);
+		window.history.replaceState({}, '', url.pathname + url.search + url.hash);
+	}
+
 	window.FHUtil = {
 		esc: esc,
 		attr: attr,
 		jsArg: jsArg,
 		safeHttpUrl: safeHttpUrl,
 		formatSize: formatSize,
+		formatNumber: formatNumber,
+		formatDuration: formatDuration,
+		formatDay: formatDay,
 		formatDate: formatDate,
+		shareUrl: shareUrl,
+		formatServerDay: formatServerDay,
+		days: days,
+		readConfig: readConfig,
+		saveBlob: saveBlob,
+		sortValue: sortValue,
+		formatMoney: formatMoney,
+		parseAmount: parseAmount,
+		fillCurrencies: fillCurrencies,
 		serverDate: serverDate,
-		copyText: copyText
+		copyText: copyText,
+		forgetParam: forgetParam,
+		removeBrokenImage: removeBrokenImage
 	};
 })();

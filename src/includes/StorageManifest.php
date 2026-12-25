@@ -1,27 +1,12 @@
 <?php
 
-/**
- * Exact on-disk identity for one uploaded object.
- *
- * Upload directories may contain maintenance artifacts, so callers must never select the first
- * directory entry. The database supplies the expected name and size; this manifest freezes
- * those values together with a SHA-256 computed while publishing (or during one legacy repair).
- */
 final class StorageManifest
 {
 	public const FILE_NAME = '.filehost-storage-v1.json';
 	private const VERSION = 1;
 	private const MAX_BYTES = 4096;
 
-	/**
-	 * Resolve an exact regular file below $uploadsRoot.
-	 *
-	 * Legacy directories are repaired only when the exact database filename and size match.
-	 * Normal request paths validate the manifest contract without hashing a multi-gigabyte file
-	 * on every response; maintenance checks can request full checksum verification.
-	 *
-	 * @return array{path:string,sha256:string,repaired:bool}|null
-	 */
+	/** @return array{path:string,sha256:string}|null */
 	public static function resolve(
 		string $uploadsRoot,
 		string $fileId,
@@ -47,7 +32,6 @@ final class StorageManifest
 		}
 
 		$manifestPath = $dir . DIRECTORY_SEPARATOR . self::FILE_NAME;
-		$repaired = false;
 		if (!is_file($manifestPath)) {
 			if (file_exists($manifestPath) || is_link($manifestPath)) {
 				return null;
@@ -64,11 +48,8 @@ final class StorageManifest
 				if ($verifyChecksum) {
 					return null;
 				}
-				// A read-only legacy store can still be served by exact DB identity; the
-				// integrity checker will keep reporting its missing manifest.
-				return ['path' => $legacyPath, 'sha256' => $sha256 ?: '', 'repaired' => false];
+				return ['path' => $legacyPath, 'sha256' => $sha256 ?: ''];
 			}
-			$repaired = true;
 		}
 
 		if (is_link($manifestPath)) {
@@ -100,7 +81,7 @@ final class StorageManifest
 			}
 		}
 
-		return ['path' => $path, 'sha256' => $data['sha256'], 'repaired' => $repaired];
+		return ['path' => $path, 'sha256' => $data['sha256']];
 	}
 
 	public static function write(

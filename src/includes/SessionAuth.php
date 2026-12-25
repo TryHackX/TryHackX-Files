@@ -1,48 +1,67 @@
 <?php
 
-/**
- * Request-level session authentication.
- *
- * The session is only a cache of identity. The users table remains authoritative for the
- * account status, role and security version, so a demotion, deactivation or credential change
- * takes effect on the very next request instead of waiting for the browser session to expire.
- */
 final class SessionAuth
 {
+	public const IDLE_HOURS = 8;
+	public const IDLE_HOURS_MAX = 720;
+	public const PANEL_MINUTES_MAX = 480;
+	public const REPLACED_SECONDS = 30;
 	private const VERSION_KEY = 'auth_version';
+	public const SIGN_IN = 'sign_in';
 
-	/**
-	 * Every session value that says who the browser is or what it has proved. `panel_auth_at`
-	 * belongs here too: a panel window opened by one sign-in must not survive into the next
-	 * identity this browser takes on.
-	 */
 	private const IDENTITY_KEYS = [
 		'user_id',
 		'user_name',
 		'user_language',
+		Lang::PICKED,
 		'user_role',
 		'is_admin',
 		'is_moderator',
 		self::VERSION_KEY,
+		self::SIGN_IN,
 		'pending_2fa',
 		'pending_2fa_setup',
 		'recent_auth_at',
 		'panel_auth_at',
 		'pending_activation_user_id',
 		'preview_grants',
+		'collection_grants',
+		'checked_passwords',
 	];
 
 	private static bool $resolved = false;
 	private static bool $restoredFromCookie = false;
 	private static ?array $cachedUser = null;
 
-	/**
-	 * Remove every identity/privilege value from the current session and rotate its id.
-	 *
-	 * The CSRF token and rate-limit counters are deliberately retained. That lets a request
-	 * which discovers a stale login fail as an anonymous request without also weakening the
-	 * CSRF gate or making the next login attempt start with a fresh brute-force budget.
-	 */
+	public static function idleSeconds(): int
+	{
+		try {
+			$hours = (int) Database::getSetting('session_idle_hours', self::IDLE_HOURS);
+		} catch (Throwable $e) {
+			$hours = self::IDLE_HOURS;
+		}
+		return max(1, min(self::IDLE_HOURS_MAX, $hours)) * 3600;
+	}
+
+	// The old id stays for a moment as an empty session marked "replaced", or a request already on its way would get a new one and overwrite the cookie.
+	public static function rotateId(): void
+	{
+		if (session_status() !== PHP_SESSION_ACTIVE || headers_sent()) {
+			return;
+		}
+		$data = $_SESSION;
+		$_SESSION = ['replaced_at' => time()];
+		session_regenerate_id(false);
+		$_SESSION = $data;
+	}
+
+	public static function standAside(): void
+	{
+		$_SESSION = [];
+		self::$resolved = true;
+		self::$cachedUser = null;
+	}
+
 	public static function invalidate(): void
 	{
 		self::$resolved = true;
@@ -56,7 +75,6 @@ final class SessionAuth
 		}
 
 		self::$restoredFromCookie = false;
-		// A session torn down here must not be resurrectable by the cookie that made it.
 		if (class_exists('RememberTokenRepository')) {
 			$cookie = RememberTokenRepository::presentedCookie();
 			if ($cookie !== '') {
@@ -70,14 +88,11 @@ final class SessionAuth
 		}
 	}
 
-	/**
-	 * Return the current database-backed user or null when the session is no longer valid.
-	 *
-	 * Database errors fail closed. In particular, a cached administrator flag is never trusted
-	 * while the authoritative role cannot be read.
-	 */
 	public static function current(): ?array
 	{
+		if (defined('FILEHOST_STATELESS_REQUEST') && FILEHOST_STATELESS_REQUEST === true) {
+			return null;
+		}
 		if (self::$resolved) {
 			$sessionUserId = (int) ($_SESSION['user_id'] ?? 0);
 			$sessionVersion = (int) ($_SESSION[self::VERSION_KEY] ?? 0);
@@ -117,9 +132,12 @@ final class SessionAuth
 		}
 
 		try {
-			$table = Database::table('users');
-			$stmt = $pdo->prepare("SELECT * FROM `{$table}` WHERE `id` = ?");
-			$stmt->execute([(int) $userId]);
+			$stmt = $pdo->prepare(
+				'SELECT u.*, s.`id` AS `sign_in`, s.`last_seen_at` AS `sign_in_seen` FROM `' . Database::table('users') . '` u
+				 LEFT JOIN `' . Database::table('sign_ins') . '` s ON s.`id` = ? AND s.`user_id` = u.`id` AND s.`ended_at` IS NULL
+				 WHERE u.`id` = ?'
+			);
+			$stmt->execute([(int) ($_SESSION[self::SIGN_IN] ?? 0), (int) $userId]);
 			$user = $stmt->fetch(PDO::FETCH_ASSOC);
 		} catch (Throwable $e) {
 			return self::unverifiable();
@@ -132,9 +150,6 @@ final class SessionAuth
 
 		$currentVersion = (int) ($user['session_version'] ?? 0);
 		if (self::$restoredFromCookie) {
-			// A cookie carries no session generation, and it does not need to: any change that
-			// advances one also deletes every remember token for the account, so a token that
-			// still resolves was issued against the credential in force right now.
 			self::$restoredFromCookie = false;
 			$_SESSION[self::VERSION_KEY] = $currentVersion;
 		}
@@ -147,6 +162,16 @@ final class SessionAuth
 			self::invalidate();
 			return null;
 		}
+		if (isset($_SESSION[self::SIGN_IN])) {
+			if ($user['sign_in'] === null) {
+				self::invalidate();
+				return null;
+			}
+			SignInRepository::seen((int) $user['sign_in'], (int) $user['sign_in_seen']);
+		} elseif (session_status() === PHP_SESSION_ACTIVE) {
+			self::writeDown((int) $user['id'], 0, false);
+		}
+		unset($user['sign_in'], $user['sign_in_seen']);
 
 		self::synchronize($user);
 		$user['id'] = (int) $user['id'];
@@ -159,16 +184,7 @@ final class SessionAuth
 		return self::$cachedUser;
 	}
 
-	/**
-	 * The database could not answer, so this request cannot be authenticated — but nothing is
-	 * known to be wrong with the session either.
-	 *
-	 * Failing closed used to mean tearing the session down and deleting the device cookie, so a
-	 * MariaDB restart signed out everyone who happened to load a page during it, "stay signed in"
-	 * included. Now only this request is treated as anonymous: the stored session is left
-	 * untouched (the write is abandoned) and the identity keys are dropped from memory, so
-	 * nothing later in the request can act on a cached administrator flag.
-	 */
+	// The database did not answer: this request is refused, the session stays.
 	private static function unverifiable(): ?array
 	{
 		self::$resolved = true;
@@ -186,16 +202,6 @@ final class SessionAuth
 		return null;
 	}
 
-	/**
-	 * Rebuild a session from a persistent sign-in cookie, if one was presented and holds up.
-	 *
-	 * The user row is not trusted from here — the caller re-reads it from the users table and
-	 * re-checks status and session version, exactly as it does for an ordinary session. All
-	 * this does is decide whose id to look up.
-	 *
-	 * Deliberately absent: `recent_auth_at`. Coming back on a cookie is not a credential
-	 * check, so the panel and every destructive action still ask for the password.
-	 */
 	private static function restoreFromCookie(): ?int
 	{
 		if (session_status() !== PHP_SESSION_ACTIVE || !class_exists('RememberTokenRepository')) {
@@ -212,8 +218,6 @@ final class SessionAuth
 			(string) ($_SERVER['HTTP_USER_AGENT'] ?? '')
 		);
 		if ($userId === RememberTokenRepository::UNAVAILABLE) {
-			// The database did not answer. The cookie may be perfectly good; keep it for the
-			// next request instead of signing the device out over an outage.
 			return null;
 		}
 		if ($userId < 1) {
@@ -221,26 +225,43 @@ final class SessionAuth
 			return null;
 		}
 
-		// The cookie proved possession of a device credential, which is a privilege change:
-		// the id it lands on must not be one an attacker could have fixed in advance.
 		if (!headers_sent()) {
 			session_regenerate_id(true);
 		}
-		// The row's own deadline, never a fresh one: using the token again must not extend the
-		// window the user actually asked for.
+		// The new token keeps the end date of the old one.
 		RememberTokenRepository::sendCookie($rotated, max(60, $expiresAt - time()));
 		$_SESSION['user_id'] = $userId;
+		$known = RememberTokenRepository::signInOf($rotated);
+		if (self::writeDown($userId, $known, false) !== $known) {
+			RememberTokenRepository::link($rotated, self::signIn());
+		}
 		self::$restoredFromCookie = true;
 		return $userId;
 	}
 
-	/** Store a freshly authenticated user's authoritative identity in the active session. */
-	public static function establish(array $user): void
+	public static function signIn(): int
+	{
+		return (int) ($_SESSION[self::SIGN_IN] ?? 0);
+	}
+
+	private static function writeDown(int $userId, int $known, bool $announce): int
+	{
+		$id = SignInRepository::open($userId, $known, $announce);
+		if ($id > 0) {
+			$_SESSION[self::SIGN_IN] = $id;
+		} else {
+			unset($_SESSION[self::SIGN_IN]);
+		}
+		return $id;
+	}
+
+	public static function establish(array $user, bool $announce = false): void
 	{
 		$version = (int) ($user['session_version'] ?? 0);
 		if ($version < 1) {
 			throw new InvalidArgumentException('Cannot establish a session without session_version.');
 		}
+		self::writeDown((int) $user['id'], self::signIn(), $announce);
 		self::synchronize($user);
 		self::$resolved = false;
 		self::$cachedUser = null;

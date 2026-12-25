@@ -1,68 +1,48 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const test = require('node:test');
-const vm = require('node:vm');
 
-const scriptPath = path.join(__dirname, '../../public/assets/js/panel-tabs.js');
-const cssPath = path.join(__dirname, '../../public/assets/css/panel.css');
+const { createPage, readFile } = require('./support/page');
 
-function run({ scrollWidth, clientWidth, barLeft, tabLeft, tabWidth, active = true }) {
-	const tab = {
-		getBoundingClientRect: () => ({ left: tabLeft, width: tabWidth })
-	};
-	const bar = {
-		scrollWidth,
-		clientWidth,
-		scrollLeft: 0,
-		querySelector: (sel) => (sel === '.tab.active' && active ? tab : null),
-		getBoundingClientRect: () => ({ left: barLeft })
-	};
-	const document = {
-		readyState: 'complete',
-		querySelector: (sel) => (sel === '.tabs' ? bar : null),
-		addEventListener() {
-			throw new Error('should run immediately once the document is parsed');
-		}
-	};
-	const loadListeners = [];
-	const window = { addEventListener: (type, fn) => { if (type === 'load') loadListeners.push(fn); } };
-	vm.runInNewContext(fs.readFileSync(scriptPath, 'utf8'), { document, window, Math }, { filename: scriptPath });
-	bar.loadListeners = loadListeners;
-	return bar;
+function load({ row = 'tabs', tab = 'tab', content = 900, room = 335, tabLeft = 700, active = true } = {}) {
+	const page = createPage({ html: `<div class="${row}"><a class="${tab}">a</a><a class="${tab}${active ? ' active' : ''}">b</a></div>` });
+	const bar = page.$('.' + row);
+	Object.assign(bar, { clientWidth: room, scrollWidth: content, scrollLeft: 0, getBoundingClientRect: () => ({ left: 20 }) });
+	const second = page.$$('.' + tab)[1];
+	second.offsetWidth = 98;
+	second.getBoundingClientRect = () => ({ left: tabLeft - bar.scrollLeft });
+	page.run('panel-tabs.js');
+	return Object.assign(page, { bar, second });
 }
 
-test('a scrolled-away active tab is centred in the phone tab strip', () => {
-	// Bar 335px wide from x=20, content 900px; active tab at x=700, 98px wide.
-	const bar = run({ scrollWidth: 900, clientWidth: 335, barLeft: 20, tabLeft: 700, tabWidth: 98 });
-	assert.equal(bar.scrollLeft, 700 - 20 - (335 - 98) / 2);
+test('a scrolled-away active tab is centred, in the tabs and in the sub-tabs', () => {
+	assert.equal(load().bar.scrollLeft, 700 - 20 - (335 - 98) / 2);
+	assert.equal(load({ row: 'sub-tabs', tab: 'sub-tab' }).bar.scrollLeft, 700 - 20 - (335 - 98) / 2);
+	assert.equal(load({ tabLeft: 40 }).bar.scrollLeft, 0, 'never to a negative place');
+	assert.equal(load({ active: false }).bar.scrollLeft, 0);
 });
 
 test('the position is settled again once late fonts have widened the tabs', () => {
-	const bar = run({ scrollWidth: 900, clientWidth: 335, barLeft: 20, tabLeft: 700, tabWidth: 98 });
-	assert.equal(bar.loadListeners.length, 1);
-	// After the icon font loads the tab sits further right; the load handler re-centres it.
-	bar.getBoundingClientRect = () => ({ left: 20 });
-	bar.querySelector = () => ({ getBoundingClientRect: () => ({ left: 760 - bar.scrollLeft, width: 110 }) });
-	bar.loadListeners[0]();
+	const { bar, second, window } = load();
+	second.offsetWidth = 110;
+	second.getBoundingClientRect = () => ({ left: 760 - bar.scrollLeft });
+	window.dispatchEvent({ type: 'load' });
 	assert.equal(bar.scrollLeft, 760 - 20 - (335 - 110) / 2);
 });
 
-test('the bar is left alone when every tab already fits (desktop)', () => {
-	const bar = run({ scrollWidth: 900, clientWidth: 900, barLeft: 20, tabLeft: 700, tabWidth: 98 });
-	assert.equal(bar.scrollLeft, 0);
+test('a row fades out only on the side where there is more of it', () => {
+	const { bar, document } = load({ tabLeft: 40 });
+	const scrolled = to => { bar.scrollLeft = to; bar.dispatchEvent({ type: 'scroll' }); document.dispatchEvent({ type: 'scroll', target: bar }); return bar.dataset.more; };
+	assert.equal(bar.dataset.more, 'right');
+	assert.equal(scrolled(200), 'both');
+	assert.equal(scrolled(565), 'left');
+	assert.equal(scrolled(0), 'right');
+	assert.equal(load({ room: 900, tabLeft: 40 }).bar.dataset.more, undefined, 'everything fits');
 });
 
-test('a tab near the start never scrolls the bar to a negative offset', () => {
-	const bar = run({ scrollWidth: 900, clientWidth: 335, barLeft: 20, tabLeft: 40, tabWidth: 98 });
-	assert.equal(bar.scrollLeft, 0);
-});
-
-test('the phone tab strip scrolls instead of wrapping', () => {
-	const css = fs.readFileSync(cssPath, 'utf8');
-	const block = css.match(/@media \(max-width: 600px\) \{([\s\S]*?)\n\}/);
-	assert.ok(block, 'panel.css keeps a phone block');
-	assert.match(block[1], /\.tabs\s*\{[^}]*flex-wrap:\s*nowrap;[^}]*overflow-x:\s*auto;/);
+test('on phones the tabs, the sub-tabs and the sorting row of a list keep to one row', () => {
+	const phone = readFile('public/assets/css/panel.css').match(/@media \(max-width: 600px\) \{([\s\S]*?)\n\}/);
+	assert.match(phone[1], /\.tabs,\s*\.sub-tabs\s*\{[^}]*flex-wrap:\s*nowrap;[^}]*overflow-x:\s*auto;/);
+	assert.match(readFile('public/assets/css/panel-tables.css'), /\.as-cards > thead > tr\s*\{[^}]*overflow-x:\s*auto;/);
 });

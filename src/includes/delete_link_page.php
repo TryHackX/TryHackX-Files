@@ -1,28 +1,17 @@
 <?php
-/**
- * Result page for the ShareX delete link (FileController::handleDeleteLink).
- *
- * ShareX opens `DeletionURL` in a browser, so that endpoint has to answer with HTML rather
- * than JSON. Deliberately self-contained (inline CSS, no app assets): it is reached straight
- * from an external client, often long after the upload, and should render even if nothing
- * else about the session is intact.
- *
- * Expects, from the caller's scope: $title, $heading, $message, $icon, $state,
- * and $deleteForm when $state === 'ask'.
- */
+
 if (!defined('APP_ROOT')) {
 	exit;
 }
 $accent = ['ok' => '#22c55e', 'ask' => '#f59e0b', 'bad' => '#ef4444'][$state] ?? '#6366f1';
-// Same theme cookie as every other page; the light palette mirrors the site's tokens.
-$pageTheme = ($_COOKIE['theme'] ?? 'dark') === 'light' ? 'light' : '';
 ?>
 <!DOCTYPE html>
-<html lang="<?= htmlspecialchars(Lang::current()) ?>">
+<html lang="<?= htmlspecialchars(Lang::current()) ?>"<?= Theme::attributes() ?>>
 
 <head>
 	<meta charset="UTF-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
+	<?= Theme::script(APP_URL) ?>
 	<meta name="robots" content="noindex, nofollow">
 	<title><?= htmlspecialchars($title) ?> — <?= htmlspecialchars(APP_NAME) ?></title>
 	<link rel="stylesheet" href="<?= htmlspecialchars(APP_URL) ?>/assets/fontawesome/css/all.min.css?v=<?= APP_VERSION ?>">
@@ -39,7 +28,7 @@ $pageTheme = ($_COOKIE['theme'] ?? 'dark') === 'light' ? 'light' : '';
 			--btn-bg-hover: #242938;
 			--btn-line-hover: #3a4055;
 		}
-		body.light {
+		.light {
 			color-scheme: light;
 			--page-bg: #fafafa;
 			--text: #09090b;
@@ -91,33 +80,37 @@ $pageTheme = ($_COOKIE['theme'] ?? 'dark') === 'light' ? 'light' : '';
 			transition: background .15s, border-color .15s;
 		}
 		.btn:hover { background: var(--btn-bg-hover); border-color: var(--btn-line-hover); }
-		.btn-danger { background: #ef4444; border-color: #ef4444; color: #fff; }
-		.btn-danger:hover { background: #dc2626; border-color: #dc2626; }
+		.btn-danger { background: #dc2626; border-color: #dc2626; color: #fff; }
+		.btn-danger:hover { background: #b91c1c; border-color: #b91c1c; }
+		.btn-primary { background: #5b5eef; border-color: #5b5eef; color: #fff; }
+		.btn-primary:hover { background: #4d50dc; border-color: #4d50dc; }
 		.actions { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
 	</style>
 </head>
 
-<body class="<?= $pageTheme ?>">
-	<div class="card">
+<body>
+	<main class="card">
 		<div class="icon"><i class="fa-solid <?= htmlspecialchars($icon) ?>"></i></div>
 		<h1><?= htmlspecialchars($heading) ?></h1>
 		<p><?= htmlspecialchars($message) ?></p>
 		<div class="actions">
-			<?php if ($state === 'ask' && !empty($deleteForm)): ?>
-				<form method="post" action="<?= htmlspecialchars((string) $deleteForm['action'], ENT_QUOTES) ?>">
-					<input type="hidden" name="id" value="<?= htmlspecialchars((string) $deleteForm['id'], ENT_QUOTES) ?>">
-					<input type="hidden" name="token" value="<?= htmlspecialchars((string) $deleteForm['token'], ENT_QUOTES) ?>">
-					<input type="hidden" name="nonce" value="<?= htmlspecialchars((string) $deleteForm['nonce'], ENT_QUOTES) ?>">
-					<button class="btn btn-danger" type="submit">
-						<i class="fa-solid fa-trash"></i> <?= htmlspecialchars(__('common.delete')) ?>
-					</button>
+			<?php if ($state === 'ask' && !empty($linkForm)): ?>
+				<form method="post" action="<?= htmlspecialchars((string) $linkForm['action'], ENT_QUOTES) ?>" class="actions">
+					<?php foreach ($linkForm['fields'] as $name => $value): ?>
+						<input type="hidden" name="<?= htmlspecialchars((string) $name, ENT_QUOTES) ?>" value="<?= htmlspecialchars((string) $value, ENT_QUOTES) ?>">
+					<?php endforeach; ?>
+					<?php foreach ($linkForm['buttons'] as $button): ?>
+						<button class="btn <?= htmlspecialchars($button['class'], ENT_QUOTES) ?>" type="submit" name="answer" value="<?= htmlspecialchars($button['value'], ENT_QUOTES) ?>">
+							<i class="fa-solid <?= htmlspecialchars($button['icon'], ENT_QUOTES) ?>" aria-hidden="true"></i> <?= htmlspecialchars($button['label']) ?>
+						</button>
+					<?php endforeach; ?>
 				</form>
 			<?php endif; ?>
 			<a class="btn" href="<?= htmlspecialchars(APP_URL) ?>/">
 				<i class="fa-solid fa-house"></i> <?= htmlspecialchars(__('common.back_home')) ?>
 			</a>
 		</div>
-	</div>
+	</main>
 </body>
 
 </html>

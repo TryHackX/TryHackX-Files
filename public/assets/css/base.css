@@ -1,18 +1,3 @@
-/**
- * Shared foundation for every page: design tokens, reset, the site header (logo, language
- * switch, icon buttons, premium link), generic buttons, the sign-in / account modal, toasts,
- * focus rings and the reduced-motion switch.
- *
- * Linked FIRST by index, premium, download, collection, the panel and the panel gate, so page
- * stylesheets only carry what is specific to them and can still override a detail here. These
- * rules used to be copy-pasted into index.css, download.css, panel.css and panel-shell.css
- * (twice), and the copies had drifted: header spacing, icon-button colours and the account
- * modal's stat cards looked different depending on which page opened them.
- */
-
-/* ------------------------------------------------------------------ *
- * Tokens
- * ------------------------------------------------------------------ */
 :root {
 	--bg: #09090b;
 	--bg-card: #111113;
@@ -20,16 +5,15 @@
 	--bg-hover: rgba(255, 255, 255, 0.05);
 	--text: #fafafa;
 	--text-secondary: #a1a1aa;
-	/* Muted text is used for sizes, hints and labels all over the site; #71717a measured
-	   3.7-3.9:1 on the card colours, under the 4.5:1 that body text needs. */
 	--text-muted: #8b8b94;
-	--accent: #6366f1;
-	--accent-hover: #5558e3;
-	/* The second stop of the brand gradient (logo, bars, chart fills). */
+	--accent: #5b5eef;
+	--accent-hover: #4d50dc;
+	--accent-text: #818cf8;
 	--accent-2: #8b5cf6;
 	--border: #27272a;
 	--success: #22c55e;
 	--danger: #ef4444;
+	--danger-fill: #dc2626;
 	--warning: #f59e0b;
 	--radius: 12px;
 }
@@ -41,29 +25,22 @@
 	--bg-hover: rgba(0, 0, 0, 0.03);
 	--text: #09090b;
 	--text-secondary: #52525b;
-	/* #a1a1aa on white was 2.3-2.6:1; the status greens/ambers used as text were ~2.2:1. */
-	--text-muted: #71717a;
+	--text-muted: #696972;
+	--accent-text: #4f46e5;
 	--border: #e4e4e7;
-	--success: #15803d;
-	--warning: #b45309;
-	/* #ef4444 measured 3.4-3.8:1 as error text on white and #f4f4f5; this is 5.3:1 on white and
-	   4.8:1 on the field colour, and white text on a red button clears 4.5:1 as well. */
-	--danger: #d02626;
+	--success: #147539;
+	--warning: #a14a08;
+	--danger: #b91c1c;
+	--danger-fill: #b91c1c;
 }
 
-/* The `hidden` attribute means hidden. The browser's own [hidden] rule is the weakest there is,
-   so any class that sets `display` (.btn, .coll-download-wrap, a grid or a flex holder) used to
-   win, and "hidden" controls showed: "Download all" under a locked collection's password form,
-   "Grant to all" before its preview, a failed QR's empty card. */
+/* !important, because any class with `display` beats the browser's own rule. */
 [hidden] {
 	display: none !important;
 }
 
-/* Checkboxes/radios: brand accent + dark rendering (A1) — light theme restores native look. */
 input[type="checkbox"],
 input[type="radio"],
-/* Number/date/time spinners and the date-picker button are native widgets: without
-   color-scheme they render as bright white squares on the dark theme. */
 input[type="number"],
 input[type="date"],
 input[type="time"],
@@ -71,9 +48,6 @@ input[type="datetime-local"],
 input[type="month"],
 input[type="week"],
 input[type="file"],
-/* Text-ish controls join the list for the autofill case: the background the browser paints
-   on a filled field follows the declared colour scheme, so saying "dark" here is what stops it
-   arriving as a pale rectangle in the first place. */
 input[type="text"],
 input[type="password"],
 input[type="email"],
@@ -106,16 +80,18 @@ select {
 	color-scheme: light;
 }
 
-/* ------------------------------------------------------------------ *
- * Reset
- * ------------------------------------------------------------------ */
 * {
 	margin: 0;
 	padding: 0;
 	box-sizing: border-box;
-	/* scrollbar-color inherits, scrollbar-width does not — so the thin bar is set on every
-	   element, or nested scrollers (tables, chip lists, tall modals) keep the OS default. */
 	scrollbar-width: thin;
+}
+
+button,
+input,
+select,
+textarea {
+	font-family: inherit;
 }
 
 body {
@@ -126,12 +102,18 @@ body {
 	overflow-x: hidden;
 }
 
-/* iOS Safari zooms into any focused field whose text is smaller than 16px and does not zoom
-   back out, so on phones every form control is at least 16px. Checkboxes, radios, ranges,
-   colour and file pickers have no text and are left alone. The input selector outweighs the
-   page stylesheets' class rules on its own; a bare `select`/`textarea` does not (base.css is
-   linked first, and .form-group select, .input, .auth-input, .pw-set-input kept about fifty of
-   them at 14-15px), hence the `!important` on those two. */
+:where(a:not([class])) {
+	color: var(--accent-text);
+	text-decoration: underline 1px color-mix(in srgb, currentColor 45%, transparent);
+	text-underline-offset: 4px;
+	transition: text-decoration-color 0.15s;
+}
+
+:where(a:not([class]):hover) {
+	text-decoration-color: currentColor;
+}
+
+/* iOS Safari zooms into a field with smaller text and does not zoom back. */
 @media (max-width: 768px) {
 	input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="color"]):not([type="file"]) {
 		font-size: 16px;
@@ -143,11 +125,12 @@ body {
 	}
 }
 
-/* Scrollbars styled to match the theme instead of the OS default light bar, on the document
-   and on every nested scroller. Firefox uses the standard properties (see also the reset
-   above), WebKit/Blink the ::-webkit- ones. */
 html {
 	scrollbar-color: var(--border) transparent;
+}
+
+.light {
+	scrollbar-color: #a1a1aa transparent;
 }
 
 *::-webkit-scrollbar {
@@ -166,25 +149,21 @@ html {
 	background-clip: content-box;
 }
 
+.light::-webkit-scrollbar-thumb,
+.light *::-webkit-scrollbar-thumb {
+	background: #a1a1aa;
+	background-clip: content-box;
+}
+
 *::-webkit-scrollbar-thumb:hover {
 	background: var(--accent);
 	background-clip: content-box;
 }
 
-/* WebKit needs the corner painted too, or it stays the default light square where a
-   horizontal and a vertical bar meet. */
 *::-webkit-scrollbar-corner {
 	background: transparent;
 }
 
-/**
- * Autofilled fields.
- *
- * The browser paints its own background on an autofilled input and will not be talked out of it
- * with `background-color`; the standard answer is a huge inset shadow, which is what these rules
- * do. The catch is that the shadow has to be `!important` to win — and that also wipes out the
- * *focus* ring, which is a box-shadow too. So the focused case states both shadows together.
- */
 input:-webkit-autofill,
 input:-webkit-autofill:hover,
 input:-webkit-autofill:active,
@@ -194,14 +173,11 @@ select:-webkit-autofill {
 	-webkit-box-shadow: 0 0 0 1000px var(--bg-secondary) inset !important;
 	box-shadow: 0 0 0 1000px var(--bg-secondary) inset !important;
 	-webkit-text-fill-color: var(--text) !important;
-	/* The UA background also paints under the border, so restate the border the theme wants
-	   instead of letting a light ring show through at the rounded corners. */
 	border-color: var(--border) !important;
 	caret-color: var(--text);
 	transition: background-color 100000s ease-in-out 0s;
 }
 
-/* Focused *and* autofilled: the fill, then the ordinary focus ring on top of it. */
 input:-webkit-autofill:focus,
 textarea:-webkit-autofill:focus,
 select:-webkit-autofill:focus {
@@ -225,7 +201,28 @@ textarea:autofill:focus {
 	border-color: var(--accent) !important;
 }
 
-/* Hidden from sight, still reachable by keyboard and screen readers. */
+.skip-link {
+	position: fixed;
+	top: 8px;
+	left: 8px;
+	z-index: 60;
+	padding: 10px 16px;
+	border-radius: 10px;
+	background: var(--accent);
+	color: #fff;
+	font-weight: 600;
+	text-decoration: none;
+	transform: translateY(-300%);
+}
+
+.skip-link:focus {
+	transform: none;
+}
+
+main:focus {
+	outline: none;
+}
+
 .visually-hidden {
 	position: absolute !important;
 	width: 1px;
@@ -238,11 +235,6 @@ textarea:autofill:focus {
 	border: 0;
 }
 
-/* ------------------------------------------------------------------ *
- * Header (src/includes/header_ui.php)
- * ------------------------------------------------------------------ */
-/* Positioned so the notification popover can anchor under it on phones (notifications.css),
-   and stacked above the page content it drops over. */
 header {
 	position: relative;
 	z-index: 50;
@@ -283,8 +275,16 @@ header {
 	font-weight: 700;
 }
 
-/* Items stretch to the 40px icon-button height, so the premium link and the language switch
-   line up with the buttons beside them. */
+.header-search {
+	margin: 0 8px 0 auto;
+}
+
+@media (max-width: 600px) {
+	.header-search {
+		margin-right: 0;
+	}
+}
+
 .header-actions {
 	display: flex;
 	gap: 8px;
@@ -316,29 +316,16 @@ header {
 	height: 18px;
 }
 
-.btn-icon.logged-in {
-	border-color: var(--accent);
-	color: var(--accent);
-}
-
-/* Theme toggle: the sun shows on the dark theme, the moon on the light one. */
-.sun {
-	display: block;
-}
-
-.moon {
+.theme-icon {
 	display: none;
 }
 
-.light .sun {
-	display: none;
-}
-
-.light .moon {
+[data-theme="light"] .theme-icon.is-light,
+[data-theme="dark"] .theme-icon.is-dark,
+[data-theme="auto"] .theme-icon.is-auto {
 	display: block;
 }
 
-/* Language switcher (Faza 4.3) */
 .lang-switch {
 	display: inline-flex;
 	gap: 2px;
@@ -367,10 +354,6 @@ header {
 	color: #fff;
 }
 
-/* Phones: the header row cannot hold the logo, up to four language links, the premium link,
-   the bell, the theme toggle and the account button. Rather than push the account button off
-   the screen (and widen the whole page with it), the actions drop onto their own row,
-   right-aligned, and wrap again if a narrow phone still cannot fit them. */
 @media (max-width: 600px) {
 	header {
 		flex-wrap: wrap;
@@ -383,8 +366,6 @@ header {
 		flex-wrap: wrap;
 		justify-content: flex-end;
 		min-width: 0;
-		/* With four finger-sized language links and the premium link the row needed 324px of
-		   the 320 a 360px phone has, and the account button wrapped onto a row of its own. */
 		gap: 6px;
 	}
 
@@ -393,7 +374,6 @@ header {
 	}
 }
 
-/* Bigger language links for fingers. */
 @media (pointer: coarse) {
 	.lang-switch .lang-opt {
 		display: inline-flex;
@@ -406,9 +386,27 @@ header {
 	}
 }
 
-/* ------------------------------------------------------------------ *
- * Buttons
- * ------------------------------------------------------------------ */
+@media (max-width: 350px) {
+	.header-actions {
+		gap: 4px;
+	}
+
+	.header-actions .btn-icon,
+	.header-actions .btn-premium {
+		width: 36px;
+		height: 36px;
+	}
+
+	.lang-switch {
+		gap: 0;
+	}
+
+	.lang-switch .lang-opt {
+		min-width: 26px;
+		padding: 0 3px;
+	}
+}
+
 .btn {
 	display: inline-flex;
 	align-items: center;
@@ -420,6 +418,7 @@ header {
 	color: var(--text);
 	font-size: 0.9rem;
 	font-weight: 500;
+	line-height: 1.25;
 	text-decoration: none;
 	cursor: pointer;
 	transition: border-color 0.2s;
@@ -432,12 +431,16 @@ header {
 
 .btn:hover {
 	border-color: var(--accent);
-	background-color: #6366f1b3;
+	background-color: color-mix(in srgb, var(--accent) 70%, transparent);
 }
 
-/* A red button keeps a red edge on hover instead of the accent border every .btn gets. */
-.btn.btn-danger:hover {
+.btn.btn-danger {
 	border-color: var(--danger);
+	color: var(--danger);
+}
+
+.btn.btn-danger:hover {
+	background: rgba(239, 68, 68, 0.12);
 }
 
 .btn svg {
@@ -456,7 +459,6 @@ header {
 	border-color: var(--accent-hover);
 }
 
-/* Premium link in the header (pt 9). After .btn: it is a .btn and overrides its colours. */
 .btn-premium {
 	display: inline-flex;
 	align-items: center;
@@ -464,7 +466,7 @@ header {
 	padding: 8px 14px;
 	font-size: 0.85rem;
 	border-color: var(--accent);
-	color: var(--accent);
+	color: var(--accent-text);
 }
 
 .btn-premium:hover {
@@ -473,7 +475,6 @@ header {
 }
 
 @media (max-width: 480px) {
-	/* Icon-only on phones; the link keeps its name in aria-label/title. */
 	.btn-premium {
 		width: 40px;
 		height: 40px;
@@ -489,24 +490,24 @@ header {
 	}
 }
 
-/* Focus ring: a designed accent ring instead of the browser's near-white default, and only
-   for keyboard navigation. */
 .btn:focus-visible,
 .btn-icon:focus-visible,
 .lang-opt:focus-visible,
-.action-btn:focus-visible {
-	outline: 2px solid var(--accent);
+.action-btn:focus-visible,
+.tab:focus-visible,
+.sub-tab:focus-visible,
+.scope-btn:focus-visible,
+.chip:focus-visible {
+	outline: 2px solid var(--accent-text);
 	outline-offset: 2px;
 	border-radius: 8px;
 }
 
-/* The other keyboard stops used to fall back to the browser's own ring (orange on some
-   systems): the logo, the premium teaser, checkboxes and radios, sortable table headers. */
 .logo:focus-visible,
 .premium-teaser:focus-visible,
 input[type="checkbox"]:focus-visible,
 input[type="radio"]:focus-visible {
-	outline: 2px solid var(--accent);
+	outline: 2px solid var(--accent-text);
 	outline-offset: 2px;
 }
 
@@ -514,20 +515,11 @@ input[type="radio"]:focus-visible {
 	border-radius: 12px;
 }
 
-/* Inside the cell: a table wrapper that scrolls would clip a ring drawn outside it. */
 th[tabindex]:focus-visible {
-	outline: 2px solid var(--accent);
+	outline: 2px solid var(--accent-text);
 	outline-offset: -2px;
 }
 
-/* ------------------------------------------------------------------ *
- * Toasts (FHUi.toast)
- * ------------------------------------------------------------------ */
-/* Each entry is a clone of the page's own toast element, so it arrives carrying
-   `position: fixed; bottom; left; transform` — all of which have to be neutralised here,
-   because inside the stack the container does the positioning and the items simply flow.
-   Newest sits at the bottom, nearest the corner it grew from. The width cap keeps a message
-   with a long file name inside the screen on phones. */
 .toast-stack {
 	position: fixed;
 	bottom: 24px;
@@ -537,25 +529,27 @@ th[tabindex]:focus-visible {
 	flex-direction: column;
 	align-items: center;
 	gap: 8px;
-	/* Explicit width: with left:50% the shrink-to-fit width would otherwise stop at half the
-	   screen and stack a message into a tall narrow column. */
 	width: max-content;
 	max-width: min(calc(100vw - 32px), 640px);
-	/* Above every dialog and backdrop (the collection page's member-password dialog sits at
-	   10020): a message about what happened in a dialog has to be readable over it. */
 	z-index: 20000;
 	pointer-events: none;
 }
 
-.toast-stack .toast-item {
-	position: static;
-	left: auto;
-	right: auto;
-	bottom: auto;
-	top: auto;
-	margin: 0;
+.toast-item {
+	--tone: var(--accent);
+	display: flex;
+	align-items: center;
+	gap: 10px;
 	max-width: 100%;
-	white-space: normal;
+	padding: 11px 18px;
+	background: var(--bg-card);
+	color: var(--text);
+	border: 1px solid color-mix(in srgb, var(--tone) 60%, var(--border));
+	border-radius: 12px;
+	box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+	font-size: 0.9rem;
+	font-weight: 500;
+	line-height: 1.4;
 	overflow-wrap: anywhere;
 	transform: translateY(8px);
 	opacity: 0;
@@ -563,31 +557,210 @@ th[tabindex]:focus-visible {
 	pointer-events: auto;
 }
 
-.toast-stack .toast-item.show {
-	transform: translateY(0);
+.light .toast-item {
+	box-shadow: 0 10px 30px rgba(0, 0, 0, 0.12);
+}
+
+.toast-item.show {
+	transform: none;
 	opacity: 1;
 }
 
-/* ------------------------------------------------------------------ *
- * Sign-in / account modal (src/includes/auth_modal.php, the panel's account modal)
- * ------------------------------------------------------------------ */
-.auth-modal {
+.toast-item.success {
+	--tone: var(--success);
+}
+
+.toast-item.error {
+	--tone: var(--danger);
+}
+
+.toast-icon {
+	flex: none;
+	font-size: 1.15em;
+	color: var(--tone);
+}
+
+.toast-action {
+	flex: none;
+}
+
+.toast-item.is-anchored {
+	position: fixed;
+	z-index: 20000;
+	max-width: min(calc(100vw - 10px), 420px);
+	padding: 6px 12px;
+	border-radius: 9px;
+	font-size: 0.84rem;
+	transform: none;
+	transition: opacity 0.2s ease;
+}
+
+.auth-modal,
+.captcha-overlay,
+.modal-bg {
 	position: fixed;
 	inset: 0;
-	background: rgba(0, 0, 0, 0.8);
-	backdrop-filter: blur(12px) saturate(120%);
-	-webkit-backdrop-filter: blur(12px) saturate(120%);
+	z-index: 1000;
 	display: none;
-	/* Raised toward the top on desktop (LinkedIn pattern); centred on phones below. */
 	align-items: flex-start;
 	justify-content: center;
 	overflow-y: auto;
 	padding: 6vh 16px 24px;
+	background: rgba(0, 0, 0, 0.8);
+	backdrop-filter: blur(12px) saturate(120%);
+	-webkit-backdrop-filter: blur(12px) saturate(120%);
+}
+
+.auth-modal {
 	z-index: 1001;
 }
 
-.auth-modal.show {
+.captcha-overlay {
+	z-index: 1300;
+}
+
+:is(.auth-modal, .captcha-overlay, .modal-bg).show {
 	display: flex;
+}
+
+@media (max-width: 600px) {
+	.auth-modal,
+	.captcha-overlay,
+	.modal-bg {
+		padding: 16px;
+	}
+
+	:is(.auth-modal, .captcha-overlay, .modal-bg) > * {
+		margin-block: auto;
+	}
+}
+
+.modal {
+	width: 100%;
+	max-width: 480px;
+	max-height: 90vh;
+	max-height: calc(94dvh - 24px);
+	overflow-y: auto;
+	background: var(--bg-card);
+	border: 1px solid var(--border);
+	border-radius: 16px;
+	box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
+}
+
+.show > .modal {
+	animation: modalPop 0.28s cubic-bezier(0.2, 0.7, 0.3, 1) both;
+}
+
+@keyframes modalPop {
+	from {
+		opacity: 0;
+		transform: translateY(14px) scale(0.97);
+	}
+
+	to {
+		opacity: 1;
+		transform: none;
+	}
+}
+
+.modal.modal-sm {
+	max-width: 420px;
+}
+
+.modal.modal-md {
+	max-width: 620px;
+}
+
+.modal.modal-lg {
+	max-width: 720px;
+}
+
+.modal.modal-doc {
+	max-width: min(1000px, 92vw);
+}
+
+.modal-header {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 16px;
+	padding: 20px 24px;
+	border-bottom: 1px solid var(--border);
+}
+
+.btn-icon.modal-close {
+	width: 28px;
+	height: 28px;
+	border: 0;
+	border-radius: 8px;
+	background: none;
+	color: var(--text-muted);
+}
+
+.btn-icon.modal-close:is(:hover, :focus-visible) {
+	background: color-mix(in srgb, var(--text) 10%, transparent);
+	color: var(--text);
+}
+
+@media (pointer: coarse) {
+	.btn-icon.modal-close {
+		width: 40px;
+		height: 40px;
+	}
+}
+
+.modal h3 {
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	margin: 0;
+	font-size: 1.1rem;
+}
+
+.modal-body {
+	padding: 24px;
+}
+
+.modal p {
+	margin-bottom: 20px;
+	color: var(--text-secondary);
+	font-size: 0.95rem;
+	line-height: 1.5;
+	overflow-wrap: anywhere;
+}
+
+.modal-btns {
+	display: flex;
+	flex-wrap: wrap;
+	justify-content: center;
+	gap: 12px;
+	margin-top: 24px;
+}
+
+.modal-body > .modal-btns:last-child,
+.modal-body > :is(form, div) > .modal-btns:last-child {
+	position: sticky;
+	bottom: 0;
+	z-index: 3;
+	margin: 8px -24px -24px;
+	padding: 16px 24px 24px;
+	background: linear-gradient(transparent, var(--bg-card) 14px);
+}
+
+@media (max-width: 600px) {
+	.modal-header {
+		padding: 16px 18px;
+	}
+
+	.modal-body {
+		padding: 18px;
+	}
+
+	.modal-body > .modal-btns:last-child,
+	.modal-body > :is(form, div) > .modal-btns:last-child {
+		margin: 6px -18px -18px;
+		padding: 16px 18px 18px;
+	}
 }
 
 .auth-box {
@@ -624,13 +797,14 @@ th[tabindex]:focus-visible {
 	color: var(--text);
 }
 
-.auth-box h3 {
+.auth-box :is(h1, h3) {
 	margin-bottom: 8px;
 	font-size: 1.3rem;
 	text-align: center;
 }
 
-.auth-box>p {
+.auth-box>p,
+#authGuest>p {
 	color: var(--text-secondary);
 	margin-bottom: 24px;
 	font-size: 0.9rem;
@@ -666,6 +840,7 @@ th[tabindex]:focus-visible {
 	border-color: var(--text-muted);
 }
 
+.auth-panel:not(:has(> .auth-form.active)),
 .auth-form {
 	display: none;
 }
@@ -715,7 +890,6 @@ th[tabindex]:focus-visible {
 	border-color: var(--success);
 }
 
-/* Password strength meter + requirement checklist (sign-up, reset, panel forms). */
 .pwd-meter {
 	height: 4px;
 	background: var(--border);
@@ -761,7 +935,6 @@ th[tabindex]:focus-visible {
 	content: '\2713';
 }
 
-/* Live "available / taken / checking" hint under a field. */
 .field-status {
 	font-size: 0.8rem;
 	font-weight: 500;
@@ -787,7 +960,7 @@ th[tabindex]:focus-visible {
 }
 
 .field-status.status-load {
-	color: var(--accent);
+	color: var(--accent-text);
 }
 
 .auth-submit {
@@ -826,8 +999,6 @@ th[tabindex]:focus-visible {
 	display: none;
 }
 
-/* The close button sits in the box's top-right corner, exactly where a message shown at the
-   top of the box ends; keep both edges clear of it so the text stays centred. */
 .auth-close ~ .auth-message {
 	margin-left: 28px;
 	margin-right: 28px;
@@ -850,10 +1021,16 @@ th[tabindex]:focus-visible {
 	border: 1px solid rgba(34, 197, 94, 0.2);
 }
 
-.auth-message.fade-out {
-	animation: fadeOut 0.5s forwards;
-	/* Ensure content doesn't spill during the height collapse. */
-	overflow: hidden;
+.auth-message.info {
+	background: color-mix(in srgb, var(--accent) 10%, transparent);
+	color: var(--text);
+	border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.auth-message.warning {
+	background: color-mix(in srgb, var(--warning) 10%, transparent);
+	color: var(--text);
+	border: 1px solid color-mix(in srgb, var(--warning) 45%, transparent);
 }
 
 .auth-user {
@@ -864,7 +1041,7 @@ th[tabindex]:focus-visible {
 	background: var(--bg-hover);
 	border-radius: 12px;
 	margin-bottom: 20px;
-	border: 1px solid rgba(255, 255, 255, 0.1);
+	border: 1px solid var(--border);
 }
 
 .auth-user-icon {
@@ -939,21 +1116,6 @@ th[tabindex]:focus-visible {
 	margin-bottom: 1vh;
 }
 
-#authGuest,
-#authUser {
-	transition: opacity 0.3s ease, transform 0.3s ease;
-}
-
-#authGuest.fade-out {
-	opacity: 0;
-	transform: translateY(-10px);
-	pointer-events: none;
-}
-
-#authUser.fade-in {
-	animation: slideUp 0.4s ease;
-}
-
 .session-info {
 	font-size: 0.75rem;
 	color: var(--text-muted);
@@ -962,10 +1124,9 @@ th[tabindex]:focus-visible {
 }
 
 .session-info span {
-	color: var(--accent);
+	color: var(--accent-text);
 }
 
-/* Account stats in the modal. */
 .user-stats-grid {
 	display: flex;
 	gap: 12px;
@@ -1007,22 +1168,21 @@ th[tabindex]:focus-visible {
 .user-stat-card strong {
 	display: block;
 	font-size: 1.1rem;
-	color: var(--accent);
+	color: var(--accent-text);
 	margin-bottom: 4px;
 }
 
-/* "Resend activation e-mail" block under a refused sign-in. */
 .resend-activation-container {
 	margin-top: 16px;
 	padding-top: 16px;
-	border-top: 1px solid rgba(255, 255, 255, 0.1);
+	border-top: 1px solid var(--border);
 	text-align: center;
 	width: 100%;
 }
 
 .btn-resend {
 	background: transparent;
-	border: 1px solid #32323b;
+	border: 1px solid var(--border);
 	color: var(--text);
 	padding: 8px 16px;
 	border-radius: 6px;
@@ -1036,8 +1196,8 @@ th[tabindex]:focus-visible {
 }
 
 .btn-resend:hover {
-	background: rgba(255, 255, 255, 0.05);
-	border-color: var(--text-muted, #666);
+	background: var(--bg-hover);
+	border-color: var(--text-muted);
 }
 
 .resend-confirm-prompt {
@@ -1061,8 +1221,6 @@ th[tabindex]:focus-visible {
 	color: var(--success);
 }
 
-/* Captcha / password / QR overlays on the public pages (.captcha-overlay on the upload page,
-   .captcha-modal on download and collection pages) share the box itself. */
 .captcha-box {
 	background: var(--bg-card);
 	border: 1px solid var(--border);
@@ -1081,7 +1239,6 @@ th[tabindex]:focus-visible {
 	color: var(--text-secondary);
 	margin-bottom: 24px;
 	font-size: 0.9rem;
-	/* Long file names (underscores aren't break points) must wrap inside the modal. */
 	overflow-wrap: anywhere;
 }
 
@@ -1091,38 +1248,84 @@ th[tabindex]:focus-visible {
 	margin-bottom: 16px;
 }
 
-.captcha-error {
-	color: var(--danger);
-	font-size: 0.85rem;
-	margin-top: 12px;
-	display: none;
+.captcha-widget:empty {
+	margin: 0;
 }
 
-.captcha-loading {
+.captcha-note {
 	color: var(--text-secondary);
+	font-size: 0.88rem;
+	line-height: 1.5;
+	text-align: center;
+}
+
+.captcha-note.is-error {
+	color: var(--danger);
+}
+
+.captcha-note .btn {
+	display: flex;
+	margin: 12px auto 0;
+}
+
+.qr-actions,
+.captcha-actions {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 8px;
+	justify-content: center;
+	margin-top: 18px;
+}
+
+.qr-actions .btn,
+.captcha-actions .btn {
+	padding: 9px 16px;
 	font-size: 0.85rem;
 }
 
-/* Phones: a centred dialog. Centring with auto margins instead of align-items:center keeps
-   the top of a dialog taller than the screen (keyboard open) reachable by scrolling — a
-   centred flex item overflows upwards, past the scroll origin. */
+.qr-holder {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	background: #fff;
+	border-radius: 16px;
+	padding: 16px;
+	margin: 0 auto 12px;
+	width: fit-content;
+	box-shadow: 0 10px 30px -10px rgba(0, 0, 0, 0.5);
+}
+
+.qr-holder img {
+	display: block;
+	border-radius: 4px;
+}
+
+.qr-link {
+	font-size: 0.8rem;
+	color: var(--text-muted);
+	word-break: break-all;
+	max-width: 360px;
+	margin: 0 auto;
+}
+
 @media (max-width: 600px) {
-	.auth-modal {
-		padding: 16px;
+	.captcha-box {
+		padding: 26px 16px;
 	}
+}
 
-	.auth-modal > * {
-		margin-block: auto;
+@media (max-width: 370px) {
+	.captcha-widget {
+		zoom: 0.82;
 	}
+}
 
+@media (max-width: 600px) {
 	.auth-box {
 		padding: 24px;
 	}
 }
 
-/* ------------------------------------------------------------------ *
- * Shared keyframes
- * ------------------------------------------------------------------ */
 @keyframes fadeIn {
 	from {
 		opacity: 0;
@@ -1135,40 +1338,6 @@ th[tabindex]:focus-visible {
 	}
 }
 
-@keyframes slideUp {
-	from {
-		opacity: 0;
-		transform: translateY(15px);
-	}
-
-	to {
-		opacity: 1;
-		transform: translateY(0);
-	}
-}
-
-/* Collapses a dismissed message so the content below closes the gap. */
-@keyframes fadeOut {
-	from {
-		opacity: 1;
-		transform: translateY(0);
-		max-height: 100px;
-		margin-bottom: 16px;
-		padding: 12px;
-		border-width: 1px;
-	}
-
-	to {
-		opacity: 0;
-		transform: translateY(10px);
-		max-height: 0;
-		margin-bottom: 0;
-		padding: 0;
-		border-width: 0;
-	}
-}
-
-/* Respect users who prefer reduced motion. */
 @media (prefers-reduced-motion: reduce) {
 	*,
 	*::before,
@@ -1179,3 +1348,28 @@ th[tabindex]:focus-visible {
 		scroll-behavior: auto !important;
 	}
 }
+
+.consent-note {
+	margin: 12px 0;
+	color: var(--text-muted);
+	font-size: 0.8rem;
+	text-align: center;
+}
+
+.consent-note a {
+	color: var(--text-secondary);
+	text-underline-offset: 3px;
+}
+
+.md-body h2, .md-body h3, .md-body h4 { margin: 18px 0 8px; }
+.md-body p { margin: 0 0 10px; }
+.md-body ul, .md-body ol { margin: 0 0 10px; padding-left: 22px; }
+.md-body li { margin-bottom: 4px; }
+.md-body code {
+	background: var(--bg-secondary);
+	border-radius: 4px;
+	padding: 1px 5px;
+	font-size: 0.88em;
+}
+.md-body a { color: var(--accent-text); }
+.md-body hr { border: 0; border-top: 1px solid var(--border); margin: 16px 0; }

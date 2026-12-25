@@ -2,15 +2,7 @@
 
 declare(strict_types=1);
 
-/**
- * Normalize and validate the public base URL used by TryHackX Files.
- *
- * The result contains a scheme, an ASCII host, an optional non-default port and an optional
- * deployment path. Query strings, fragments, credentials and ambiguous path forms are refused
- * because this value is also the trust anchor for password-reset and activation links.
- *
- * @throws InvalidArgumentException
- */
+/** @throws InvalidArgumentException */
 function filehostNormalizeCanonicalUrl(string $url): string
 {
 	$url = trim($url);
@@ -74,11 +66,7 @@ function filehostNormalizeCanonicalUrl(string $url): string
 	return $scheme . '://' . $displayHost . ($port !== null ? ':' . $port : '') . $path;
 }
 
-/**
- * Return only the normalized origin (scheme + host + optional non-default port).
- *
- * @throws InvalidArgumentException
- */
+/** @throws InvalidArgumentException */
 function filehostCanonicalOrigin(string $url): string
 {
 	$normalized = filehostNormalizeCanonicalUrl($url);
@@ -92,9 +80,6 @@ function filehostCanonicalOrigin(string $url): string
 	return strtolower((string) $parts['scheme']) . '://' . $displayHost . $port;
 }
 
-/**
- * Normalize a browser Origin/Referer value to its origin, or return null when it is invalid.
- */
 function filehostOriginOrNull(string $url): ?string
 {
 	$url = trim($url);
@@ -122,11 +107,7 @@ function filehostOriginOrNull(string $url): ?string
 	}
 }
 
-/**
- * Build and validate the origin of the current HTTP request.
- *
- * @throws InvalidArgumentException
- */
+/** @throws InvalidArgumentException */
 function filehostRequestOrigin(bool $secure, string $hostHeader): string
 {
 	if ($hostHeader === '' || strlen($hostHeader) > 255
@@ -137,10 +118,6 @@ function filehostRequestOrigin(bool $secure, string $hostHeader): string
 	return filehostCanonicalOrigin(($secure ? 'https://' : 'http://') . $hostHeader);
 }
 
-/**
- * Compare scheme, hostname and normalized port. The canonical deployment path is intentionally
- * not part of an HTTP origin.
- */
 function filehostRequestMatchesCanonicalOrigin(bool $secure, string $hostHeader, string $canonicalUrl): bool
 {
 	try {

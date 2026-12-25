@@ -1,22 +1,3 @@
-/**
- * Shared API client (Faza 5 · #3).
- *
- * One place to call `api.php?action=…`: builds the URL, performs the request, and
- * returns the parsed JSON. CSRF is handled globally by csrf_head.php (it patches
- * window.fetch to attach X-CSRF-Token to same-origin writes), so this layer stays
- * focused on URL building + JSON/error handling. Load after csrf_head (which sets
- * window.API_BASE) and before the page script.
- *
- * Usage:
- *   const data = await FHApi.get('info', { id });          // GET  ?action=info&id=…
- *   const data = await FHApi.post('user_login', { … });    // POST JSON body
- *   const data = await FHApi.postForm('delete', formData); // POST multipart/form-data
- *   const url  = FHApi.url('download', { token });          // just the URL string
- *
- * Each call resolves to the parsed response object (success and error alike, since
- * the API returns JSON for both). Network failures and non-JSON responses reject —
- * callers keep their own try/catch, exactly as before.
- */
 (function () {
 	'use strict';
 
@@ -40,7 +21,6 @@
 	}
 
 	async function parse(res) {
-		// The API returns JSON for success and error alike; parse regardless of status.
 		var text = await res.text();
 		if (text === '') {
 			return {};
@@ -57,6 +37,10 @@
 		return fetch(buildUrl(action, params), init).then(parse);
 	}
 
+	function poll(action, params) {
+		return get(action, params, { headers: { 'X-FH-Poll': '1' } });
+	}
+
 	function post(action, body, opts) {
 		var init = Object.assign({
 			method: 'POST',
@@ -71,11 +55,12 @@
 		return fetch(buildUrl(action), init).then(parse);
 	}
 
-	/**
-	 * Perform a browser navigation with POST. Used for provider checkouts: normal fetch()
-	 * follows the redirect in the background, whereas a form hands the browser to the provider.
-	 */
+	var leaving = false;
+
 	function navigatePost(action, params) {
+		if (leaving) return false;
+		leaving = true;
+		window.addEventListener('pageshow', function () { leaving = false; }, { once: true });
 		var form = document.createElement('form');
 		form.method = 'POST';
 		form.action = buildUrl(action, params);
@@ -100,13 +85,27 @@
 		form.appendChild(key);
 		document.body.appendChild(form);
 		form.submit();
+		return true;
+	}
+
+	async function signOut() {
+		var uploads = window.FHUploadSession;
+		var data = await window.FHApi.post('user_logout', { upload_token: uploads ? uploads.current() : '' });
+		var left = Boolean(data && (data.success || data.code === 'signed_out'));
+		if (left) {
+			if (uploads) uploads.clear();
+			if (window.FHSession) window.FHSession.setUser(0);
+		}
+		return { left: left, error: (data && data.error) || '' };
 	}
 
 	window.FHApi = {
 		get: get,
+		poll: poll,
 		post: post,
 		postForm: postForm,
 		navigatePost: navigatePost,
+		signOut: signOut,
 		url: buildUrl,
 		base: base
 	};

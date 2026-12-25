@@ -1,10 +1,5 @@
 <?php
 
-/**
- * UserRepository: registration, login, password/availability checks, admin edit, TOTP, delete.
- * Registration runs in the default 'auto' activation mode (no settings row → account active,
- * no email sent), so these stay DB-only.
- */
 require_once PROJECT_ROOT . '/src/includes/Totp.php';
 
 final class UserRepositoryTest extends RepoTestCase
@@ -73,18 +68,18 @@ final class UserRepositoryTest extends RepoTestCase
 
 	public function testRegisterValidatesInput(): void
 	{
-		$this->assertFalse($this->register('al', 'x@y.pl')['success']);            // username too short
-		$this->assertFalse($this->register(str_repeat('a', 33), 'x@y.pl')['success']); // username too long
-		$this->assertFalse($this->register('validname', 'not-an-email')['success']); // bad email
-		$this->assertFalse($this->register('validname', 'v@e.pl', 'short')['success']); // weak password
+		$this->assertFalse($this->register('al', 'x@y.pl')['success']);
+		$this->assertFalse($this->register(str_repeat('a', 33), 'x@y.pl')['success']);
+		$this->assertFalse($this->register('validname', 'not-an-email')['success']);
+		$this->assertFalse($this->register('validname', 'v@e.pl', 'short')['success']);
 		$this->assertFalse($this->register('validname', 'v@e.pl', str_repeat('A', 1025))['success']);
 	}
 
 	public function testDuplicateRegistrationRejected(): void
 	{
 		$this->assertTrue($this->register()['success']);
-		$this->assertFalse($this->register('alice', 'other@example.pl')['success']); // username taken
-		$this->assertFalse($this->register('alice2', 'alice@example.pl')['success']); // email taken
+		$this->assertFalse($this->register('alice', 'other@example.pl')['success']);
+		$this->assertFalse($this->register('alice2', 'alice@example.pl')['success']);
 	}
 
 	public function testDuplicateBootstrapAdminUsesTypedDomainException(): void
@@ -126,9 +121,9 @@ final class UserRepositoryTest extends RepoTestCase
 		$before = $this->authVersion($uid);
 
 		$this->assertTrue(Database::adminUpdateUser($uid, ['role' => 'moderator'])['success']);
-		$this->assertSame('moderator', Database::getUserForAdmin($uid)['role']);
+		$this->assertSame('moderator', UserRepository::getForAdmin($uid)['role']);
 		$this->assertSame($before + 1, $this->authVersion($uid));
-		$this->assertFalse(Database::adminUpdateUser($uid, ['role' => 'wizard'])['success']); // invalid role
+		$this->assertFalse(Database::adminUpdateUser($uid, ['role' => 'wizard'])['success']);
 	}
 
 	public function testModeratorSystemGroupIsAutomaticAndClearedWithRole(): void
@@ -142,7 +137,6 @@ final class UserRepositoryTest extends RepoTestCase
 		$moderator = GroupRepository::getBySlug('moderator');
 		$this->assertNotNull($moderator);
 
-		// Legacy/client-supplied profile ids cannot substitute the role-bound system group.
 		$assigned = Database::adminUpdateUser($uid, [
 			'role' => 'moderator',
 			'staff_group_id' => (int) $unrelated['id'],
@@ -150,10 +144,10 @@ final class UserRepositoryTest extends RepoTestCase
 		$this->assertTrue($assigned['success']);
 		$this->assertSame(
 			(int) $moderator['id'],
-			(int) Database::getUserForAdmin($uid)['staff_group_id']
+			(int) UserRepository::getForAdmin($uid)['staff_group_id']
 		);
 		$this->assertTrue(Database::setUserGroup($uid, (int) $unrelated['id']));
-		$listed = Database::getAllUsers(1, 50);
+		$listed = UserRepository::all(1, 50);
 		$row = array_values(array_filter(
 			$listed['users'],
 			fn(array $candidate): bool => (int) $candidate['id'] === $uid
@@ -166,15 +160,14 @@ final class UserRepositoryTest extends RepoTestCase
 		$this->assertSame($moderator['name'], $row['staff_group_name']);
 
 		$this->assertTrue(Database::adminUpdateUser($uid, ['role' => 'user'])['success']);
-		$this->assertSame('user', Database::getUserForAdmin($uid)['role']);
-		$this->assertNull(Database::getUserForAdmin($uid)['staff_group_id']);
+		$this->assertSame('user', UserRepository::getForAdmin($uid)['role']);
+		$this->assertNull(UserRepository::getForAdmin($uid)['staff_group_id']);
 		$this->assertSame(
 			(int) $unrelated['id'],
 			(int) Database::getUserGroup($uid)['id']
 		);
 	}
 
-	/** The Users tab's search: names and e-mails taken literally, addresses matched exactly. */
 	public function testAdminListSearchesNamesEmailsAndAddresses(): void
 	{
 		$this->truncate('files');
@@ -204,6 +197,14 @@ final class UserRepositoryTest extends RepoTestCase
 		$this->assertSame(['bob_smith'], $names(UserRepository::all(1, 20, 'created_at', 'desc', [], '203.0.113.9')), 'registered from the address');
 		$this->assertSame(['carol'], $names(UserRepository::all(1, 20, 'created_at', 'desc', [], '2001:db8::7')), 'uploaded from the address');
 		$this->assertSame(3, UserRepository::all(1, 20, 'created_at', 'desc', [], '   ')['total'], 'a blank search lists everyone');
+
+		$pdo->prepare("UPDATE `" . Database::table('users') . "` SET `registered_ip` = '2001:db8:77:1::/64' WHERE `id` = ?")
+			->execute([$id('alice')]);
+		$this->insertFile('searchfile0002', $id('carol'), ['uploaded_ip' => '2001:db8:77:1:aaaa::5']);
+		foreach (['2001:db8:77:1:aaaa::5', '2001:db8:77:1:bbbb::9', '2001:db8:77:1::/64'] as $address) {
+			$this->assertSame(['alice', 'carol'], $names(UserRepository::all(1, 20, 'created_at', 'desc', [], $address)), $address);
+		}
+		$this->assertSame([], $names(UserRepository::all(1, 20, 'created_at', 'desc', [], '2001:db8:77:2::5')), 'the neighbouring network');
 	}
 
 	public function testDeactivationRevokesCredentialsAndAdvancesSessionVersion(): void
@@ -216,7 +217,7 @@ final class UserRepositoryTest extends RepoTestCase
 		$this->assertTrue(Database::updateUserStatus($uid, 0));
 		$this->assertSame($before + 1, $this->authVersion($uid));
 		$this->assertSame(0, (int) Database::getUserById($uid)['is_active']);
-		$this->assertNull(Database::resolveApiKey('key-' . $uid));
+		$this->assertNull(ApiKeyRepository::resolve('key-' . $uid));
 	}
 
 	public function testLastActiveAdministratorCannotBeDeactivatedOrDemoted(): void
@@ -230,8 +231,8 @@ final class UserRepositoryTest extends RepoTestCase
 
 		$this->assertFalse(Database::updateUserStatus($uid, 0));
 		$this->assertFalse(Database::adminUpdateUser($uid, ['role' => 'moderator'])['success']);
-		$this->assertSame('admin', Database::getUserForAdmin($uid)['role']);
-		$this->assertSame(1, (int) Database::getUserForAdmin($uid)['is_active']);
+		$this->assertSame('admin', UserRepository::getForAdmin($uid)['role']);
+		$this->assertSame(1, (int) UserRepository::getForAdmin($uid)['is_active']);
 	}
 
 	public function testInstallOwnerRemainsActiveAdminEvenWhenAnotherAdminExists(): void
@@ -247,8 +248,8 @@ final class UserRepositoryTest extends RepoTestCase
 		$this->assertFalse(Database::updateUserStatus($ownerId, 0));
 		$demotion = Database::adminUpdateUser($ownerId, ['role' => 'moderator']);
 		$this->assertFalse($demotion['success']);
-		$this->assertSame('admin', Database::getUserForAdmin($ownerId)['role']);
-		$this->assertSame(1, (int) Database::getUserForAdmin($ownerId)['is_active']);
+		$this->assertSame('admin', UserRepository::getForAdmin($ownerId)['role']);
+		$this->assertSame(1, (int) UserRepository::getForAdmin($ownerId)['is_active']);
 	}
 
 	public function testTotpLifecycle(): void
@@ -271,7 +272,7 @@ final class UserRepositoryTest extends RepoTestCase
 		$this->assertTrue(Database::setTotpEnabled($uid, true));
 		$this->assertTrue(Database::getTotpState($uid)['enabled']);
 
-		Database::setTotpEnabled($uid, false); // disabling also clears the secret
+		Database::setTotpEnabled($uid, false);
 		$this->assertNull(Database::getTotpState($uid)['secret']);
 	}
 
@@ -293,11 +294,6 @@ final class UserRepositoryTest extends RepoTestCase
 		$this->assertSame(0, Database::countRecoveryCodes($uid));
 	}
 
-	/**
-	 * 2FA fails closed: an account with 2FA on whose secret cannot be read (key changed, data
-	 * damaged) is reported as "enabled, unavailable" — never as "disabled", which used to let
-	 * it sign in with the password alone.
-	 */
 	public function testUnreadableTotpSecretKeepsTwoFactorEnabled(): void
 	{
 		$this->register();
@@ -305,7 +301,6 @@ final class UserRepositoryTest extends RepoTestCase
 		$this->assertTrue(Database::setTotpSecret($uid, 'JBSWY3DPEHPK3PXP'));
 		$this->assertTrue(Database::setTotpEnabled($uid, true));
 
-		// Ciphertext that no key opens: what a changed APP_SECRET_KEY looks like.
 		Database::getInstance()->prepare(
 			"UPDATE `" . Database::table('users') . "` SET `totp_secret` = ? WHERE `id` = ?"
 		)->execute(['enc:v1:' . base64_encode(random_bytes(48)), $uid]);
@@ -315,7 +310,6 @@ final class UserRepositoryTest extends RepoTestCase
 		$this->assertTrue($state['unavailable']);
 		$this->assertNull($state['secret']);
 
-		// A pending (not yet enabled) setup with an unreadable secret just starts over.
 		Database::getInstance()->prepare(
 			"UPDATE `" . Database::table('users') . "` SET `totp_enabled` = 0 WHERE `id` = ?"
 		)->execute([$uid]);
@@ -324,7 +318,6 @@ final class UserRepositoryTest extends RepoTestCase
 		$this->assertNull($pending['secret']);
 	}
 
-	/** An accepted authenticator code cannot be used again within its drift window. */
 	public function testTotpTimeStepIsAcceptedOnlyOnce(): void
 	{
 		$this->register();
@@ -337,19 +330,14 @@ final class UserRepositoryTest extends RepoTestCase
 		$this->assertSame($step, Totp::match($secret, $code, 1, $now + Totp::PERIOD), 'drift still matches');
 		$this->assertNull(Totp::match($secret, '12345', 1, $now), 'five digits is not a code');
 
-		$this->assertTrue(UserRepository::claimTotpCounter($uid, $step));
-		$this->assertFalse(UserRepository::claimTotpCounter($uid, $step), 'replay of the same step');
-		$this->assertFalse(UserRepository::claimTotpCounter($uid, $step - 1), 'or an older one');
-		$this->assertTrue(UserRepository::claimTotpCounter($uid, $step + 1));
+		$this->assertTrue(TotpRepository::claimTotpCounter($uid, $step));
+		$this->assertFalse(TotpRepository::claimTotpCounter($uid, $step), 'replay of the same step');
+		$this->assertFalse(TotpRepository::claimTotpCounter($uid, $step - 1), 'or an older one');
+		$this->assertTrue(TotpRepository::claimTotpCounter($uid, $step + 1));
 		$this->assertTrue(RecoveryCodeRepository::looksLikeCode('7kfd-q2wm'));
 		$this->assertFalse(RecoveryCodeRepository::looksLikeCode('123456'));
 	}
 
-	/**
-	 * Setting an administrator's password is taking that administrator over. Only the install
-	 * owner may do it to another admin, nobody may do it to the owner, and anyone setting a
-	 * password for someone is held to the full password policy.
-	 */
 	public function testOnlyTheOwnerMaySetAnotherAdministratorsPassword(): void
 	{
 		$this->assertTrue(Database::createAdmin('owner', 'OwnerPass1!', 'owner@example.pl')['success']);
@@ -386,7 +374,7 @@ final class UserRepositoryTest extends RepoTestCase
 		$this->assertSame(0, UserRepository::idForUsername('nobody-here'));
 
 		$this->truncate('blacklists');
-		$this->assertTrue(Database::addToBlacklist('email', 'banned@example.pl', null, 'test'));
+		$this->assertTrue(BanRepository::add('email', 'banned@example.pl', null, 'test'));
 		$change = Database::requestEmailChange($uid, 'banned@example.pl');
 		$this->assertFalse($change['success']);
 		$this->assertSame('api.email_blocked', $change['error']);
@@ -395,14 +383,27 @@ final class UserRepositoryTest extends RepoTestCase
 
 	public function testDeleteUser(): void
 	{
-		// id 1 is the protected primary admin slot, so register a filler first (TRUNCATE in
-		// setUp resets AUTO_INCREMENT to 1) and delete the second account.
 		$this->register('primary', 'primary@example.pl');
 		$this->register();
 		$uid = (int) Database::getUserByEmailOrUsername('alice')['id'];
 		$this->assertGreaterThan(1, $uid);
 		$this->assertTrue(Database::deleteUser($uid));
 		$this->assertNull(Database::getUserById($uid));
-		$this->assertFalse(Database::deleteUser(1)); // primary admin is protected
+		$this->assertFalse(Database::deleteUser(1));
+	}
+
+	public function testOnlyTheOwnerDecidesAboutOtherAdministrators(): void
+	{
+		$owner = self::makeUser(['username' => 'owner', 'role' => 'admin']);
+		$second = self::makeUser(['username' => 'second', 'role' => 'admin']);
+		$third = self::makeUser(['username' => 'third', 'role' => 'admin']);
+
+		$refused = Database::adminUpdateUser($third, ['role' => 'user'], $second);
+		$this->assertFalse($refused['success']);
+		$this->assertSame('api.admin_role_owner_only', $refused['error']);
+		$this->assertSame('admin', Database::getUserById($third)['role']);
+
+		$this->assertTrue(Database::adminUpdateUser($third, ['role' => 'user'], $owner)['success']);
+		$this->assertTrue(Database::adminUpdateUser($second, ['role' => 'user'], $second)['success'], 'their own role');
 	}
 }

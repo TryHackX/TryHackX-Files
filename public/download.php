@@ -1,94 +1,81 @@
 <?php
-// Only the translation keys this page's scripts use are inlined for the browser (see Lang::forBrowser).
+
 $i18nScope = 'public';
 require_once __DIR__ . '/../src/config.php';
-require_once __DIR__ . '/../src/includes/FileManager.php';
+require_once __DIR__ . '/../src/includes/FileStreamer.php';
+require_once __DIR__ . '/../src/includes/DownloadRefusal.php';
+require_once __DIR__ . '/../src/includes/FilePasswords.php';
 require_once __DIR__ . '/../src/includes/Database.php';
 require_once __DIR__ . '/../src/includes/file_icons.php';
 require_once __DIR__ . '/../src/includes/AdRenderer.php';
 
-// During maintenance nothing on this page works (no download token is issued), so it shows
-// the maintenance notice like every other page.
 MaintenanceMode::guardPage();
+IpBan::guardPage();
 
-$currentUser = null;
-if (isset($_SESSION['user_id'])) {
-	$currentUser = [
-		'id' => $_SESSION['user_id'],
-		'username' => $_SESSION['user_name'] ?? __('error.user_fallback'),
-		'is_admin' => $_SESSION['is_admin'] ?? false
-	];
-}
+$currentUser = PublicPage::viewer();
 
 $appUrl = APP_URL;
 $fileId = is_string($_GET['id'] ?? null) ? $_GET['id'] : '';
 $file = null;
 $error = null;
 $fileGone = false;
+$fileAway = false;
 $isProtected = false;
+$shownName = '';
 $previewPolicy = ['allowed' => false, 'reason' => ''];
-
-$recaptchaEnabled = Database::isRecaptchaEnabled();
-$recaptchaOnReport = $recaptchaEnabled ? Database::getSetting('recaptcha_on_report', '0') : '0';
-$recaptchaSiteKey = $recaptchaEnabled ? CaptchaService::siteKey() : '';
-$captchaProvider = CaptchaService::provider();
-$recaptchaReportRequired = false; // Recomputed below when the file exists.
 
 if (empty($fileId)) {
 	$error = __('download.err_missing_id');
 } elseif (!preg_match('/^[a-zA-Z0-9]+$/', $fileId)) {
 	$error = __('download.err_bad_id');
 } else {
-	$file = FileManager::getFile($fileId);
-	$closedReason = $file ? FileManager::linkClosedReason(Database::getFileSharingState($fileId)) : null;
+	$file = FileAccess::getFile($fileId);
+	$closedReason = $file ? FileAccess::linkClosedReason(Database::getFileSharingState($fileId)) : null;
 	if (!$file) {
-		$error = __('download.err_gone');
+		$fileAway = !empty(Database::getFileSharingState($fileId)['found']);
+		$error = __($fileAway ? 'download.err_unavailable' : 'download.err_gone');
+		if ($fileAway) {
+			error_log("File {$fileId} is in the database, but its data is not in " . UPLOADS_DIR);
+		}
 	} elseif ($closedReason !== null) {
-		// The link expired, its one use is spent or its download cap is reached: the upload
-		// server refuses the bytes, so the page says which instead of offering a button that
-		// could only fail.
-		$error = __([
-			'expired' => 'download.err_expired',
-			'used' => 'download.err_used',
-			'limit' => 'download.err_limit',
-		][$closedReason]);
+		$error = __(FileAccess::CLOSED_LINK_TEXTS[$closedReason]);
 		$fileGone = true;
 		$file = null;
 	} else {
-		// Names are stored exactly as uploaded (the sidecar decodes the header once); decoding
-		// again turned `C++ notes.pdf` into `C   notes.pdf`.
-		$isProtected = Database::fileIsProtected($fileId);
-		// Whether the whole file may be streamed inline here; see FileManager::previewPolicy().
-		$previewPolicy = FileManager::previewPolicy(
+		$passwordHash = FileRepository::passwordHash($fileId);
+		$isProtected = $passwordHash !== '';
+		$nameHidden = $isProtected && FilePasswords::namesHidden() && !FilePasswords::previewGranted($fileId, $passwordHash);
+		$shownName = $nameHidden ? __('download.protected_name') : (string) $file['name'];
+		$previewPolicy = FileAccess::previewPolicy(
 			$file,
 			isset($_SESSION['user_id']) ? (int) $_SESSION['user_id'] : null,
 			getClientIP()
 		);
 	}
 }
-// A dead link answers like one, so link checkers, caches and search engines drop it instead of
-// keeping the error page as a live document: 410 for a link that expired or was used up (it will
-// not come back), 404 for an id that is missing, malformed or unknown. A deleted file cannot be
-// told apart from one that never existed (nothing is kept of it), so it is a 404.
-$robotsNoindex = $error !== null;
+$robotsNoindex = $error !== null || $isProtected || !SiteOptions::on('search_engines');
 if ($error !== null) {
-	http_response_code($fileGone ? 410 : 404);
+	http_response_code($fileAway ? 503 : ($fileGone ? 410 : 404));
+	if ($fileAway) {
+		header('Retry-After: 600');
+	}
 }
 ?>
-<?php
-$theme = $_COOKIE['theme'] ?? 'dark';
-?>
 <!DOCTYPE html>
-<html lang="<?= Lang::current() ?>">
+<html lang="<?= Lang::current() ?>"<?= Theme::attributes() ?>>
 
 <head>
 	<?php require_once __DIR__ . '/../src/includes/head_meta.php'; ?>
+	<?php if ($file): ?>
+		<link rel="canonical" href="<?= htmlspecialchars(ShareLinks::file($fileId), ENT_QUOTES, 'UTF-8') ?>">
+		<?= ShareLinks::fileCard($fileId, $file, Database::getFileSharingState($fileId)) ?>
+	<?php endif; ?>
 	<?php require_once __DIR__ . '/../src/includes/csrf_head.php'; ?>
 	<?php require_once __DIR__ . '/../src/includes/i18n_head.php'; ?>
 	<script src="<?= $appUrl ?>/assets/js/api.js?v=<?= APP_VERSION ?>"></script>
 	<script src="<?= $appUrl ?>/assets/js/ui.js?v=<?= APP_VERSION ?>"></script>
 	<script src="<?= $appUrl ?>/assets/js/notifications.js?v=<?= APP_VERSION ?>" defer></script>
-	<title><?= $file ? htmlspecialchars($file['name']) : _h('common.error') ?> - <?= htmlspecialchars(APP_NAME, ENT_QUOTES, 'UTF-8') ?></title>
+	<title><?= $file ? htmlspecialchars($shownName) : _h('common.error') ?> - <?= htmlspecialchars(APP_NAME, ENT_QUOTES, 'UTF-8') ?></title>
 	<link rel="stylesheet" href="<?= $appUrl ?>/assets/css/base.css?v=<?= APP_VERSION ?>">
 	<link rel="stylesheet" href="<?= $appUrl ?>/assets/css/download.css?v=<?= APP_VERSION ?>">
 	<link rel="stylesheet" href="<?= $appUrl ?>/assets/css/background.css?v=<?= APP_VERSION ?>">
@@ -97,14 +84,15 @@ $theme = $_COOKIE['theme'] ?? 'dark';
 	<?= AdRenderer::styles() ?>
 </head>
 
-<body class="<?= $theme === 'light' ? 'light' : '' ?>">
+<body>
 	<div class="container">
 		<?php require_once __DIR__ . '/../src/includes/header_ui.php'; ?>
+		<main id="main" tabindex="-1">
 
 		<?php if ($error): ?>
 			<div class="error-box">
 				<div class="icon"><i class="fa-regular fa-face-frown"></i></div>
-				<h2><?= _h($fileGone ? 'download.gone_title' : 'download.not_found_title') ?></h2>
+				<h1><?= _h($fileGone ? 'download.gone_title' : 'download.not_found_title') ?></h1>
 				<p><?= htmlspecialchars($error) ?></p>
 				<a href="<?= $appUrl ?>/" class="btn btn-primary">
 					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -116,9 +104,13 @@ $theme = $_COOKIE['theme'] ?? 'dark';
 			</div>
 		<?php else: ?>
 			<?= AdRenderer::zone('download_top') ?>
+			<?php $refused = DownloadRefusal::fromAddress(); ?>
+			<?php if ($refused !== null): ?>
+				<div class="auth-message show error" role="alert"><?= htmlspecialchars($refused, ENT_QUOTES, 'UTF-8') ?></div>
+			<?php endif; ?>
 			<div class="file-card">
 				<div class="file-header">
-					<div class="file-name"><?= htmlspecialchars($file['name']) ?></div>
+					<h1 class="file-name" id="fileName"><?= htmlspecialchars($shownName) ?></h1>
 					<div class="file-meta-grid">
 						<div class="meta-card">
 							<div class="meta-icon">
@@ -128,9 +120,7 @@ $theme = $_COOKIE['theme'] ?? 'dark';
 									<polyline points="14 2 14 8 20 8" />
 								</svg>
 							</div>
-							<?php /* The friendly name ("Word"), with the full MIME on hover — see
-							         fileTypeShort(). Printing the raw type let a 65-character
-							         Office MIME push straight out of the card. */ ?>
+							<?php ?>
 							<?php $fileType = fileTypeShort($file['name'], $file['mimeType']); ?>
 							<div class="meta-content">
 								<span class="meta-label"><?= _h('download.file_type') ?></span>
@@ -139,7 +129,7 @@ $theme = $_COOKIE['theme'] ?? 'dark';
 						</div>
 						<div class="meta-card">
 							<div class="meta-icon">
-								<?php /* A storage drum, the same symbol the collection page uses for size. */ ?>
+								<?php ?>
 								<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor"
 									stroke-width="2">
 									<ellipse cx="12" cy="5" rx="9" ry="3" />
@@ -164,7 +154,7 @@ $theme = $_COOKIE['theme'] ?? 'dark';
 							</div>
 							<div class="meta-content">
 								<span class="meta-label"><?= _h('download.uploaded') ?></span>
-								<span class="meta-value"><?= date('d.m.Y', $file['uploadedAt']) ?></span>
+								<span class="meta-value"><?= htmlspecialchars(Clock::date($file['uploadedAt'])) ?></span>
 							</div>
 						</div>
 						<div class="meta-card">
@@ -182,38 +172,33 @@ $theme = $_COOKIE['theme'] ?? 'dark';
 							</div>
 						</div>
 					</div>
+					<?php if (!$isProtected && !empty($file['storageSha256'])): ?>
+						<p class="file-checksum" title="<?= _h('download.checksum_hint') ?>">SHA-256 <code><?= htmlspecialchars($file['storageSha256']) ?></code></p>
+					<?php endif; ?>
 				</div>
 
 				<div class="preview">
 					<?php
 					$type = $file['previewType'] ?? 'file';
+					if ($type === 'text' && SiteOptions::number('text_preview_kb') === 0) {
+						$type = 'file';
+					}
 					$previewUrl = $appUrl . '/api.php?action=preview&id=' . $fileId;
-					// Embed/hotlink URL: renders inline like the preview but counts as a download,
-					// so images embedded on other sites increment the counter (the on-page preview
-					// via $previewUrl does not).
 					$embedUrl = $appUrl . '/api.php?action=embed&id=' . $fileId;
-					// Embed codes are not offered for a one-time or download-capped file: every view of an
-					// embedded image counts as a download, so the first page showing it would burn the
-					// link (or eat the cap) before anyone pressed Download. Same rule as the preview.
 					$embedOffered = $type === 'image' && !$isProtected
-						&& !in_array($previewPolicy['reason'] ?? '', ['one_time', 'download_cap'], true);
+						&& !in_array($previewPolicy['reason'] ?? '', ['one_time', 'download_cap'], true)
+						&& !FileAccess::embedNeedsCaptcha();
 
-					$isPreviewable = in_array($type, ['image', 'video', 'audio', 'pdf'], true);
+					$isPreviewable = in_array($type, ['image', 'video', 'audio', 'pdf', 'text'], true);
 					if ($isProtected && $isPreviewable) {
-						// Password-protected: never reveal the content up-front. Show a locked
-						// placeholder; the media is rendered client-side only after the password
-						// is verified (see unlockPreview()).
 						echo '<div class="preview-icon" id="previewLocked">'
 							. '<div class="icon"><i class="fa-solid fa-lock"></i></div>'
 							. '<p>' . _h('download.preview_locked') . '</p>'
 							. '<button type="button" class="btn preview-unlock-btn" data-download-action="unlock-preview">' . _h('download.preview_show') . '</button>'
 							. '</div>';
-						echo '<div id="previewSlot" data-type="' . htmlspecialchars($type) . '" data-mime="' . htmlspecialchars($file['mimeType']) . '"></div>';
+						echo '<div id="previewSlot" data-type="' . htmlspecialchars($type) . '" data-mime="' . htmlspecialchars($file['previewMime']) . '"></div>';
 					} elseif ($isPreviewable && !$previewPolicy['allowed']) {
-						// The whole file would stream here without counting as a download, so for a
-						// one-time link, a capped file, a download behind a CAPTCHA or one past the
-						// transfer allowance the page shows a thumbnail (or the icon) instead.
-						$thumb = in_array($type, ['image', 'video'], true)
+						$thumb = in_array($type, ['image', 'video'], true) && $previewPolicy['reason'] !== 'one_time'
 							? '<img class="preview-thumb" data-thumb-fallback src="' . htmlspecialchars($appUrl . '/api/thumb?id=' . rawurlencode($fileId)) . '" alt="' . htmlspecialchars($file['name']) . '">'
 							: '';
 						echo '<div class="preview-icon preview-withheld">'
@@ -224,25 +209,21 @@ $theme = $_COOKIE['theme'] ?? 'dark';
 							echo '<img src="' . $previewUrl . '" alt="' . htmlspecialchars($file['name']) . '">';
 							break;
 						case 'video':
-							echo '<video controls poster="' . $appUrl . '/api/thumb?id=' . urlencode($fileId) . '"><source src="' . $previewUrl . '" type="' . htmlspecialchars($file['mimeType']) . '"></video>';
+							echo '<video controls poster="' . $appUrl . '/api/thumb?id=' . urlencode($fileId) . '"><source src="' . $previewUrl . '" type="' . htmlspecialchars($file['previewMime']) . '"></video>';
 							break;
 						case 'audio':
-							echo '<audio controls><source src="' . $previewUrl . '" type="' . htmlspecialchars($file['mimeType']) . '"></audio>';
+							echo '<audio controls><source src="' . $previewUrl . '" type="' . htmlspecialchars($file['previewMime']) . '"></audio>';
 							break;
 						case 'pdf':
-							echo '<iframe src="' . $previewUrl . '"></iframe>';
+							echo '<iframe src="' . $previewUrl . '" title="' . htmlspecialchars($file['name'], ENT_QUOTES, 'UTF-8') . '"></iframe>';
+							break;
+						case 'text':
+							echo '<div id="previewSlot" data-type="text" data-open><p class="preview-withheld">' . _h('common.loading') . '</p></div>';
 							break;
 						default:
 							$icon = fileIconHtml($file['name'], $file['mimeType']);
 							echo '<div class="preview-icon"><div class="icon">' . $icon . '</div><p>' . _h('download.preview_unavailable') . '</p></div>';
 					}
-
-					// Check thresholds
-					$reportThresholdCount = (int) Database::getSetting('recaptcha_report_threshold_count', 5);
-					$reportThresholdTime = (int) Database::getSetting('recaptcha_security_window', 60);
-					$userReportCount = Database::getReportCount(getClientIP(), $reportThresholdTime);
-					// Dynamic visibility: Enabled in settings AND threshold reached
-					$recaptchaReportRequired = ($recaptchaOnReport === '1' && $userReportCount >= $reportThresholdCount);
 					?>
 				</div>
 
@@ -254,7 +235,7 @@ $theme = $_COOKIE['theme'] ?? 'dark';
 							<line x1="12" y1="9" x2="12" y2="13" />
 							<line x1="12" y1="17" x2="12.01" y2="17" />
 						</svg>
-						<?php /* Visible only where the actions stack on phones (download.css). */ ?>
+						<?php ?>
 						<span class="report-label"><?= _h('download.report_tooltip') ?></span>
 					</button>
 
@@ -271,7 +252,7 @@ $theme = $_COOKIE['theme'] ?? 'dark';
 							<rect x="9" y="9" width="13" height="13" rx="2" />
 							<path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
 						</svg>
-						<span id="copyText"><?= _h('download.copy_link') ?></span>
+						<?= _h('download.copy_link') ?>
 					</button>
 					<?php if ($embedOffered): ?>
 						<button class="btn" type="button" data-download-action="toggle-embed" id="embedToggleBtn" aria-expanded="false"
@@ -287,13 +268,13 @@ $theme = $_COOKIE['theme'] ?? 'dark';
 
 				<?php if ($embedOffered): ?>
 					<div class="embed-section" id="embedSection" hidden>
-						<h3>
+						<h2>
 							<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
 								<polyline points="16 18 22 12 16 6" />
 								<polyline points="8 6 2 12 8 18" />
 							</svg>
 							<?= _h('download.embed_title') ?>
-						</h3>
+						</h2>
 						<div class="embed-list">
 							<div class="embed-row">
 								<span class="embed-tag"><?= _h('download.embed_link') ?></span>
@@ -316,34 +297,35 @@ $theme = $_COOKIE['theme'] ?? 'dark';
 								<button class="btn btn-copy" type="button" data-embed-key="markdown"><?= _h('common.copy') ?></button>
 							</div>
 						</div>
-						<p class="embed-note"><?= _h('download.embed_note') ?></p>
+						<p class="embed-note"><?= FileStreamer::embedCacheMinutes() > 0
+							? _h('download.embed_note_cached', ['n' => FileStreamer::embedCacheMinutes()])
+							: _h('download.embed_note') ?></p>
 					</div>
 				<?php endif; ?>
 			</div>
 
 			<div class="delete-section">
-				<h3>
+				<h2>
 					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
 						<polyline points="3 6 5 6 21 6" />
 						<path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
 					</svg>
 					<?= _h('download.delete_title') ?>
-				</h3>
-				<div class="delete-form">
-					<input type="text" id="deleteToken" maxlength="255" placeholder="<?= _h('download.delete_token_ph') ?>" aria-label="<?= _h('download.delete_token_ph') ?>">
-					<button class="btn btn-danger" type="button" data-download-action="delete"><?= _h('common.delete') ?></button>
-				</div>
+				</h2>
+				<form class="delete-form" id="deleteForm">
+					<input type="text" id="deleteToken" maxlength="255" placeholder="<?= _h('download.delete_token_ph') ?>" aria-label="<?= _h('download.delete_token_ph') ?>" autocomplete="off">
+					<button class="btn btn-danger" type="submit"><?= _h('common.delete') ?></button>
+				</form>
 				<div class="delete-result" id="deleteResult" role="status"></div>
 			</div>
 
 			<?= AdRenderer::zone('download_bottom') ?>
 		<?php endif; ?>
 
+		</main>
 		<?php require __DIR__ . '/../src/includes/site_footer.php'; ?>
 	</div>
-	<div class="toast" id="dlToast"><span id="dlToastText"></span></div>
 
-	<!-- Report Modal -->
 	<div class="auth-modal" id="reportModal">
 		<div class="auth-box">
 			<button class="auth-close" type="button" data-download-action="close-report" aria-label="<?= _h('common.close') ?>">
@@ -355,9 +337,7 @@ $theme = $_COOKIE['theme'] ?? 'dark';
 			<h3><?= _h('report.title') ?></h3>
 			<p><?= _h('report.subtitle') ?></p>
 
-			<?php /* `required` here is the server's list (ReportController: name, email, entity, org,
-			   title, info), so the form never accepts what the server then refuses. The star is
-			   markup, not part of the translated label; screen readers get `required` instead. */ ?>
+			<?php ?>
 			<form id="reportForm">
 				<div class="form-group">
 					<label for="reportName"><?= _h('report.name') ?> <span class="req-mark" aria-hidden="true">*</span></label>
@@ -367,7 +347,6 @@ $theme = $_COOKIE['theme'] ?? 'dark';
 					<label for="reporterEmail"><?= _h('report.email') ?> <span class="req-mark" aria-hidden="true">*</span></label>
 					<input type="email" name="reporter_email" id="reporterEmail" class="auth-input" required maxlength="254"
 						placeholder="<?= _h('report.email_ph') ?>">
-					<div class="field-status" id="reportEmailStatus"></div>
 				</div>
 				<div class="form-group">
 					<label for="reportEntity"><?= _h('report.entity') ?> <span class="req-mark" aria-hidden="true">*</span></label>
@@ -380,7 +359,7 @@ $theme = $_COOKIE['theme'] ?? 'dark';
 				<div class="form-group">
 					<label for="reportTitle"><?= _h('report.obj_title') ?> <span class="req-mark" aria-hidden="true">*</span></label>
 					<input type="text" name="report_title" id="reportTitle" class="auth-input" required readonly maxlength="255"
-						value="<?= htmlspecialchars($file['name'] ?? '') ?>">
+						value="<?= htmlspecialchars($shownName) ?>">
 				</div>
 				<div class="form-group">
 					<label for="reportLink"><?= _h('report.link') ?></label>
@@ -396,9 +375,7 @@ $theme = $_COOKIE['theme'] ?? 'dark';
 
 				<div class="report-actions-wrap">
 					<div class="report-actions-inner">
-						<div id="reportCaptchaContainer"></div>
-
-						<div class="form-actions report-buttons">
+						<div class="report-buttons">
 							<button type="button" class="btn" data-download-action="close-report"><?= _h('common.cancel') ?></button>
 							<button type="submit" class="btn btn-danger"><?= _h('report.submit') ?></button>
 						</div>
@@ -408,7 +385,7 @@ $theme = $_COOKIE['theme'] ?? 'dark';
 		</div>
 	</div>
 
-	<div class="captcha-modal" id="pwPromptOverlay">
+	<div class="captcha-overlay" id="pwPromptOverlay">
 			<div class="captcha-box">
 				<h3><?= _h('pwprompt.title') ?></h3>
 				<p><?= _h('pwprompt.subtitle') ?></p>
@@ -423,16 +400,6 @@ $theme = $_COOKIE['theme'] ?? 'dark';
 			</div>
 		</div>
 
-		<div class="captcha-modal" id="captchaModal">
-		<div class="captcha-box">
-			<h3><?= _h('captcha.title') ?></h3>
-			<p><?= _h('captcha.subtitle_short') ?></p>
-			<div class="captcha-widget" id="captchaWidget"></div>
-			<div class="captcha-error" id="captchaError" role="alert"><?= _h('captcha.failed') ?></div>
-			<div class="captcha-loading" id="captchaLoading"><?= _h('common.loading') ?></div>
-			<button class="btn captcha-cancel" type="button" data-download-action="close-captcha"><?= _h('common.cancel') ?></button>
-		</div>
-	</div>
 	<?php
 	$embedCodes = [];
 	if ($file && isset($embedUrl) && !empty($embedOffered)) {
@@ -448,29 +415,19 @@ $theme = $_COOKIE['theme'] ?? 'dark';
 			'markdown' => '![' . $file['name'] . '](' . $embedUrl . ')',
 		];
 	}
-	$downloadBootstrap = json_encode([
+	?>
+	<?= PublicPage::data('downloadBootstrap', [
 		'fileId' => $fileId,
 		'homeUrl' => $appUrl . '/',
 		'downloadUrl' => $appUrl . '/api/download?token=',
 		'previewUrl' => $appUrl . '/api.php?action=preview&id=' . urlencode($fileId),
 		'thumbnailUrl' => $appUrl . '/api/thumb?id=' . urlencode($fileId),
-		'captchaSiteKey' => $recaptchaSiteKey,
-		'captchaProvider' => $captchaProvider,
-		'reportCaptchaRequired' => $recaptchaReportRequired,
+		'size' => (int) ($file['size'] ?? 0),
+		'textBytes' => SiteOptions::number('text_preview_kb') * 1024,
 		'embedCodes' => $embedCodes,
-	], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
-	if ($downloadBootstrap === false) {
-		$downloadBootstrap = '{}';
-	}
-	?>
-	<div id="downloadBootstrap" hidden
-		data-config="<?= htmlspecialchars(
-			$downloadBootstrap,
-			ENT_QUOTES | ENT_SUBSTITUTE,
-			'UTF-8'
-		) ?>"></div>
+	]) ?>
 	<?php require_once __DIR__ . '/../src/includes/auth_modal.php'; ?>
-	<?php /* auth_scripts.php brings captcha.js, which download.js needs at load. */ ?>
+	<?php ?>
 	<?php require_once __DIR__ . '/../src/includes/auth_scripts.php'; ?>
 	<script src="<?= $appUrl ?>/assets/js/util.js?v=<?= APP_VERSION ?>"></script>
 	<script src="<?= $appUrl ?>/assets/js/download.js?v=<?= APP_VERSION ?>"></script>

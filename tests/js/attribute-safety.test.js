@@ -1,26 +1,12 @@
 'use strict';
 
-/**
- * Stored text must never become markup in the panel.
- *
- * The panel renders tables with innerHTML and wires buttons through `data-fh-*` attributes that
- * panel-events.js executes. A collection name or an ad's alt text containing `"` used to close
- * the attribute and add one of those handlers. These tests render the REAL modules with hostile
- * strings and check three things: the set of tags/attributes is the same as for a harmless
- * string, every handler still parses, and the string reaches its handler as one intact argument.
- */
-
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
-const vm = require('node:vm');
 
-const { createLooseDocument } = require('./support/loose-dom');
-const { parseTags, shapeOf, runHandler } = require('./support/html-attrs');
-
-const jsDir = path.join(__dirname, '..', '..', 'public', 'assets', 'js');
-const read = name => fs.readFileSync(path.join(jsDir, name), 'utf8');
+const { loadPanelModule, readScript } = require('./support/page');
+const { decodeEntities, parseTags, shapeOf, runHandler } = require('./support/html-attrs');
 
 const HOSTILE = [
 	'x" data-fh-click="evil()',
@@ -32,233 +18,130 @@ const HOSTILE = [
 	"\\'); evil(1); (\\'",
 	'line\nbreak',
 	'<img src=x onerror=evil()>',
+	'a.<svg onload=evil()>',
 	'&amp; &quot; &#39;'
 ];
 
-/** Load util.js + a panel module into one sandbox and hand back the sandbox. */
-function sandbox(moduleFile, { perms = [], tab = 'files', isAdmin = true, api = {}, core = {} } = {}) {
-	const bootstrap = {
-		dataset: { config: JSON.stringify({ apiUrl: '/api.php', appUrl: '/app', tab, isAdmin, perms }) }
-	};
-	const document = createLooseDocument({ panelBootstrap: bootstrap });
-	const window = {
-		t: (key, params) => (params ? key + JSON.stringify(params) : key),
-		showNotification() {},
-		showModal() {},
-		closeModal() {},
-		openModal() {},
-		showConfirm() {},
-		flashMessage() {},
-		location: { search: '', href: 'http://panel.test/panel.php', origin: 'http://panel.test' },
-		history: { replaceState() {} },
-		FHPanelCore: {
-			fetchLive: async () => ({ notModified: true }),
-			showSkeleton: () => false,
-			finishSkeleton: () => false,
-			renderPager: () => {},
-			...core
-		},
-		document
-	};
-	window.window = window;
-	const context = {
-		console,
-		document,
-		window,
-		FHApi: {
-			get: async action => (Object.prototype.hasOwnProperty.call(api, action) ? api[action] : { success: false }),
-			post: async () => ({ success: true })
-		},
-		FormData: class {},
-		URLSearchParams,
-		URL,
-		navigator: {},
-		sessionStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
-		localStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
-		setTimeout() { return 1; },
-		clearTimeout() {},
-		setInterval() { return 1; },
-		clearInterval() {},
-		requestAnimationFrame() {},
-		MutationObserver: class { observe() {} disconnect() {} }
-	};
-	vm.createContext(context);
-	vm.runInContext(read('util.js'), context, { filename: 'util.js' });
-	vm.runInContext(read(moduleFile), context, { filename: moduleFile });
-	return { window, document, context };
+const day = 1700000000;
+const file = name => ({ id: 'f1', name, original_name: name, size: 10, downloads: 1, uploadedAt: day, mime: name, mimeType: name, owner: name, userId: 5, uploadedIP: name });
+const collection = name => ({
+	id: 'abc123', name, fileCount: 2, totalSize: 1024, downloads: 3, createdAt: day, userId: 5, owner: name, ownerState: 'ok', url: 'https://files.example/collection.php?id=abc123',
+	fileNames: [name], fileHits: [name]
+});
+const report = name => ({
+	id: 4, file_id: 'f1', original_name: name, report_title: name, reporter_name: name, reporter_email: name, reporter_entity: name, reporter_org: name, additional_info: name,
+	report_link: 'https://example.org/?q=' + name.replace(/[\u0000-\u001f\u007f]/g, ''), ip_address: name, mime_type: name, size: 5, created_at: day, file_uploaded_at: day
+});
+const ad = name => ({
+	id: 77, name, zone: 'home_top', zoneLabel: name, status: 'pending', type: 'image', imageUrl: 'https://cdn.example/banner.png', targetUrl: 'https://example.org/?q=' + name.replace(/\n/g, ''), altText: name,
+	ownerId: 5, ownerName: name, packageName: name, package: name, orderId: name, createdAt: day, weight: 1, waitingSince: day, approvable: true, orderTotal: name, orders: [{ id: name, amount: name }],
+	children: [{ id: 78, zone: 'dl_top', zoneLabel: name, imageUrl: '', status: 'rejected', rejectReason: name }]
+});
+const user = name => ({ id: 7, username: name, email: name, role: 'user', is_active: 1, files_count: 2, storage_used: 10, created_at: day, group_id: 2, group_name: name, last_ip: name });
+const payment = name => ({ id: 1, username: name, email: name, plan_name: name, planName: name, kind: 'purchase', status: 'COMPLETED', amount_minor: 100, currency: name, provider: 'payu', provider_order_id: name, ext_order_id: name, created_at: day, refundable: true, stuck: true, stuck_text: name, ad_name: name });
+const transfer = name => ({ id: 3, filename: name, original_name: name, file_id: 'f1', username: name, ip_address: name, size: 100, received: 10, started_at: day });
+
+const VIEWS = [
+	['all files', 'panel-files.js', 'FHPanelFiles', 'loadFiles', 'list', name => ({ files: [file(name)], total: 1 }), 'filesBody', { reaches: 'deleteFile' }],
+	['my files', 'panel-files.js', 'FHPanelMyFiles', 'loadMyFiles', 'user_files', name => ({ files: [file(name)] }), 'myFilesBody', { tab: 'myfiles', reaches: 'deleteMyFile' }],
+	['all collections', 'panel-files.js', 'FHPanelFiles', 'loadAdminCollections', 'admin_collections', name => ({ collections: [collection(name)], total: 1 }), 'adminCollectionsBody', { reaches: 'deleteCollection' }],
+	['own collections', 'panel-files.js', 'FHPanelMyFiles', 'loadCollections', 'user_collections', name => ({ collections: [collection(name)] }), 'collectionsBody', { tab: 'myfiles', reaches: 'deleteCollection' }],
+	['trash', 'panel-trash.js', 'FHPanelTrash', 'loadTrash', 'admin_trash', name => ({ rows: [{ id: 'f1', name, size: 1, deletedAt: day, until: day, owner: name, ownerState: 'ok', why: name, by: name, problem: name }], total: 1, bytes: 1 }), 'trashBody', { tab: 'moderate', reaches: 'purgeTrash', elements: { trashCount: {}, trashSize: {} } }],
+	['blocked files', 'panel-moderation.js', 'FHPanelModeration', 'loadBlockedFiles', 'admin_blocked_files', name => ({ rows: [{ sum: name, name, size: 1, blockedAt: day, blockedBy: name, attempts: 1, lastAt: day, lastBy: name, lastIp: name, copies: 1 }], total: 1 }), 'blockedBody', { tab: 'moderate', reaches: 'unblockFile' }],
+	['users', 'panel-users.js', 'FHPanelUsers', 'loadUsers', 'admin_users', name => ({ users: [user(name)], total: 1, rootId: 1 }), 'usersBody', { tab: 'users', reaches: 'userAction' }],
+	['reports', 'panel-moderation.js', 'FHPanelModeration', 'loadReports', 'get_reported_files', name => ({ reports: [report(name)], total: 1 }), 'reportsBody', { tab: 'moderate' }],
+	['one report', 'panel-moderation.js', 'FHPanelModeration', 'showReportDetails', 'get_report_details', name => ({ report: report(name) }), 'reportDetailsContent', { tab: 'moderate', args: [4] }],
+	['bans', 'panel-moderation.js', 'FHPanelModeration', 'loadIPBans', 'admin_ip_bans', name => ({ bans: [{ id: 2, type: 'username', value: name, reason: name, expires_at: 0 }] }), 'ipBansBody', { tab: 'users', reaches: 'unbanIP' }],
+	['audit log', 'panel-moderation.js', 'FHPanelModeration', 'loadAuditLog', 'admin_audit_log', name => ({ entries: [{ created_at: day, username: name, action: name, details: name, ip_address: name }], total: 1 }), 'auditBody', { tab: 'moderate' }],
+	['most downloaded', 'panel-dashboard.js', 'FHPanelDashboard', 'loadTopFiles', 'admin_top_files', name => ({ top_files: [file(name)] }), 'topFiles', { tab: 'dashboard' }],
+	['running downloads', 'panel-dashboard.js', 'FHPanelDashboard', 'loadActiveDownloads', 'admin_active_downloads', name => ({ downloads: [transfer(name)], uploads: [], now: day }), 'activeDownloadsBody', { tab: 'dashboard' }],
+	['running uploads', 'panel-dashboard.js', 'FHPanelDashboard', 'loadActiveDownloads', 'admin_active_downloads', name => ({ downloads: [], uploads: [transfer(name)], now: day }), 'activeUploadsBody', { tab: 'dashboard' }],
+	['payments', 'panel-premium.js', 'FHPanelPremium', 'loadPremiumPayments', 'premium_payments', name => ({ payments: [payment(name)], total: 1, invoicesEnabled: true }), 'premPaymentsBody', { tab: 'moderate', reaches: 'askPremiumRefund' }],
+	['subscribers', 'panel-premium.js', 'FHPanelPremium', 'loadPremiumSubscribers', 'premium_subscribers', name => ({ subscribers: [Object.assign(user(name), { group_expires_at: 0, purchases: 1, last_paid: day })] }), 'premSubsBody', { tab: 'moderate', reaches: 'openPlanGrant' }],
+	['promo codes', 'panel-plans.js', 'FHPanelPlans', 'loadPromoCodes', 'admin_promo_codes', name => ({ codes: [{ id: 1, code: name, scope: 'plan', planName: name, percentOff: 10, usedCount: 0, maxUses: 5, expiresAt: day, enabled: 1 }] }), 'promoBody', { tab: 'settings' }],
+	['plans', 'panel-plans.js', 'FHPanelPlans', 'loadPlans', 'admin_plans', name => ({ plans: [{ id: 1, name, group_name: name, price: name, period: name, enabled: 1 }], groups: [] }), 'plansBody', { tab: 'settings', reaches: 'askDeletePlan' }],
+	['own ads', 'panel-myads.js', 'FHPanelMyAds', 'loadMyAds', 'my_ads', name => ({ ads: [Object.assign(ad(name), { status: 'rejected', rejectReason: name })] }), 'myAdsList', { tab: 'myads' }],
+	['ad offers', 'panel-myads.js', 'FHPanelMyAds', 'loadMyAds', 'ad_packages', name => ({ packages: [{ id: 1, name, zoneLabel: name, zoneDims: name, description: name, durationDays: 7, amountMinor: 100, currency: 'PLN' }] }), 'myAdsPackages', { tab: 'myads' }],
+	['ad statistics', 'panel-ads.js', 'FHPanelAds', 'loadAdsStats', 'admin_ads_stats', name => ({ totals: {}, series: [], perAd: [{ name, zoneLabel: name, status: 'active', impressions: 1, clicks: 0, ctr: 0 }] }), 'adsPerAdBody', { tab: 'moderate' }],
+	['collection picker', 'panel-files.js', 'FHPanelCollections', 'openAddToCollection', 'user_collections', name => ({ collections: [Object.assign(collection(name), { hasPassword: true })] }), 'atcList', { args: ['f1', 'a.txt', false] }],
+	['protected files of a new collection', 'panel-files.js', 'FHPanelCollections', 'openCollectionFromAll', 'check_files_protected', name => ({ protected: [{ id: 'f1', name }] }), 'clLockedList', {
+		scripts: ['file-passwords.js'], elements: { clLockedMessage: {}, clSkipBtn: {} },
+		extra: { list: { success: true, files: [file('a.txt'), Object.assign(file('b.txt'), { id: 'f2' })], total: 2 } },
+		before: async page => { await page.window.FHPanelFiles.loadFiles(); page.tick('f1', 'f2'); }
+	}],
+	['files of a collection', 'panel-files.js', 'FHPanelCollections', 'openCollectionSettings', 'user_collection_files', name => ({ files: [{ id: 'f1', name, size: 5 }] }), 'csFilesList', {
+		args: ['abc123', true], extra: { admin_collections: { success: true, collections: [collection('x')], total: 1 } }, before: page => page.window.FHPanelFiles.loadAdminCollections()
+	}],
+	['filter choices', 'panel-files.js', 'FHPanelFiles', 'openFiltersModal', 'file_facets', name => ({ facets: { users: [{ id: 5, name, count: 1 }], ips: [{ ip: name, count: 1 }], extensions: [{ ext: name, count: 1 }] }, allowed: [] }), 'fltUserList', {}],
+	['ads', 'panel-ads.js', 'FHPanelAds', 'loadAdsManager', 'admin_ads', name => ({ ads: [ad(name)], zones: [] }), 'adsListBody', { tab: 'moderate' }],
+	['ad approval queue', 'panel-ads.js', 'FHPanelAds', 'loadAdsQueue', 'admin_ad_queue', name => ({ queue: [ad(name)] }), 'adsQueueList', { tab: 'moderate', contains: 'img[src,alt]' }]
+];
+
+async function render([, script, module, loader, action, answer, target, options], name) {
+	const api = Object.assign({ [action]: Object.assign({ success: true }, answer(name)) }, options.extra);
+	const page = loadPanelModule(['file-icons.js', ...(options.scripts || []), script], { api, elements: options.elements, tab: options.tab || 'files', perms: ['premium.refunds', 'moderation.reports.resolve', 'moderation.files.delete'] });
+	if (options.before) await options.before(page);
+	await page.window[module][loader](...(options.args || []));
+	await page.flush();
+	assert.deepEqual(page.errors, []);
+	return page.byId(target);
 }
 
-/** Handler attributes of every tag in `html`, run through the real dispatcher. */
-function runAllHandlers(html) {
-	const results = [];
-	for (const tag of parseTags(html)) {
-		for (const attr of tag.attrs) {
-			if (/^data-fh-/.test(attr.name)) results.push({ attr, ...runHandler(attr.name, attr.value) });
+function handlersOf(html) {
+	return parseTags(html).flatMap(tag => tag.attrs.filter(attr => /^data-fh-/.test(attr.name)).map(attr => ({ attr, ...runHandler(attr.name, attr.value) })));
+}
+
+const elementsOf = node => node.querySelectorAll('*').map(element => element.tagName + '[' + element.getAttributeNames().join(',') + ']');
+
+for (const view of VIEWS) {
+	const [label, , , , , , , options] = view;
+	test(`${label}: a stored text stays text, whatever it contains`, async () => {
+		const calm = await render(view, 'Holiday');
+		const shape = shapeOf(calm.assignedHtml ?? calm.innerHTML);
+		const tree = elementsOf(calm);
+		assert.ok(shape.length > 1, 'rendering produced no markup');
+		assert.ok(calm.textContent.includes('Holiday'), 'the text is on the page');
+		if (options.contains) assert.ok(shape.includes(options.contains), shape.join(' '));
+		for (const hostile of HOSTILE) {
+			const node = await render(view, hostile);
+			const html = node.assignedHtml ?? node.innerHTML;
+			const about = JSON.stringify(hostile);
+			assert.deepEqual(shapeOf(html), shape, 'tags or attributes changed: ' + about);
+			assert.deepEqual(elementsOf(node), tree, 'the page got other elements: ' + about);
+			assert.ok(node.textContent.includes(hostile), 'the text is not shown as it is: ' + about);
+			const handlers = handlersOf(html);
+			for (const handler of handlers) {
+				assert.deepEqual(handler.rejected, [], 'handler refused: ' + about + ' :: ' + handler.attr.value);
+				assert.ok(!handler.calls.some(call => call.name === 'evil'), 'injected call ran: ' + about);
+			}
+			if (options.reaches) {
+				const hits = handlers.flatMap(handler => handler.calls).filter(call => call.name === options.reaches);
+				assert.ok(hits.some(call => call.args.includes(hostile)), options.reaches + ' did not receive ' + about + ': ' + JSON.stringify(hits));
+			}
 		}
-	}
-	return results;
-}
-
-function assertRenderingIsInert(render, label) {
-	const baseShape = shapeOf(render('Holiday'));
-	for (const hostile of HOSTILE) {
-		const html = render(hostile);
-		const tag = label + ' ← ' + JSON.stringify(hostile);
-		assert.deepEqual(shapeOf(html), baseShape, 'tags/attributes changed: ' + tag);
-		for (const result of runAllHandlers(html)) {
-			assert.deepEqual(result.rejected, [], 'handler refused: ' + tag + ' :: ' + result.attr.value);
-			assert.ok(!result.calls.some(c => c.name === 'evil'), 'injected call ran: ' + tag);
-		}
-	}
-}
-
-/** The name must arrive, verbatim, as an argument of some handler call. */
-function assertNameReachesHandler(html, hostile, functionName) {
-	const hits = runAllHandlers(html)
-		.flatMap(result => result.calls)
-		.filter(call => call.name === functionName);
-	assert.ok(hits.length > 0, functionName + ' was never called for ' + JSON.stringify(hostile));
-	assert.ok(
-		hits.some(call => call.args.includes(hostile)),
-		functionName + ' did not receive ' + JSON.stringify(hostile) + ': ' + JSON.stringify(hits)
-	);
-}
-
-function collection(name) {
-	return {
-		id: 'abc123', name, fileCount: 2, totalSize: 1024, downloads: 3, createdAt: 1700000000,
-		userId: 5, owner: 'bob', ownerState: 'ok', url: 'https://files.example/collection.php?id=abc123'
-	};
+	});
 }
 
 test('esc() escapes quotes so a value cannot leave an attribute', () => {
-	const { context } = sandbox('panel-files.js');
-	const { esc } = context.window.FHUtil;
+	const { esc } = loadPanelModule('panel-files.js').window.FHUtil;
 	assert.equal(esc('a"b\'c<d>&'), 'a&quot;b&#39;c&lt;d&gt;&amp;');
 	assert.equal(esc(null), '');
 	assert.equal(esc(0), '0');
 });
 
 test('jsArg() produces a literal the declarative dispatcher reads back unchanged', () => {
-	const { context } = sandbox('panel-files.js');
+	const { jsArg } = loadPanelModule('panel-files.js').window.FHUtil;
 	for (const value of HOSTILE.concat(['', 'plain', 'ünïcödé 日本語'])) {
-		const literal = context.window.FHUtil.jsArg(value);
-		// what the browser hands to panel-events.js after decoding the attribute
-		const decoded = literal.replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
-		const { calls, rejected } = runHandler('data-fh-click', 'pick(' + decoded + ')');
+		const { calls, rejected } = runHandler('data-fh-click', 'pick(' + decodeEntities(jsArg(value)) + ')');
 		assert.deepEqual(rejected, [], JSON.stringify(value));
 		assert.deepEqual(calls, [{ name: 'pick', args: [value] }], JSON.stringify(value));
 	}
 });
 
-test('admin collection rows keep hostile collection names inside their attributes', async () => {
-	const render = name => {
-		const { window, document } = sandbox('panel-files.js', {
-			api: { admin_collections: { success: true, collections: [collection(name)], total: 1 } }
-		});
-		return window.FHPanelFiles.loadAdminCollections().then(() => document.getElementById('adminCollectionsBody').innerHTML);
-	};
-	const baseline = await render('Holiday');
-	const baseShape = shapeOf(baseline);
-	assert.ok(baseShape.length > 5, 'rendering produced no markup');
-	for (const hostile of HOSTILE) {
-		const html = await render(hostile);
-		assert.deepEqual(shapeOf(html), baseShape, JSON.stringify(hostile));
-		for (const result of runAllHandlers(html)) {
-			assert.deepEqual(result.rejected, [], JSON.stringify(hostile) + ' :: ' + result.attr.value);
-			assert.ok(!result.calls.some(c => c.name === 'evil'), 'injected call ran for ' + JSON.stringify(hostile));
-		}
-		assertNameReachesHandler(html, hostile, 'askDeleteCollection');
-	}
-});
-
-test('own collection rows keep hostile collection names inside their attributes', async () => {
-	const render = name => {
-		const { window, document } = sandbox('panel-files.js', {
-			tab: 'myfiles',
-			api: { user_collections: { success: true, collections: [collection(name)] } }
-		});
-		return window.FHPanelFiles.loadCollections().then(() => document.getElementById('collectionsBody').innerHTML);
-	};
-	const baseShape = shapeOf(await render('Holiday'));
-	assert.ok(baseShape.length > 5, 'rendering produced no markup');
-	for (const hostile of HOSTILE) {
-		const html = await render(hostile);
-		assert.deepEqual(shapeOf(html), baseShape, JSON.stringify(hostile));
-		for (const result of runAllHandlers(html)) {
-			assert.deepEqual(result.rejected, [], JSON.stringify(hostile) + ' :: ' + result.attr.value);
-			assert.ok(!result.calls.some(c => c.name === 'evil'));
-		}
-		assertNameReachesHandler(html, hostile, 'askDeleteCollection');
-	}
-});
-
-test('user rows keep hostile names inside their attributes', async () => {
-	const render = name => {
-		const { window, document } = sandbox('panel-users.js', {
-			tab: 'users',
-			core: {
-				fetchLive: async () => ({
-					data: {
-						success: true, total: 1, rootId: 1,
-						users: [{
-							id: 7, username: name, email: 'a@b.c', role: 'user', is_active: 1, files_count: 2,
-							storage_used: 10, created_at: 1700000000, group_id: 2, last_ip: name
-						}]
-					}
-				})
-			}
-		});
-		return window.FHPanelUsers.loadUsers(1).then(() => document.getElementById('usersBody').innerHTML);
-	};
-	const baseShape = shapeOf(await render('bob'));
-	assert.ok(baseShape.length > 5, 'rendering produced no markup');
-	for (const hostile of HOSTILE) {
-		const html = await render(hostile);
-		assert.deepEqual(shapeOf(html), baseShape, JSON.stringify(hostile));
-		for (const result of runAllHandlers(html)) {
-			assert.deepEqual(result.rejected, [], JSON.stringify(hostile) + ' :: ' + result.attr.value);
-			assert.ok(!result.calls.some(c => c.name === 'evil'));
-		}
-		assertNameReachesHandler(html, hostile, 'userAction');
-	}
-});
-
-test('the ad approval queue cannot be given extra attributes through alt text or names', async () => {
-	const render = alt => {
-		const { window, document } = sandbox('panel-ads.js', {
-			tab: 'moderate',
-			api: {
-				admin_ad_queue: {
-					success: true,
-					queue: [{
-						id: 77, name: alt, zone: 'home_top', status: 'pending', type: 'image',
-						imageUrl: 'https://cdn.example/banner.png', targetUrl: 'https://example.org/',
-						altText: alt, ownerName: alt, packageName: alt, orderId: 'ORD1', createdAt: 1700000000,
-						children: []
-					}]
-				}
-			}
-		});
-		return window.FHPanelAds.loadAdsQueue().then(() => document.getElementById('adsQueueList').innerHTML);
-	};
-	const baseShape = shapeOf(await render('Banner'));
-	assert.ok(baseShape.includes('img[src,alt]'), 'queue card has no preview image: ' + baseShape.join(' '));
-	for (const hostile of HOSTILE) {
-		const html = await render(hostile);
-		assert.deepEqual(shapeOf(html), baseShape, JSON.stringify(hostile));
-		assert.equal(
-			parseTags(html).filter(tag => tag.attrs.some(attr => /^data-fh-(load|error)$/.test(attr.name))).length,
-			0,
-			'a load/error handler was injected for ' + JSON.stringify(hostile)
-		);
-	}
-});
-
 test('no panel module builds handler arguments by hand any more', () => {
-	for (const file of fs.readdirSync(jsDir).filter(name => /^panel.*\.js$/.test(name))) {
-		const source = read(file);
-		assert.doesNotMatch(source, /replace\(\/'\/g, "\\\\'"\)/, file + ' escapes quotes by hand');
-		assert.doesNotMatch(source, /data-fh-[a-z]+="[^"\n]*'\$\{(?!(?:f|c|u|g|p|b|d|a|r)\.id\b|scope\b)[^}\n]*\}'/, file + ' interpolates a value inside quotes in a handler');
+	for (const name of fs.readdirSync(path.join(__dirname, '../../public/assets/js')).filter(script => /^panel.*\.js$/.test(script))) {
+		const source = readScript(name);
+		assert.doesNotMatch(source, /replace\(\/'\/g, "\\\\'"\)/, name + ' escapes quotes by hand');
+		assert.doesNotMatch(source, /data-fh-[a-z]+="[^"\n]*'\$\{(?!(?:f|c|u|g|p|b|d|a|r)\.id\b|scope\b)[^}\n]*\}'/, name + ' interpolates a value inside quotes in a handler');
 	}
 });

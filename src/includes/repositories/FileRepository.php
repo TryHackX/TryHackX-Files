@@ -1,160 +1,101 @@
 <?php
-/**
- * FileRepository (Faza 5 · #2).
- *
- * The stored `files` records themselves: per-file sharing options (expiry, download cap,
- * one-time, password), the race-safe one-time "burn", password checks, a user's own file
- * listings, and their aggregate stats. Extracted from the Database god-object; the matching
- * Database::* methods delegate here. Physical file bytes stay with FileManager — this owns
- * only the DB rows. Writes scoped by $ownerId let users manage only their own files.
- */
+
 final class FileRepository
 {
-	/**
-	 * Set per-file sharing options. When $ownerId is provided the update only applies
-	 * to files owned by that user (so users can only manage their own files).
-	 */
-	public static function setOptions(string $fileId, ?int $ownerId, ?int $expiresAt, ?int $maxDownloads, ?string $password, bool $clearPassword = false, bool $oneTime = false, string $onLimitAction = 'keep'): bool
+	/** @param array<string, mixed> $changes */
+	public static function setOptions(string $fileId, ?int $ownerId, array $changes): bool
 	{
 		$pdo = Database::getInstance();
 		if (!$pdo) {
 			return false;
 		}
 		$table = Database::table('files');
-		// What happens once the download cap is spent: keep the file (it simply stops serving)
-		// or delete it. Anything unrecognised falls back to the non-destructive option.
-		$onLimit = $onLimitAction === 'delete' ? 'delete' : 'keep';
-		$sets = ['`expires_at` = ?', '`max_downloads` = ?', '`one_time` = ?', '`on_limit_action` = ?'];
-		$params = [$expiresAt ?: null, $maxDownloads ?: null, $oneTime ? 1 : 0, $onLimit];
-
-		// (Re-)arming a one-time link clears any prior "burned" state so the share works
-		// afresh; turning it off leaves consumed_at untouched (it is ignored when one_time = 0).
-		if ($oneTime) {
-			$sets[] = '`consumed_at` = NULL';
-		}
-
-		if ($clearPassword) {
-			$sets[] = '`password_hash` = NULL';
-		} elseif ($password !== null && $password !== '') {
-			$sets[] = '`password_hash` = ?';
-			$params[] = password_hash($password, PASSWORD_DEFAULT);
-		}
-
-		$where = '`id` = ?';
-		$params[] = $fileId;
-		if ($ownerId !== null) {
-			$where .= ' AND `user_id` = ?';
-			$params[] = $ownerId;
-		}
-
+		$changes = array_intersect_key($changes, array_flip(CollectionRepository::SHARING_COLUMNS));
+		$where = '`id` = ?' . ($ownerId !== null ? ' AND `user_id` = ?' : '');
+		$target = $ownerId !== null ? [$fileId, $ownerId] : [$fileId];
 		try {
-			$stmt = $pdo->prepare("UPDATE `{$table}` SET " . implode(', ', $sets) . " WHERE {$where}");
-			$stmt->execute($params);
-			if ($stmt->rowCount() > 0) {
-				return true;
+			if ($changes !== []) {
+				$sets = implode(', ', array_map(static fn(string $column): string => "`{$column}` = ?", array_keys($changes)));
+				$stmt = $pdo->prepare("UPDATE `{$table}` SET {$sets} WHERE {$where}");
+				$stmt->execute([...array_values($changes), ...$target]);
+				if ($stmt->rowCount() > 0) {
+					return true;
+				}
 			}
-			$checkParams = [$fileId];
-			$checkWhere = '`id` = ?';
-			if ($ownerId !== null) {
-				$checkWhere .= ' AND `user_id` = ?';
-				$checkParams[] = $ownerId;
-			}
-			$check = $pdo->prepare("SELECT 1 FROM `{$table}` WHERE {$checkWhere}");
-			$check->execute($checkParams);
+			$check = $pdo->prepare("SELECT 1 FROM `{$table}` WHERE {$where}");
+			$check->execute($target);
 			return (bool) $check->fetchColumn();
 		} catch (PDOException $e) {
 			return false;
 		}
 	}
 
-	/**
-	 * Atomically "burn" a one-time link at the moment it is served.
-	 *
-	 * Returns true when the file may be delivered now:
-	 *   - it is not a one-time link (nothing to burn), or
-	 *   - it is a one-time link that this call just claimed (it was still fresh).
-	 * Returns false only when it is a one-time link that has already been consumed
-	 * (by a previous or a concurrent request).
-	 *
-	 * The claim is a single conditional UPDATE (`consumed_at IS NULL`), so two racing
-	 * downloads can never both succeed: exactly one changes the row (rowCount 1), the
-	 * other matches nothing (rowCount 0) and is refused. On a DB error the claim fails
-	 * closed: a link whose burn cannot be recorded is not served.
-	 */
-	public static function claimOneTime(string $fileId): bool
+	/** @param list<string> $ids */
+	public static function setPasswordHash(array $ids, ?string $hash): bool
 	{
 		$pdo = Database::getInstance();
-		if (!$pdo) {
+		if (!$pdo || $ids === []) {
 			return false;
 		}
-		$table = Database::table('files');
-		try {
-			$stmt = $pdo->prepare("SELECT `one_time`, `consumed_at` FROM `{$table}` WHERE `id` = ?");
-			$stmt->execute([$fileId]);
-			$row = $stmt->fetch();
-			if (!$row || (int) $row['one_time'] !== 1) {
-				return true; // not a one-time link — nothing to burn (common case, 1 query)
-			}
-			if ($row['consumed_at'] !== null) {
-				return false; // already used up
-			}
-			// Race-safe burn: only the request that flips consumed_at from NULL wins.
-			$upd = $pdo->prepare("UPDATE `{$table}` SET `consumed_at` = ? WHERE `id` = ? AND `one_time` = 1 AND `consumed_at` IS NULL");
-			$upd->execute([time(), $fileId]);
-			return $upd->rowCount() > 0;
-		} catch (PDOException $e) {
-			error_log('One-time file claim failed: ' . $e->getMessage());
-			return false;
-		}
+		$stmt = $pdo->prepare(
+			'UPDATE `' . Database::table('files') . '` SET `password_hash` = ?
+			 WHERE `id` IN (' . implode(',', array_fill(0, count($ids), '?')) . ')'
+		);
+		return $stmt->execute(array_merge([$hash], array_values($ids)));
 	}
 
-	/** True only when the file is a one-time link that has already been used up. */
-	public static function oneTimeConsumed(string $fileId): bool
+	public static function passwordHash(string $id): string
 	{
-		$pdo = Database::getInstance();
-		if (!$pdo) {
-			return false;
-		}
-		$table = Database::table('files');
-		try {
-			$stmt = $pdo->prepare("SELECT `one_time`, `consumed_at` FROM `{$table}` WHERE `id` = ?");
-			$stmt->execute([$fileId]);
-			$row = $stmt->fetch();
-			return $row && (int) $row['one_time'] === 1 && $row['consumed_at'] !== null;
-		} catch (PDOException $e) {
-			return false;
-		}
+		$pdo = Database::getInstance() ?? throw new RuntimeException('No database connection.');
+		$stmt = $pdo->prepare('SELECT `password_hash` FROM `' . Database::table('files') . '` WHERE `id` = ?');
+		$stmt->execute([$id]);
+		return (string) $stmt->fetchColumn();
 	}
 
 	/**
-	 * Set (or clear) only a file's password, leaving expiry/download-cap untouched.
-	 * Ownership is verified by the caller (delete-token or session), so this method
-	 * intentionally does not scope by user.
+	 * @param list<string> $ids
+	 * @return array<string, string>
 	 */
-	public static function setPassword(string $fileId, ?string $password, bool $clear = false): bool
+	public static function deleteTokens(array $ids): array
 	{
 		$pdo = Database::getInstance();
-		if (!$pdo) {
-			return false;
+		if (!$pdo || $ids === []) {
+			return [];
 		}
-		$table = Database::table('files');
-		try {
-			if ($clear) {
-				$stmt = $pdo->prepare("UPDATE `{$table}` SET `password_hash` = NULL WHERE `id` = ?");
-				return $stmt->execute([$fileId]);
-			}
-			$stmt = $pdo->prepare("UPDATE `{$table}` SET `password_hash` = ? WHERE `id` = ?");
-			return $stmt->execute([password_hash($password, PASSWORD_DEFAULT), $fileId]);
-		} catch (PDOException $e) {
-			return false;
-		}
+		$stmt = $pdo->prepare(
+			'SELECT `id`, `delete_token` FROM `' . Database::table('files') . '`
+			 WHERE `id` IN (' . implode(',', array_fill(0, count($ids), '?')) . ')'
+		);
+		$stmt->execute(array_values($ids));
+		return $stmt->fetchAll(PDO::FETCH_KEY_PAIR);
 	}
 
 	/**
-	 * The share-limiting columns for one file, so a caller can refuse a download with a
-	 * readable reason before handing off to the streaming endpoint (which can only answer
-	 * with a bare 410). Returns an empty array when the file or the columns are absent.
+	 * @param list<string> $ids
+	 * @return array<string, array{until: int, closed: string}>
 	 */
+	public static function states(array $ids): array
+	{
+		$pdo = Database::getInstance() ?? throw new RuntimeException('No database connection.');
+		if ($ids === []) {
+			return [];
+		}
+		$found = $pdo->prepare(
+			'SELECT f.`id`, f.`uploaded_at`, f.`retention_from`, f.`user_id`, f.`expires_at`, f.`max_downloads`, f.`downloads`,
+			        f.`one_time`, f.`consumed_at`, u.`group_id`, u.`group_changed_at`, u.`role`
+			 FROM `' . Database::table('files') . '` f LEFT JOIN `' . Database::table('users') . '` u ON u.`id` = f.`user_id`
+			 WHERE f.`id` IN (' . implode(',', array_fill(0, count($ids), '?')) . ')'
+		);
+		$found->execute($ids);
+		$rules = Retention::rules();
+		$states = [];
+		foreach ($found as $row) {
+			$ends = array_filter([(int) $row['expires_at'], (int) Retention::dueAt($row, $rules)]);
+			$states[(string) $row['id']] = ['until' => $ends === [] ? 0 : min($ends), 'closed' => (string) FileAccess::linkClosedReason($row)];
+		}
+		return $states;
+	}
+
 	public static function sharingState(string $fileId): array
 	{
 		$pdo = Database::getInstance();
@@ -163,7 +104,7 @@ final class FileRepository
 		}
 		try {
 			$stmt = $pdo->prepare("SELECT `downloads`, `max_downloads`, `expires_at`,
-				`on_limit_action`, `one_time`, `consumed_at`, `password_hash`
+				`on_limit_action`, `one_time`, `consumed_at`, `password_hash`, `user_id`
 				FROM `" . Database::table('files') . "` WHERE `id` = ?");
 			$stmt->execute([$fileId]);
 			$row = $stmt->fetch(PDO::FETCH_ASSOC);
@@ -178,53 +119,12 @@ final class FileRepository
 		}
 	}
 
-	/** True if the file carries a password hash. */
 	public static function isProtected(string $fileId): bool
 	{
-		$pdo = Database::getInstance();
-		if (!$pdo) {
-			return false;
-		}
-		$table = Database::table('files');
-		try {
-			$stmt = $pdo->prepare("SELECT `password_hash` FROM `{$table}` WHERE `id` = ?");
-			$stmt->execute([$fileId]);
-			$hash = $stmt->fetchColumn();
-			return !empty($hash);
-		} catch (PDOException $e) {
-			return false;
-		}
+		return self::passwordHash($fileId) !== '';
 	}
 
-	/** True when the file has no password, or the supplied one matches its hash. */
-	public static function verifyPassword(string $fileId, string $password): bool
-	{
-		if (strlen($password) > InputLimits::PASSWORD_MAX) {
-			return false;
-		}
-		$pdo = Database::getInstance();
-		if (!$pdo) {
-			return false;
-		}
-		$table = Database::table('files');
-		try {
-			$stmt = $pdo->prepare("SELECT `password_hash` FROM `{$table}` WHERE `id` = ?");
-			$stmt->execute([$fileId]);
-			$hash = $stmt->fetchColumn();
-			if ($hash === false) {
-				return false;
-			}
-			return $hash === null || $hash === '' || password_verify($password, (string) $hash);
-		} catch (PDOException $e) {
-			return false;
-		}
-	}
-
-	/**
-	 * Bounded, keyset-paginated projection for external APIs.
-	 *
-	 * @return array{files:array,next:?array{uploaded_at:int,id:string}}
-	 */
+	/** @return array{files:array,next:?array{uploaded_at:int,id:string}} */
 	public static function pageForUser(
 		int $userId,
 		int $limit,
@@ -246,7 +146,7 @@ final class FileRepository
 		try {
 			$stmt = $pdo->prepare(
 				"SELECT `id`, `original_name`, `mime_type`, `size`, `downloads`, `uploaded_at`,
-				        `one_time`, `password_hash`, `expires_at`
+				        `one_time`, `password_hash`, `expires_at`, `max_downloads`, `on_limit_action`, `sha256`
 				 FROM `{$table}` WHERE {$where}
 				 ORDER BY `uploaded_at` DESC, `id` DESC LIMIT ?"
 			);
@@ -272,11 +172,10 @@ final class FileRepository
 				] : null,
 			];
 		} catch (PDOException $e) {
-			return ['files' => [], 'next' => null];
+			throw Database::unavailable('A page of files', $e);
 		}
 	}
 
-	/** One of a user's files by id, or null if it isn't theirs. */
 	public static function oneForUser(int $userId, string $fileId): ?array
 	{
 		$pdo = Database::getInstance();
@@ -294,7 +193,6 @@ final class FileRepository
 		}
 	}
 
-	/** Aggregate file stats for a user: count, total size, total downloads. */
 	public static function statsForUser(int $userId): array
 	{
 		$pdo = Database::getInstance();

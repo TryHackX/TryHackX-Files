@@ -19,27 +19,26 @@ User=__USER__
 Group=__GROUP__
 WorkingDirectory=__APP_DIR__
 EnvironmentFile=-/etc/default/filehost
-# print() output goes to a pipe, where Python buffers 8 KiB; warnings must reach the journal now.
+# Python buffers a pipe; warnings must reach the journal at once.
 Environment=PYTHONUNBUFFERED=1
 ExecStart=__APP_DIR__/venv/bin/python __APP_DIR__/upload_server.py
 Restart=on-failure
 RestartSec=5
 
-# Resource limits. Every transfer holds a client socket plus a file descriptor, the soft default
-# of 1024 is reached at roughly 500 simultaneous downloads. The memory cap is a share of the
-# machine's RAM so it stays correct on any host: past MemoryHigh the unit is throttled, past
-# MemoryMax only this unit is OOM-killed (and restarted) instead of MariaDB or PHP-FPM.
+# Every transfer holds a socket and a descriptor; the default of 1024 ends at about 500 downloads. The memory
+# limits are shares of the machine: past MemoryHigh the unit slows down, past MemoryMax a process of this unit
+# is ended instead of MariaDB or PHP-FPM.
 LimitNOFILE=65536
 TasksMax=512
-MemoryHigh=60%
-MemoryMax=75%
+MemoryHigh=30%
+MemoryMax=40%
+OOMPolicy=continue
 
 # Hardening
 NoNewPrivileges=true
 PrivateTmp=true
 PrivateDevices=true
-# strict = the whole file system is read-only for the service except ReadWritePaths. The code,
-# the virtual environment and config/ cannot be modified by a compromised process.
+# Everything is read-only for the service except ReadWritePaths.
 ProtectSystem=strict
 # install-debian.sh switches this to read-only when the application lives under /home or /root.
 ProtectHome=true
@@ -56,17 +55,15 @@ RestrictNamespaces=true
 RestrictRealtime=true
 RestrictSUIDSGID=true
 LockPersonality=true
-# The service listens on 127.0.0.1:8001 and needs no capability at all.
+# 127.0.0.1:8001 needs no capability at all.
 CapabilityBoundingSet=
 AmbientCapabilities=
-# AF_UNIX: MariaDB socket, journald, asyncio. AF_INET/AF_INET6: listener, TCP database and
-# webhook delivery. AF_NETLINK: glibc name resolution and interface enumeration.
+# AF_UNIX: MariaDB, journald, asyncio. AF_INET/AF_INET6: listener, TCP database, webhooks. AF_NETLINK: glibc name
+# resolution.
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 SystemCallArchitectures=native
-# The standard "ordinary daemon" system call set (covers Python, Pillow, the bundled ffmpeg and
-# the PHP cleanup child). A call outside it returns EPERM and is reported by the program instead
-# of killing it with SIGSYS. MemoryDenyWriteExecute is deliberately not set: ffmpeg and cffi
-# may map writable+executable memory.
+# A call outside this set returns EPERM instead of killing the program. MemoryDenyWriteExecute is not set on
+# purpose: ffmpeg and cffi may map memory that is writable and executable.
 SystemCallFilter=@system-service
 SystemCallErrorNumber=EPERM
 

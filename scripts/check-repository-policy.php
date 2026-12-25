@@ -1,13 +1,4 @@
 <?php
-/**
- * Lightweight repository supply-chain and secret policy checks.
- *
- * This complements (rather than replaces) language-aware analyzers: it fails CI when a
- * third-party GitHub Action is tag-pinned, a lock file loses hashes or no longer satisfies the
- * requirements it was compiled from, a floating `latest` container appears, or a tracked file
- * contains a well-known credential shape. tests/php/RepositoryPolicyTest.php proves each rule
- * on a mutated copy.
- */
 
 if (PHP_SAPI !== 'cli') {
 	http_response_code(404);
@@ -21,7 +12,6 @@ $workflowFiles = glob($root . '/.github/workflows/*.{yml,yaml}', GLOB_BRACE) ?: 
 foreach ($workflowFiles as $workflow) {
 	$lines = file($workflow, FILE_IGNORE_NEW_LINES) ?: [];
 	foreach ($lines as $index => $line) {
-		// Both `uses:` under a named step and the `- uses:` step shorthand.
 		if (!preg_match('/^\s*(?:-\s+)?uses:\s*([^\s#]+)/', $line, $match)) {
 			continue;
 		}
@@ -39,20 +29,12 @@ foreach ($workflowFiles as $workflow) {
 	}
 }
 
-/** A package name in PEP 503 form, so `Pillow`/`pillow` and `typing_extensions`/`typing-extensions` match. */
 function policyNormaliseName(string $name): string
 {
 	return strtolower((string) preg_replace('/[-_.]+/', '-', $name));
 }
 
-/**
- * The pins of a pip lock file: normalised name => version, environment marker, hash count.
- *
- * Understands the `name==1.2.3 ; marker \` + `    --hash=sha256:...` layout that
- * `uv pip compile --generate-hashes` writes.
- *
- * @return array<string, array{version: string, marker: string, hashes: int}>
- */
+/** @return array<string, array{version: string, marker: string, hashes: int}> */
 function policyParseLock(string $content): array
 {
 	$pins = [];
@@ -70,13 +52,7 @@ function policyParseLock(string $content): array
 	return $pins;
 }
 
-/**
- * The requirements of a human-maintained requirements file: normalised name => the version
- * specifiers on its line (`>=0.143.2`, `==0.17.1`; none for a bare name). Comments, options
- * such as `-r`, extras and environment markers are skipped.
- *
- * @return array<string, list<string>>
- */
+/** @return array<string, list<string>> */
 function policyParseRequirements(string $content): array
 {
 	$requirements = [];
@@ -94,11 +70,6 @@ function policyParseRequirements(string $content): array
 	return $requirements;
 }
 
-/**
- * Whether a locked version satisfies one specifier. Only the numeric release segment is
- * compared (`0.143` equals `0.143.0`), which covers the final releases the locks pin; `null`
- * means the specifier is not understood, so the caller reports it instead of passing it.
- */
 function policySatisfies(string $version, string $specifier): ?bool
 {
 	if (!preg_match('/^(~=|===|==|!=|<=|>=|<|>)\s*(\d+(?:\.\d+)*)(\.\*)?$/', $specifier, $match)
@@ -128,7 +99,6 @@ function policySatisfies(string $version, string $specifier): ?bool
 		'<=' => $order <= 0,
 		'>' => $order > 0,
 		'<' => $order < 0,
-		// ~=1.4.5 means >=1.4.5 and ==1.4.*; a single segment is not a valid compatible release.
 		'~=' => count($want) > 1 ? $order >= 0 && $prefix(array_slice($want, 0, -1)) : null,
 		default => null,
 	};
@@ -152,8 +122,6 @@ foreach ([$root . '/requirements-lock.txt', $root . '/requirements-dev-lock.txt'
 	}
 }
 
-// The two lock files are compiled separately. A package both of them pin must have the same
-// version and marker, otherwise CI tests one set of dependencies and production runs another.
 $runtimePins = $lockPins['requirements-lock.txt'] ?? [];
 $devPins = $lockPins['requirements-dev-lock.txt'] ?? [];
 foreach ($runtimePins as $name => $pin) {
@@ -165,10 +133,6 @@ foreach ($runtimePins as $name => $pin) {
 	}
 }
 
-// Each human-maintained input must be what its lock was compiled from. A requirement added
-// without recompiling would install nothing, and a floor raised for a security fix
-// (`cryptography>=51`) would look done while production keeps installing the old pin. The dev
-// lock also contains requirements.txt; the agreement check above covers that half.
 foreach (['requirements.txt' => 'requirements-lock.txt', 'requirements-dev.txt' => 'requirements-dev-lock.txt'] as $input => $lock) {
 	$inputText = is_file($root . '/' . $input) ? (string) file_get_contents($root . '/' . $input) : '';
 	foreach (policyParseRequirements($inputText) as $name => $specifiers) {
@@ -189,8 +153,6 @@ foreach (['requirements.txt' => 'requirements-lock.txt', 'requirements-dev.txt' 
 	}
 }
 
-// Container bases must be pinned by digest so a rebuild cannot silently change the image; the
-// docker and docker-compose Dependabot ecosystems refresh tag and digest together.
 foreach ([$root . '/docker/Dockerfile', $root . '/docker-compose.yml'] as $containerFile) {
 	$content = is_file($containerFile) ? (string) file_get_contents($containerFile) : '';
 	$relative = substr($containerFile, strlen($root) + 1);
@@ -211,12 +173,10 @@ foreach ([$root . '/docker/Dockerfile', $root . '/docker-compose.yml'] as $conta
 	}
 }
 
-// The release number is written in several places by hand. A release that updates only some of
-// them leaves the sidecar, the e-mail worker or the upgrade guide announcing another version.
 $versionSources = [
 	'src/config.php' => "/define\\('APP_VERSION',\\s*'([^']+)'\\)/",
 	'scripts/mail-worker.php' => "/define\\('APP_VERSION',\\s*'([^']+)'\\)/",
-	'upload_server.py' => '/^SERVER_VERSION\s*=\s*"([^"]+)"/m',
+	'sidecar/config.py' => '/^SERVER_VERSION\s*=\s*"([^"]+)"/m',
 	'docs/MIGRATION.md' => '/upgrades a running installation to \*\*([0-9][^*]*)\*\*/',
 	'docs/P24.md' => '/\*\*Application version:\*\*\s*([0-9][^\s<]*)/',
 	'docs/ROADMAP.md' => '/for version ([0-9][^\s]*)/',
@@ -244,8 +204,6 @@ if (count(array_unique($versions)) > 1) {
 	$errors[] = 'the application version differs between files: ' . implode(', ', $summary);
 }
 
-// Every PHPUnit phar the workflow downloads has its SHA-256 documented next to the command a
-// developer runs locally, so the two cannot drift apart.
 $workflowText = is_file($root . '/.github/workflows/ci.yml') ? (string) file_get_contents($root . '/.github/workflows/ci.yml') : '';
 $testsReadme = is_file($root . '/tests/README.md') ? (string) file_get_contents($root . '/tests/README.md') : '';
 if (preg_match_all('/phpunit_sha256:\s*([0-9a-f]{64})/', $workflowText, $found)) {
@@ -256,8 +214,6 @@ if (preg_match_all('/phpunit_sha256:\s*([0-9a-f]{64})/', $workflowText, $found))
 	}
 }
 
-// The same file tells developers which uv compiles the locks. It has to be the one
-// requirements-dev.txt pins, otherwise the documented commands run a resolver CI never used.
 $devRequirements = is_file($root . '/requirements-dev.txt') ? (string) file_get_contents($root . '/requirements-dev.txt') : '';
 if (preg_match('/^\s*uv\s*==\s*([^\s;#]+)/mi', $devRequirements, $uvPin)) {
 	preg_match_all('/\buv==([^\s`]+)/', $testsReadme, $documentedUv);
@@ -266,9 +222,6 @@ if (preg_match('/^\s*uv\s*==\s*([^\s;#]+)/mi', $devRequirements, $uvPin)) {
 	}
 }
 
-// Keep the pre-install process contract and destructive smoke test in sync. A typo in the
-// Supervisor program name previously made the lease-recovery smoke fail only inside Docker,
-// while eager worker startup could exhaust its retries before the installer created config.
 $supervisor = (string) @file_get_contents($root . '/docker/supervisord.conf');
 $dockerfile = (string) @file_get_contents($root . '/docker/Dockerfile');
 $waitForInstall = (string) @file_get_contents($root . '/docker/wait-for-install.sh');
@@ -280,6 +233,9 @@ if (!str_contains($supervisor, '[program:upload]')
 if (!str_contains($supervisor, 'command=/app/docker/wait-for-install.sh php /app/scripts/mail-worker.php')) {
 	$errors[] = 'docker/supervisord.conf must gate the mail worker until installation';
 }
+if (!preg_match('/^\[program:mail-worker\]$(?:(?!^\[).)*^startretries=(\d+)$/ms', $supervisor, $retries) || (int) $retries[1] < 100000) {
+	$errors[] = 'docker/supervisord.conf must keep restarting the mail worker while the database is down';
+}
 if (!str_contains($supervisor, 'command=/app/docker/wait-for-install.sh /bin/sh -c "while true; do php /app/scripts/cleanup.php')) {
 	$errors[] = 'docker/supervisord.conf must gate cleanup until installation';
 }
@@ -287,14 +243,10 @@ if (!str_contains($dockerfile, 'chmod 0755 /app/docker/wait-for-install.sh')
 	|| !str_contains($waitForInstall, 'while [ ! -f /app/config/config.local.php ]')) {
 	$errors[] = 'docker/wait-for-install.sh must be executable and wait for the persistent config';
 }
-// The command itself, not the failure label next to it that names it, and not a comment.
 if (!preg_match('/^(?![ \t]*#).*\bsupervisorctl\s+-c\s+\S+\s+pid\s+upload\b/m', $dockerSmoke)) {
 	$errors[] = 'tests/smoke/docker-transfer.sh must target the upload Supervisor program';
 }
 
-// Authentication and the public uploader are the first CSP-clean islands. Keep API messages
-// on textContent/DOM nodes and event wiring in addEventListener so a later edit cannot silently
-// restore the former reflected-DOM-XSS sinks or inline handlers.
 foreach ([
 	$root . '/src/includes/auth_modal.php',
 	$root . '/src/includes/auth_scripts.php',
@@ -311,6 +263,10 @@ foreach ([
 	$root . '/public/assets/js/collection.js',
 	$root . '/public/assets/js/download.js',
 	$root . '/public/assets/js/index.js',
+	$root . '/public/assets/js/uploader.js',
+	$root . '/public/assets/js/upload-results.js',
+	$root . '/public/assets/js/upload-password.js',
+	$root . '/public/assets/js/upload-collection.js',
 	$root . '/public/assets/js/notifications.js',
 	$root . '/public/assets/js/panel-events.js',
 	$root . '/public/assets/js/panel-notifications.js',

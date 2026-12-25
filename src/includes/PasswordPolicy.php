@@ -2,8 +2,6 @@
 
 final class PasswordPolicy
 {
-	public const MAX_LENGTH = InputLimits::ACCOUNT_PASSWORD_MAX;
-
 	public static function violation(string $password): ?string
 	{
 		if (strlen($password) < InputLimits::accountPasswordMin()) {
@@ -24,21 +22,33 @@ final class PasswordPolicy
 		return null;
 	}
 
+	/** @return array<string, int> */
+	private static function hashOptions(): array
+	{
+		return defined('TEST_PASSWORD_COST') ? ['cost' => (int) constant('TEST_PASSWORD_COST')] : [];
+	}
+
+	public static function hash(string $password): string
+	{
+		return password_hash($password, PASSWORD_DEFAULT, self::hashOptions());
+	}
+
+	public static function needsRehash(string $hash): bool
+	{
+		return password_needs_rehash($hash, PASSWORD_DEFAULT, self::hashOptions());
+	}
+
 	public static function isValid(string $password): bool
 	{
 		return self::violation($password) === null;
 	}
 
-	/**
-	 * The message for a violation() result, or null when there is none. One mapping for every
-	 * place a password is set — sign-up, reset, and an administrator setting one for someone.
-	 */
 	public static function errorMessage(?string $violation): ?string
 	{
 		return match ($violation) {
 			null => null,
 			'length' => __('api.pass_min_configured', ['min' => InputLimits::accountPasswordMin()]),
-			'maximum' => __('api.password_too_long'),
+			'maximum' => __('api.account_password_too_long', ['max' => InputLimits::accountPasswordMax()]),
 			'uppercase' => __('api.password_uppercase'),
 			'digit' => __('api.password_digit'),
 			'special' => __('api.password_special'),

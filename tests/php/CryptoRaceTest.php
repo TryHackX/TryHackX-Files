@@ -39,7 +39,7 @@ final class CryptoRaceTest extends TestCase
 	{
 		$command = escapeshellarg(PHP_BINARY)
 			. ' -d xdebug.mode=off -d xdebug.log='
-			. ' ' . escapeshellarg(__DIR__ . '/CryptoProcessWorker.php');
+			. ' ' . escapeshellarg(__DIR__ . '/fixtures/crypto_worker.php');
 		foreach ($arguments as $argument) {
 			$command .= ' ' . escapeshellarg($argument);
 		}
@@ -100,7 +100,7 @@ final class CryptoRaceTest extends TestCase
 		for ($i = 0; $i < 8; $i++) {
 			$command = escapeshellarg(PHP_BINARY)
 				. ' -d xdebug.mode=off -d xdebug.log='
-				. ' ' . escapeshellarg(__DIR__ . '/CryptoProcessWorker.php')
+				. ' ' . escapeshellarg(__DIR__ . '/fixtures/crypto_worker.php')
 				. ' ' . escapeshellarg($directory)
 				. ' encrypt-fallback';
 			$process = proc_open($command, $descriptors, $pipes);

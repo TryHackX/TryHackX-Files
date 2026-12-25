@@ -1,26 +1,25 @@
 <?php
+
 require_once __DIR__ . '/../ClientIp.php';
 
-/**
- * BanRepository (Faza 5 · #2).
- *
- * IP / username / email blacklist with optional expiry. Extracted from the Database
- * god-object; the matching Database::* methods delegate here. Expired entries are
- * cleaned lazily on read (single row in details(), bulk before listing) — these are
- * admin/moderation paths, not the upload/download hot paths.
- *
- * Address bans follow the throttling key (filehostThrottleKey): an IPv4 address is banned
- * as itself, an IPv6 one as its /64 network. A client handed a /64 picks any of 2^64
- * addresses, and privacy extensions rotate them daily anyway, so banning the exact address
- * stopped only the address used at the time of the ban.
- */
 final class BanRepository
 {
-	/**
-	 * The value an address ban is stored under: IPv4 (also IPv4-mapped IPv6) as the dotted
-	 * address, any other IPv6 address as its /64 network key ("2001:db8:1:2::/64"), which an
-	 * administrator may also type directly. Anything that is not an address is left as typed.
-	 */
+	public const TYPES = ['ip', 'email', 'username'];
+	public const LONGEST_SECONDS = 10 * 365 * 86400;
+
+	public static function isAddress(string $value): bool
+	{
+		if (preg_match('#\A(.+)/64\z#', $value, $match) === 1) {
+			return filter_var($match[1], FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false;
+		}
+		return filter_var($value, FILTER_VALIDATE_IP) !== false;
+	}
+
+	public static function coversVisitor(string $address): bool
+	{
+		return self::normaliseIpValue($address) === filehostThrottleKey(getClientIP());
+	}
+
 	public static function normaliseIpValue(string $value): string
 	{
 		$value = trim($value);
@@ -34,8 +33,13 @@ final class BanRepository
 		return $value;
 	}
 
-	public static function add(string $type, string $value, ?int $expiresAt = null, string $reason = ''): bool
-	{
+	public static function add(
+		string $type,
+		string $value,
+		?int $expiresAt = null,
+		string $reason = '',
+		?int $userId = null
+	): bool {
 		$pdo = Database::getInstance();
 		if (!$pdo) {
 			return false;
@@ -45,8 +49,8 @@ final class BanRepository
 		}
 		$table = Database::table('blacklists');
 		try {
-			$stmt = $pdo->prepare("INSERT INTO `{$table}` (`type`, `value`, `created_at`, `expires_at`, `reason`) VALUES (?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE `expires_at`=VALUES(`expires_at`), `reason`=VALUES(`reason`), `created_at`=VALUES(`created_at`)");
-			return $stmt->execute([$type, $value, time(), $expiresAt, $reason]);
+			$stmt = $pdo->prepare("INSERT INTO `{$table}` (`type`, `value`, `created_at`, `expires_at`, `reason`, `user_id`) VALUES (?, ?, ?, ?, ?, ?) ON DUPLICATE KEY UPDATE `expires_at`=VALUES(`expires_at`), `reason`=VALUES(`reason`), `created_at`=VALUES(`created_at`), `user_id`=VALUES(`user_id`)");
+			return $stmt->execute([$type, $value, time(), $expiresAt, $reason, $userId]);
 		} catch (PDOException $e) {
 			return false;
 		}
@@ -67,15 +71,47 @@ final class BanRepository
 		}
 	}
 
+	public static function find(int $id): ?array
+	{
+		$pdo = Database::getInstance();
+		if (!$pdo) {
+			return null;
+		}
+		$stmt = $pdo->prepare("SELECT * FROM `" . Database::table('blacklists') . "` WHERE `id` = ?");
+		$stmt->execute([$id]);
+		return $stmt->fetch(PDO::FETCH_ASSOC) ?: null;
+	}
+
+	/** @return list<array{type: string, value: string}> */
+	public static function liftForAccount(int $userId, string $username, string $email): array
+	{
+		$pdo = Database::getInstance();
+		if (!$pdo) {
+			return [];
+		}
+		$table = Database::table('blacklists');
+		$stmt = $pdo->prepare(
+			"SELECT `id`, `type`, `value`, `expires_at` FROM `{$table}`
+			 WHERE (`type` = 'username' AND `value` = ?)
+			    OR (`type` = 'email' AND `value` = ?)
+			    OR `user_id` = ?
+			 ORDER BY `type`, `value`"
+		);
+		$stmt->execute([$username, $email, $userId]);
+		$lifted = [];
+		foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+			if (self::remove((int) $row['id']) && (!$row['expires_at'] || (int) $row['expires_at'] >= time())) {
+				$lifted[] = ['type' => (string) $row['type'], 'value' => (string) $row['value']];
+			}
+		}
+		return $lifted;
+	}
+
 	public static function isBanned(string $type, string $value): bool
 	{
 		return self::details($type, $value) !== null;
 	}
 
-	/**
-	 * The ban that applies to $value, or null. For an address that is a ban of the exact
-	 * address (rows written before bans were stored per network) or of its /64.
-	 */
 	public static function details(string $type, string $value): ?array
 	{
 		$pdo = Database::getInstance();
@@ -95,7 +131,6 @@ final class BanRepository
 			);
 			$stmt->execute(array_merge([$type], $values));
 			foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
-				// Expired? auto-clean this row and treat it as not banned.
 				if ($row['expires_at'] && $row['expires_at'] < time()) {
 					$pdo->prepare("DELETE FROM `{$table}` WHERE `id` = ?")->execute([$row['id']]);
 					continue;
@@ -108,7 +143,7 @@ final class BanRepository
 		}
 	}
 
-	public static function list(int $page = 1, int $limit = 20): array
+	public static function list(int $page = 1, int $limit = 20, string $search = ''): array
 	{
 		$pdo = Database::getInstance();
 		if (!$pdo) {
@@ -116,15 +151,32 @@ final class BanRepository
 		}
 
 		$table = Database::table('blacklists');
-		$offset = ($page - 1) * $limit;
+		$offset = (max(1, $page) - 1) * $limit;
+		$where = '';
+		$filter = [];
+		$search = trim($search);
+		if ($search !== '') {
+			$where = "WHERE `value` LIKE :part ESCAPE '!'";
+			$filter[':part'] = Database::likeContains($search);
+			if (self::isAddress($search)) {
+				$where .= " OR (`type` = 'ip' AND `value` = :network)";
+				$filter[':network'] = self::normaliseIpValue($search);
+			}
+		}
 
 		try {
-			// Auto-clean expired before listing.
 			$pdo->exec("DELETE FROM `{$table}` WHERE `expires_at` IS NOT NULL AND `expires_at` < " . time());
 
-			$total = (int) $pdo->query("SELECT COUNT(*) FROM `{$table}`")->fetchColumn();
+			$count = $pdo->prepare("SELECT COUNT(*) FROM `{$table}` {$where}");
+			$count->execute($filter);
+			$total = (int) $count->fetchColumn();
 
-			$stmt = $pdo->prepare("SELECT * FROM `{$table}` ORDER BY `created_at` DESC LIMIT :limit OFFSET :offset");
+			$stmt = $pdo->prepare(
+				"SELECT * FROM `{$table}` {$where} ORDER BY `created_at` DESC, `id` DESC LIMIT :limit OFFSET :offset"
+			);
+			foreach ($filter as $name => $value) {
+				$stmt->bindValue($name, $value, PDO::PARAM_STR);
+			}
 			$stmt->bindValue(':limit', $limit, PDO::PARAM_INT);
 			$stmt->bindValue(':offset', $offset, PDO::PARAM_INT);
 			$stmt->execute();

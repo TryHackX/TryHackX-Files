@@ -1,17 +1,16 @@
 <?php
-/** Promo codes panel modals. Runs in modals.php scope. */
+
 if (!defined('APP_ROOT')) {
 	exit;
 }
 ?>
-<!-- Promo code form (runda 9) -->
-<div class="modal-bg" id="promoFormModal">
+<div class="modal-bg" id="promoFormModal" data-guard="form">
 	<div class="modal modal-md">
 		<div class="modal-header">
 			<h3><i class="fa-solid fa-ticket"></i> <span id="promoFormTitle"><?= _h('panel.promo.form_title') ?></span></h3>
-			<button class="btn-icon modal-close" aria-label="<?= _h('common.close') ?>" data-fh-click="closeModal('promoFormModal')"><i class="fa-solid fa-xmark"></i></button>
+			<button class="btn-icon modal-close" aria-label="<?= _h('common.close') ?>" data-fh-click="leaveModal(this)"><i class="fa-solid fa-xmark"></i></button>
 		</div>
-		<div class="modal-body">
+		<form class="modal-body" novalidate data-fh-submit="savePromoForm()">
 			<div id="promoFormMessage" class="auth-message"></div>
 			<input type="hidden" id="promoFormId">
 			<div class="form-group">
@@ -57,8 +56,8 @@ if (!defined('APP_ROOT')) {
 			</div>
 			<div class="modal-btns">
 				<button type="button" class="btn" data-fh-click="closeModal('promoFormModal')"><?= _h('common.cancel') ?></button>
-				<button type="button" class="btn btn-primary" data-fh-click="savePromoForm()"><?= _h('common.save') ?></button>
+				<button type="submit" class="btn btn-primary"><?= _h('common.save') ?></button>
 			</div>
-		</div>
+		</form>
 	</div>
 </div>

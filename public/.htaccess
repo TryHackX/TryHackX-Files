@@ -1,42 +1,37 @@
 Options -Indexes -MultiViews
 
+# A page of this site instead of the plain one of the server. When the site is installed in a
+# folder of a domain the address does not match and the server shows its own page, as before.
+ErrorDocument 403 /error.php
+ErrorDocument 404 /error.php
+ErrorDocument 502 /error.php
+ErrorDocument 503 /error.php
+ErrorDocument 504 /error.php
+
 <IfModule mod_rewrite.c>
 	RewriteEngine On
 
-	# Proxy uploads and downloads to the Python server (streaming, zero-copy sendfile).
-	# Downloads and ZIPs pass through unchanged (no-gzip): mod_deflate would otherwise compress
-	# text and JSON files on the fly, which drops Content-Length (no size or time left in the
-	# browser) and costs a CPU core per stream.
+	# Uploads and downloads go to the Python server. no-gzip: mod_deflate would compress text files on the
+	# fly, drop Content-Length and take a processor core for every transfer.
 	RewriteRule ^api/upload(/.*)?$ http://127.0.0.1:8001/upload$1 [P,L]
 	RewriteRule ^api/download(/.*)?$ http://127.0.0.1:8001/download$1 [P,L,E=no-gzip:1]
 	RewriteRule ^api/collection(/.*)?$ http://127.0.0.1:8001/collection$1 [P,L,E=no-gzip:1]
+	RewriteRule ^api/preview(/.*)?$ http://127.0.0.1:8001/preview$1 [P,L,E=no-gzip:1]
 	RewriteRule ^api/sharex(/.*)?$ http://127.0.0.1:8001/sharex$1 [P,L]
 	RewriteRule ^api/thumb(/.*)?$ http://127.0.0.1:8001/thumb$1 [P,L]
 
-	# NOTE: /metrics is deliberately NOT proxied. The upload server binds to loopback, so
-	# Prometheus scrapes it directly at 127.0.0.1:8001/metrics on this host. Without a token
-	# it answers only callers that reach it directly; everything proxied from here carries the
-	# X-Forwarded-For header Apache adds and would be refused. To scrape from another host,
-	# set the `metrics_token` setting first, then add a rule.
+	# /metrics is not proxied on purpose. Prometheus asks 127.0.0.1:8001/metrics on this machine; to ask from
+	# another one, set the `metrics_token` setting first and then add a rule.
 
-	# REST API v1 — served by PHP (not proxied). Pass the Authorization header through to
-	# PHP (mod_php often drops it) so Bearer-key auth works.
+	# REST API v1 is PHP. mod_php often drops the Authorization header, so it is passed on here.
 	RewriteRule ^api/v1/?(.*)$ apiv1.php?path=$1 [QSA,L,E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
 	RewriteRule ^api/qr(/.*)?$ http://127.0.0.1:8001/qr$1 [P,L]
 
-	# Same treatment for api.php: the premium activation endpoint is called by a payment
-	# provider's webhook with `Authorization: Bearer <token>`, and mod_php drops that header
-	# unless it is put back here. Without this only the X-Premium-Token fallback works.
+	# The same for api.php: a payment provider calls the activation endpoint with a Bearer token.
 	RewriteCond %{HTTP:Authorization} .
 	RewriteRule ^api\.php$ - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
 
-	# Clean addresses for the pages a visitor is handed a link to. `/premium` reads as part of
-	# the site; `/premium.php` reads as a file someone left lying around. The `.php` forms keep
-	# working — bookmarks, old links and the checkout's own `continueUrl` must not break —
-	# they simply stop being what gets handed out.
-	#
-	# Guarded by !-f / !-d so a real file or directory is never rewritten: assets, the API and
-	# the installer are untouched.
+	# Short addresses; the .php ones keep working. Real files and directories are never rewritten.
 	RewriteCond %{REQUEST_FILENAME} !-f
 	RewriteCond %{REQUEST_FILENAME} !-d
 	RewriteRule ^premium/?$ premium.php [L,QSA]
@@ -45,19 +40,27 @@ Options -Indexes -MultiViews
 	RewriteCond %{REQUEST_FILENAME} !-d
 	RewriteRule ^panel/?$ panel.php [L,QSA]
 
-	# Ad networks fetch /ads.txt at the domain root, but .txt is denied wholesale by the
-	# FilesMatch block below — so the file is emitted by PHP from the `ads_txt_content`
-	# setting instead of existing on disk.
+	RewriteCond %{REQUEST_FILENAME} !-f
+	RewriteCond %{REQUEST_FILENAME} !-d
+	RewriteRule ^(rules|privacy|contact)/?$ page.php?name=$1 [L,QSA]
+
+	# The addresses files and collections are shared under (src/includes/ShareLinks.php).
+	RewriteRule ^f/([A-Za-z0-9_-]{1,32})/?$ download.php?id=$1 [L,QSA]
+	RewriteRule ^c/([A-Za-z0-9_-]{1,32})/?$ collection.php?id=$1 [L,QSA]
+	RewriteRule ^d/([A-Za-z0-9_-]{1,32})/?$ drop.php?id=$1 [L,QSA]
+
+	# PHP-FPM answers a missing script with a line of its own ("File not found.").
+	RewriteCond %{REQUEST_FILENAME} !-f
+	RewriteRule \.php$ - [R=404,L]
+
+	# PHP answers /ads.txt from the `ads_txt_content` setting; there is no such file.
 	RewriteRule ^ads\.txt$ adstxt.php [L]
+	RewriteRule ^robots\.txt$ robotstxt.php [L]
+	RewriteRule ^(?:\.well-known/)?security\.txt$ securitytxt.php [L]
 </IfModule>
 
-# Only the Python upload server limits uploads: it enforces the per-file limit of the
-# uploader's group and the system-wide limit, and answers an oversized Content-Length with its
-# own 413. Apache 2.4 does not apply LimitRequestBody to the bodies it proxies with [P]
-# (checked on 2.4.65), so this states the rule rather than changing it: should a build or a
-# later version apply its 1 GiB default (2.4.54+) or a server-wide limit to these two routes,
-# uploads above it would fail with Apache's HTML 413 before the upload server saw them.
-# "0" = no limit; every other request keeps Apache's default.
+# Only the upload server limits uploads: it knows the limit of the uploader's group and answers with its own
+# 413. 0 = Apache adds no limit to these two routes.
 <If "%{REQUEST_URI} =~ m#/api/(?:upload|sharex)(?:/|$)#">
 	LimitRequestBody 0
 </If>
@@ -67,31 +70,13 @@ Options -Indexes -MultiViews
 	Header always set X-Frame-Options "SAMEORIGIN"
 	Header always set Referrer-Policy "strict-origin-when-cross-origin"
 
-	# Content-Security-Policy — the FALLBACK ONLY, and deliberately scoped to static files.
-	#
-	# PHP emits this header itself for every document it serves (config.php,
-	# emitContentSecurityPolicy) so the policy can follow the settings: which captcha provider
-	# is selected, and whether AdSense may render. That only works if PHP's header is the ONLY
-	# one on the response — a browser given two Content-Security-Policy headers enforces both,
-	# i.e. their intersection, so anything PHP admits that this line does not is still blocked.
-	#
-	# `setifempty` was supposed to prevent the duplicate and does not: with PHP-FPM behind
-	# mod_proxy_fcgi, mod_headers runs its fixup before the backend's headers are merged in, so
-	# the table it inspects is still empty and it adds a second policy anyway. Verified on the
-	# live server 2026-08-25 — every PHP page carried two CSP headers. That is why the header
-	# is now confined to the extensions Apache serves from disk itself: assets never get one
-	# from PHP, and documents never get one from here.
-	#
-	# Do not widen this back to every response, and do not switch it to `always set`.
-	#
-	# frame-src keeps 'self' for the same reason it always did: the download page renders a PDF
-	# preview in an <iframe src="api.php?action=preview&…">, and without it the frame stays
-	# blank with a CSP violation. Framing our own origin is already limited by
-	# frame-ancestors 'self'.
+	# For static files only. PHP sends a policy of its own with every document, and a browser given two policies
+	# enforces both. `setifempty` does not help: behind mod_proxy_fcgi the backend's header is not there yet when
+	# it is checked. Do not widen this to every response and do not use `always set`.
+	# frame-src needs 'self' for the PDF preview.
 	<FilesMatch "\.(?:js|mjs|css|png|jpe?g|gif|svg|webp|avif|ico|woff2?|ttf|eot|map|txt|json|webmanifest)$">
 		Header setifempty Content-Security-Policy "default-src 'self'; script-src 'self'; script-src-attr 'none'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'self'"
-		# HSTS for the same static files, and only over HTTPS. Documents get it from PHP
-		# (config.php, emitStrictTransportSecurity) under the same condition.
+		# HSTS for the same files, over HTTPS only. Documents get it from PHP.
 		Header always set Strict-Transport-Security "max-age=31536000" "expr=%{HTTPS} == 'on'"
 	</FilesMatch>
 	Header always set Permissions-Policy "geolocation=(), microphone=(), camera=()"
@@ -107,11 +92,9 @@ Options -Indexes -MultiViews
 	</IfModule>
 </FilesMatch>
 
-# /ads.txt must get past the .txt deny above: the access check runs against the requested
-# filename BEFORE the rewrite to adstxt.php happens, so without this the request dies as
-# 403 and the emitter is never reached. No physical ads.txt exists — the rewrite is
-# unconditional, so this grants access to the PHP emitter only.
-<Files "ads.txt">
+# The rule above refuses every .txt before the rewrites run, so these three addresses, answered by PHP, are
+# let through here.
+<FilesMatch "^(?:ads|robots|security)\.txt$">
 	<IfModule mod_authz_core.c>
 		Require all granted
 	</IfModule>
@@ -119,16 +102,15 @@ Options -Indexes -MultiViews
 		Order Deny,Allow
 		Allow from all
 	</IfModule>
-</Files>
+</FilesMatch>
 
 <IfModule mod_deflate.c>
 	AddOutputFilterByType DEFLATE text/html text/plain text/xml text/css text/javascript application/javascript application/json
 </IfModule>
 
 <IfModule mod_expires.c>
-	# Long lifetimes, but only for what Apache serves from disk: every page links its scripts
-	# and styles with a ?v= version, so a release is fetched afresh anyway. Proxied transfers
-	# and PHP answers set their own caching and must not get an Expires header from here.
+	# Every page links its scripts and styles with a ?v= version, so a release is fetched afresh. Not for proxied
+	# transfers and answers of PHP.
 	<FilesMatch "\.(?:js|mjs|css|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf)$">
 		ExpiresActive On
 		ExpiresByType image/jpeg "access plus 1 month"
@@ -138,8 +120,7 @@ Options -Indexes -MultiViews
 		ExpiresByType image/svg+xml "access plus 1 month"
 		ExpiresByType font/woff2 "access plus 1 month"
 		ExpiresByType text/css "access plus 1 week"
-		# Apache's mime.types and Debian's media-types serve .js as text/javascript; older
-		# tables still say application/javascript.
+		# Older tables of types say application/javascript.
 		ExpiresByType text/javascript "access plus 1 week"
 		ExpiresByType application/javascript "access plus 1 week"
 	</FilesMatch>

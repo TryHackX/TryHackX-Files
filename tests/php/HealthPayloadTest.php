@@ -2,28 +2,17 @@
 
 use PHPUnit\Framework\TestCase;
 
-if (!defined('APP_ROOT')) {
-	define('APP_ROOT', PROJECT_ROOT . '/src');
-}
-if (!defined('APP_VERSION')) {
-	define('APP_VERSION', 'test');
-}
 require_once PROJECT_ROOT . '/src/includes/Lang.php';
-require_once PROJECT_ROOT . '/src/includes/api/FileController.php';
+require_once PROJECT_ROOT . '/src/includes/SystemHealth.php';
 
-/**
- * The public `api.php?action=health` relays the upload server's loopback-only /health. That
- * body names the absolute uploads directory and the config-file state, so the relay must keep
- * only "up or down" — and say nothing about versions either.
- */
 final class HealthPayloadTest extends TestCase
 {
 	public function testRelayKeepsOnlyUpOrDown(): void
 	{
-		$payload = FileController::publicHealthPayload([
+		$payload = SystemHealth::working([
 			'status' => 'ok',
 			'version' => '9.9.9',
-			'schema_version' => 64,
+			'schema_version' => Database::CURRENT_SCHEMA_VERSION,
 			'uploads_dir' => '/srv/files/uploads',
 			'config_exists' => true,
 			'database_configured' => true,
@@ -46,19 +35,20 @@ final class HealthPayloadTest extends TestCase
 	{
 		$this->assertSame(
 			[
-				'success' => true,
+				'success' => false,
 				'php' => ['database_connected' => false],
 				'python' => null,
 				'python_running' => false,
 			],
-			FileController::publicHealthPayload(null, false)
+			SystemHealth::working(null, false)
 		);
 	}
 
 	public function testUnexpectedSidecarFieldsCannotLeakThroughStatus(): void
 	{
-		$payload = FileController::publicHealthPayload(['status' => ['nested' => 'x']], true);
+		$payload = SystemHealth::working(['status' => ['nested' => 'x']], true);
 
+		$this->assertFalse($payload['success']);
 		$this->assertSame('unknown', $payload['python']['status'] ?? null);
 		$this->assertFalse($payload['python']['database_connected'] ?? true);
 	}

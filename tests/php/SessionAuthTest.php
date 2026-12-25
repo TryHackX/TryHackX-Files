@@ -68,11 +68,6 @@ final class SessionAuthTest extends RepoTestCase
 		$this->assertSame('user', $_SESSION['user_role']);
 	}
 
-	/**
-	 * A database that cannot answer makes the request anonymous — and nothing more. It used to
-	 * tear the session down and delete the device's "stay signed in" token, so a database
-	 * restart signed out everyone who loaded a page during it.
-	 */
 	public function testAnUnanswerableDatabaseDoesNotDestroyTheSessionOrTheDeviceToken(): void
 	{
 		$user = $this->user();
@@ -82,9 +77,8 @@ final class SessionAuthTest extends RepoTestCase
 		$this->assertNotSame('', $cookie);
 		$_COOKIE[RememberTokenRepository::COOKIE] = $cookie;
 		SessionAuth::establish($user);
-		$_SESSION['is_admin'] = true; // a stale privilege flag must not survive the outage
+		$_SESSION['is_admin'] = true;
 
-		// A connection whose `users` table does not exist: every lookup fails.
 		$instance = new ReflectionProperty(Database::class, 'instance');
 		$working = $instance->getValue();
 		$broken = new PDO(

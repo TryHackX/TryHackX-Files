@@ -1,16 +1,10 @@
 (function () {
 	'use strict';
 
-	const bootstrap = document.getElementById('panelBootstrap');
-	let panel = {};
-	try {
-		panel = JSON.parse(bootstrap?.dataset.config || '{}');
-	} catch {
-		panel = {};
-	}
+	const panel = window.FHUtil.readConfig('panelBootstrap');
 
 	const t = (key, params) => window.t(key, params);
-	const formatDate = window.FHUtil.formatDate;
+	const { formatDate } = window.FHUtil;
 	const api = () => window.FHApi;
 	const showModal = (id) => window.showModal(id);
 	const closeModal = (id) => window.closeModal(id);
@@ -23,8 +17,6 @@
 	let lastRecoveryCodes = [];
 	let qrObjectUrl = null;
 
-	// The panel's shared helper. The local copy set the colour class without `show`, and an
-	// .auth-message stays display:none until shown, so none of this module's messages appeared.
 	const flashMessage = (...args) => window.flashMessage(...args);
 
 	function emptyRow(columns, message) {
@@ -37,9 +29,10 @@
 		return row;
 	}
 
-	function textCell(value) {
+	function dateCell(at, never = '') {
 		const cell = document.createElement('td');
-		cell.textContent = String(value ?? '');
+		cell.dataset.sortValue = String(Number(at) || 0);
+		cell.append(at ? document.createTextNode(formatDate(at)) : mutedText(never));
 		return cell;
 	}
 
@@ -68,6 +61,7 @@
 
 	function actionCell(button) {
 		const cell = document.createElement('td');
+		cell.className = 'col-actions';
 		const actions = document.createElement('div');
 		actions.className = 'actions';
 		actions.append(button);
@@ -75,8 +69,12 @@
 		return cell;
 	}
 
+	const scopeBoxes = () => [...document.querySelectorAll('[name="akScope"]')];
+
 	function openCreateApiKey() {
 		document.getElementById('akLabel').value = '';
+		document.getElementById('akDays').value = '0';
+		scopeBoxes().forEach(box => { box.checked = box.value === 'upload'; });
 		document.getElementById('akFormView').style.display = '';
 		document.getElementById('akResultView').style.display = 'none';
 		const message = document.getElementById('createApiKeyMessage');
@@ -89,7 +87,6 @@
 		setTimeout(() => document.getElementById('akLabel')?.focus(), 60);
 	}
 
-	/** One in flight at a time: the API does not de-duplicate, so a double click made two. */
 	function submitCreateApiKey() {
 		return window.FHUi.singleFlight('panel-apikey-create', submitCreateApiKeyNow);
 	}
@@ -97,7 +94,11 @@
 	async function submitCreateApiKeyNow() {
 		const label = document.getElementById('akLabel').value.trim();
 		try {
-			const result = await api().post('user_create_api_key', { label });
+			const result = await api().post('user_create_api_key', {
+				label,
+				scopes: scopeBoxes().filter(box => box.checked).map(box => box.value),
+				days: Number(document.getElementById('akDays').value)
+			});
 			if (!result.success) {
 				flashMessage(
 					'createApiKeyMessage',
@@ -115,6 +116,10 @@
 				label: result.label || ''
 			};
 			document.getElementById('akKey').value = result.key;
+			const onlySends = result.scopes.join() === 'upload';
+			document.getElementById('akSharex').hidden = !onlySends;
+			document.getElementById('akSharexHint').hidden = !onlySends;
+			document.getElementById('akSharexOwn').hidden = onlySends;
 			document.getElementById('akFormView').style.display = 'none';
 			document.getElementById('akResultView').style.display = '';
 			await loadApiKeys();
@@ -137,7 +142,6 @@
 		try {
 			host = new URL(lastCreatedKey.endpoint).host;
 		} catch {
-			// Keep the neutral filename when the server returned an invalid endpoint.
 		}
 		const config = {
 			Version: '14.1.0',
@@ -150,47 +154,34 @@
 				'X-Filename': '{filename}'
 			},
 			Body: 'Binary',
-			URL: lastCreatedKey.urlTemplate + '$json:id$',
-			ThumbnailURL: lastCreatedKey.embedTemplate + '$json:id$',
-			DeletionURL: lastCreatedKey.deleteTemplate
-				+ '$json:id$&token=$json:delete_token$',
-			ErrorMessage: '$json:detail$'
+			URL: lastCreatedKey.urlTemplate + '{json:id}',
+			ThumbnailURL: lastCreatedKey.embedTemplate + '{json:id}',
+			DeletionURL: lastCreatedKey.deleteTemplate + '{json:id}&token={json:delete_token}',
+			ErrorMessage: '{json:detail}'
 		};
-		downloadBlob(
+		window.FHUtil.saveBlob(
 			new Blob([JSON.stringify(config, null, 2)], { type: 'application/json' }),
 			'tryhackx-files-' + host.replace(/[^a-z0-9.-]/gi, '_') + '.sxcu'
 		);
 		notify(t('panel.apikey.sharex_downloaded'));
 	}
 
-	function downloadBlob(blob, filename) {
-		const link = document.createElement('a');
-		const objectUrl = URL.createObjectURL(blob);
-		link.href = objectUrl;
-		link.download = filename;
-		document.body.append(link);
-		link.click();
-		link.remove();
-		setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
-	}
-
-	async function loadApiKeys() {
-		const body = document.getElementById('apiKeysBody');
-		if (!body) return;
-		try {
-			const result = await api().get('user_api_keys');
-			apiKeys = result.success && Array.isArray(result.keys) ? result.keys : [];
-		} catch {
-			apiKeys = [];
+	const apiKeyTable = window.FHPanelLists.createList({
+		key: 'apikeys',
+		places: [['apiKeysBody', 7]],
+		url: () => api().url('user_api_keys'),
+		draw(data) {
+			apiKeys = data.keys || [];
+			renderApiKeys();
 		}
-		renderApiKeys();
-	}
+	});
+	const loadApiKeys = () => apiKeyTable.load();
 
 	function renderApiKeys() {
 		const body = document.getElementById('apiKeysBody');
 		if (!body) return;
 		if (!apiKeys.length) {
-			body.replaceChildren(emptyRow(5, t('panel.apikey.none')));
+			body.replaceChildren(emptyRow(7, t('panel.apikey.none')));
 			return;
 		}
 
@@ -207,16 +198,23 @@
 			code.textContent = String(key.prefix || '') + '…';
 			prefix.append(code);
 
-			const lastUsed = document.createElement('td');
-			lastUsed.append(key.lastUsedAt
-				? document.createTextNode(formatDate(key.lastUsedAt))
-				: mutedText(t('panel.apikey.never')));
+			const rights = document.createElement('td');
+			rights.textContent = key.scopes ? key.scopes.map(scope => t('panel.apikey.can_' + scope)).join(', ') : t('panel.apikey.full');
+			const until = dateCell(key.expiresAt, t('panel.apikey.forever'));
+			if (key.expired) {
+				const over = document.createElement('span');
+				over.className = 'badge badge-danger';
+				over.textContent = t('panel.apikey.expired');
+				until.append(' ', over);
+			}
 
 			row.append(
 				label,
 				prefix,
-				textCell(formatDate(key.createdAt)),
-				lastUsed,
+				dateCell(key.createdAt),
+				dateCell(key.lastUsedAt, t('panel.apikey.never')),
+				rights,
+				until,
 				actionCell(actionButton(
 					'askRevokeApiKey',
 					t('panel.apikey.revoke_tooltip'),
@@ -272,7 +270,6 @@
 		setTimeout(() => document.getElementById('whUrl')?.focus(), 60);
 	}
 
-	/** One in flight at a time: the API does not de-duplicate, so a double click made two. */
 	function submitCreateWebhook() {
 		return window.FHUi.singleFlight('panel-webhook-create', submitCreateWebhookNow);
 	}
@@ -319,19 +316,16 @@
 		);
 	}
 
-	async function loadWebhooks() {
-		const body = document.getElementById('webhooksBody');
-		if (!body) return;
-		try {
-			const result = await api().get('user_webhooks');
-			webhooks = result.success && Array.isArray(result.webhooks)
-				? result.webhooks
-				: [];
-		} catch {
-			webhooks = [];
+	const webhookTable = window.FHPanelLists.createList({
+		key: 'webhooks',
+		places: [['webhooksBody', 5]],
+		url: () => api().url('user_webhooks'),
+		draw(data) {
+			webhooks = data.webhooks || [];
+			renderWebhooks();
 		}
-		renderWebhooks();
-	}
+	});
+	const loadWebhooks = () => webhookTable.load();
 
 	function renderWebhooks() {
 		const body = document.getElementById('webhooksBody');
@@ -362,10 +356,6 @@
 				eventsCell.append(badge, document.createTextNode(' '));
 			}
 
-			const lastDelivery = document.createElement('td');
-			lastDelivery.append(webhook.lastDeliveryAt
-				? document.createTextNode(formatDate(webhook.lastDeliveryAt))
-				: mutedText(t('panel.wh.never')));
 			const status = document.createElement('td');
 			status.append(webhook.lastStatus
 				? document.createTextNode(String(webhook.lastStatus))
@@ -374,7 +364,7 @@
 			row.append(
 				urlCell,
 				eventsCell,
-				lastDelivery,
+				dateCell(webhook.lastDeliveryAt, t('panel.wh.never')),
 				status,
 				actionCell(actionButton(
 					'askDeleteWebhook',
@@ -433,9 +423,10 @@
 		show2faState('loading');
 		try {
 			const result = await api().get('user_2fa_status');
-			show2faState(result.success && result.enabled ? 'on' : 'off');
+			if (!result.success) throw new Error(result.error);
+			show2faState(result.enabled ? 'on' : 'off');
 			const count = document.getElementById('twofaRcCount');
-			if (count && result.success && result.enabled) {
+			if (count && result.enabled) {
 				const remaining = Number(result.recovery_remaining) || 0;
 				count.textContent = t('panel.2fa.rc_left', { n: remaining });
 				count.classList.toggle('recovery-low', remaining <= 2);
@@ -443,6 +434,11 @@
 		} catch {
 			loading.textContent = t('panel.2fa.status_failed');
 		}
+	}
+
+	function accessNote(result) {
+		const keys = Number(result.revoked_keys) || 0;
+		return ' ' + t('panel.2fa.others_out') + (keys ? ' ' + t('panel.2fa.keys_gone', { n: keys }) : '');
 	}
 
 	function clearQrObjectUrl() {
@@ -523,7 +519,7 @@
 				return;
 			}
 			clearQrObjectUrl();
-			notify(t('panel.2fa.enabled'), 'success', button);
+			notify(t('panel.2fa.enabled') + accessNote(result), 'success', button);
 			show2faState('on');
 			if (Array.isArray(result.recovery_codes) && result.recovery_codes.length) {
 				showRecoveryCodes(result.recovery_codes);
@@ -574,6 +570,7 @@
 			const result = await api().post('user_2fa_recovery_codes', { password });
 			if (result.success) {
 				showRecoveryCodes(result.recovery_codes || []);
+				flashMessage('recoveryCodesMessage', accessNote(result).trim(), 'success');
 			} else {
 				flashMessage(
 					'recoveryCodesMessage',
@@ -595,7 +592,7 @@
 	function downloadRecoveryCodes() {
 		const header = `${panel.host} — ${t('panel.2fa.rc_title')}\n`
 			+ `${new Date().toISOString().slice(0, 10)}\n\n`;
-		downloadBlob(
+		window.FHUtil.saveBlob(
 			new Blob([header + lastRecoveryCodes.join('\n') + '\n'], { type: 'text/plain' }),
 			'tryhackx-files-recovery-codes.txt'
 		);
@@ -611,7 +608,7 @@
 			const result = await api().post('user_2fa_disable', { password });
 			if (result.success) {
 				clearQrObjectUrl();
-				notify(t('panel.2fa.disabled'), 'success', button);
+				notify(t('panel.2fa.disabled') + accessNote(result), 'success', button);
 				document.getElementById('twofaOffPass').value = '';
 				show2faState('off');
 			} else {

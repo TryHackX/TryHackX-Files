@@ -73,3 +73,24 @@ test('documentation renderer closes lists and tables deterministically', () => {
 	assert.match(html, /<thead><tr><th>A<\/th><th>B<\/th><\/tr><\/thead>/);
 	assert.match(html, /<tbody>\s*<tr><td>1<\/td><td>2<\/td><\/tr>\s*<\/tbody>/);
 });
+
+test('a point that goes on in the next lines stays one point, and a list goes on with its own number', () => {
+	const docs = loadModule();
+	assert.equal(
+		docs.renderMarkdown('1. first\n2. second\n   goes on `x*`\n   to its end\n3. third `y*`\n\nBetween.\n\n4. fourth\n- other\nplain'),
+		'<ol>\n<li>first</li>\n<li>second goes on <code>x*</code> to its end</li>\n<li>third <code>y*</code></li>\n</ol>\n<p>Between.</p>\n'
+		+ '<ol start="4">\n<li>fourth</li>\n</ol>\n<ul>\n<li>other</li>\n</ul>\n<p>plain</p>'
+	);
+});
+
+test('the documents of the panel keep every point whole', () => {
+	const docs = loadModule();
+	const list = path.join(__dirname, '..', '..', 'docs');
+	for (const name of ['STORAGE.md', 'API.md']) {
+		const text = fs.readFileSync(path.join(list, name), 'utf8').replace(/^```[\s\S]*?^```/gm, '');
+		const points = text.match(/^\s*([-*+]|\d+\.)\s+\S/gm) || [];
+		const html = docs.renderMarkdown(text);
+		assert.equal((html.match(/<li>/g) || []).length, points.length, name);
+		assert.doesNotMatch(html, /<\/[uo]l>\n<p>[a-z]/, name);
+	}
+});

@@ -1,29 +1,33 @@
-/**
- * Panel tab bar on phones.
- *
- * Below 600px the bar is a single horizontally scrolling row (panel.css) instead of four
- * wrapped rows. A later tab ("Konto", "Powiadomienia") would then be active but scrolled out
- * of sight, so on load the bar is scrolled to centre the active tab. Nothing happens when the
- * bar fits (desktop).
- */
 (function () {
 	'use strict';
 
-	function revealActiveTab() {
-		const bar = document.querySelector('.tabs');
-		const active = bar && bar.querySelector('.tab.active');
-		if (!bar || !active || bar.scrollWidth <= bar.clientWidth) return;
-		const barBox = bar.getBoundingClientRect();
-		const tabBox = active.getBoundingClientRect();
-		const left = tabBox.left - barBox.left + bar.scrollLeft;
-		bar.scrollLeft = Math.max(0, left - (bar.clientWidth - tabBox.width) / 2);
+	const ROWS = '.tabs, .sub-tabs, .as-cards > thead > tr';
+
+	function markEdges(row) {
+		const rest = row.scrollWidth - row.clientWidth - row.scrollLeft;
+		const more = [row.scrollLeft > 2 && 'left', rest > 2 && 'right'].filter(Boolean);
+		if (!more.length || row.scrollWidth <= row.clientWidth + 2) delete row.dataset.more;
+		else row.dataset.more = more.length > 1 ? 'both' : more[0];
 	}
 
-	if (document.readyState === 'loading') {
-		document.addEventListener('DOMContentLoaded', revealActiveTab);
-	} else {
-		revealActiveTab();
+	function reveal(row) {
+		const active = row.querySelector('.tab.active, .sub-tab.active');
+		if (active && row.scrollWidth > row.clientWidth) {
+			const left = active.getBoundingClientRect().left - row.getBoundingClientRect().left + row.scrollLeft;
+			row.scrollLeft = Math.max(0, left - (row.clientWidth - active.offsetWidth) / 2);
+		}
+		markEdges(row);
 	}
-	// The icon font arrives later and widens every tab; settle the position again then.
-	window.addEventListener('load', revealActiveTab);
+
+	const revealAll = () => document.querySelectorAll(ROWS).forEach(reveal);
+
+	document.addEventListener('scroll', event => {
+		if (event.target instanceof Element && event.target.matches(ROWS)) markEdges(event.target);
+	}, { capture: true, passive: true });
+	window.addEventListener('resize', () => document.querySelectorAll(ROWS).forEach(markEdges));
+	if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', revealAll);
+	else revealAll();
+	window.addEventListener('load', revealAll);
+
+	window.FHPanelTabs = Object.freeze({ reveal });
 })();

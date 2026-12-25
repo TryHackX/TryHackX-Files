@@ -1,36 +1,13 @@
-/**
- * Tri-state, multi-column sorting for panel tables which do not own a server-side sorter.
- * Existing Files/My files/Users sorters are intentionally left in charge of their paged data.
- */
 (function () {
 	'use strict';
 
-	const bootstrap = typeof document !== 'undefined' ? document.getElementById('panelBootstrap') : null;
-	let PANEL = {};
-	try {
-		PANEL = JSON.parse(bootstrap?.dataset.config || '{}');
-	} catch (_error) {
-		PANEL = {};
-	}
+	const PANEL = window.FHUtil.readConfig('panelBootstrap');
+	const { nextSorts, markSort } = window.FHPanelLists;
 	const canMultiSort = Boolean(PANEL.isAdmin || (PANEL.perms || []).includes('tables.multi_sort'));
 	const states = new WeakMap();
 	const rowOrder = new WeakMap();
 	const rowCounters = new WeakMap();
-	const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
-
-	function nextSorts(current, column, additive, multiAllowed = canMultiSort) {
-		const next = current.map(sort => ({ ...sort }));
-		const index = next.findIndex(sort => sort.column === column);
-		const existing = index >= 0 ? next[index] : null;
-		if (additive && multiAllowed) {
-			if (!existing) next.push({ column, dir: 'desc' });
-			else if (existing.dir === 'desc') existing.dir = 'asc';
-			else next.splice(index, 1);
-			return next;
-		}
-		if (!existing) return [{ column, dir: 'desc' }];
-		return existing.dir === 'desc' ? [{ column, dir: 'asc' }] : [];
-	}
+	const collator = new Intl.Collator(window.LANG || undefined, { numeric: true, sensitivity: 'base' });
 
 	function numericValue(text) {
 		const compact = text.replace(/\u00a0/g, ' ').trim();
@@ -52,16 +29,6 @@
 		return null;
 	}
 
-	function dateValue(text) {
-		const match = text.trim().match(/^(\d{1,2})[.\/-](\d{1,2})[.\/-](\d{4})(?:\s+(\d{1,2}):(\d{2})(?::(\d{2}))?)?/);
-		if (!match) return null;
-		const value = Date.UTC(
-			Number(match[3]), Number(match[2]) - 1, Number(match[1]),
-			Number(match[4] || 0), Number(match[5] || 0), Number(match[6] || 0)
-		);
-		return Number.isFinite(value) ? value : null;
-	}
-
 	function cellValue(cell) {
 		if (!cell) return '';
 		if (cell.dataset.sortValue !== undefined) {
@@ -75,8 +42,6 @@
 			return String(input.value || '').toLocaleLowerCase();
 		}
 		const text = (cell.textContent || '').replace(/\s+/g, ' ').trim();
-		const date = dateValue(text);
-		if (date !== null) return date;
 		const number = numericValue(text);
 		if (number !== null) return number;
 		return text.toLocaleLowerCase();
@@ -101,17 +66,8 @@
 	}
 
 	function updateIcons(table, state) {
-		table.querySelectorAll('thead th[data-table-sort-index]').forEach(th => {
-			const icon = th.querySelector('.sort-icon');
-			const index = state.sorts.findIndex(sort => sort.column === Number(th.dataset.tableSortIndex));
-			th.classList.toggle('sorted', index >= 0);
-			th.setAttribute('aria-sort', index < 0 ? 'none' : (state.sorts[index].dir === 'asc' ? 'ascending' : 'descending'));
-			if (icon) {
-				icon.innerHTML = index < 0 ? ''
-					: (state.sorts[index].dir === 'asc' ? '▲' : '▼')
-						+ (state.sorts.length > 1 ? `<sup>${index + 1}</sup>` : '');
-			}
-		});
+		table.querySelectorAll('thead th[data-table-sort-index]')
+			.forEach(th => markSort(th, state.sorts, Number(th.dataset.tableSortIndex)));
 	}
 
 	function applySort(table) {
@@ -141,23 +97,30 @@
 		return index === count - 1 && [actions, 'actions', 'akcje', 'acciones', '操作'].includes(label);
 	}
 
+	const paged = table => Boolean(table.closest('.table-wrap')?.querySelector('.pagination button'));
+
+	function leaveAlone(table) {
+		table.querySelectorAll('thead th[data-table-sort-index]').forEach(th => {
+			th.removeAttribute('data-table-sort-index');
+			th.removeAttribute('tabindex');
+			th.removeAttribute('aria-sort');
+			th.classList.remove('table-sortable', 'sorted');
+			th.querySelector('.sort-icon')?.remove();
+		});
+		states.get(table).sorts = [];
+	}
+
 	function prepareTable(table) {
-		// Not data tables: the shortcut list, and the notification preference matrix (as a
-		// "stable" 680px table its toggles started at x 580 on a phone, and its channel
-		// headers re-sorted the types by checkbox state).
-		if (!table || table.matches('.shortcuts-table, .notif-prefs') || !table.tHead || !table.tBodies.length) return;
-		if (!states.has(table)) states.set(table, { sorts: [] });
+		if (!table || table.matches('.shortcuts-table, .notif-prefs, .doc-view table') || !table.tHead || !table.tBodies.length) return;
 		const headers = Array.from(table.tHead.rows[table.tHead.rows.length - 1]?.cells || []);
-		table.classList.add('table-stable');
-		table.style.setProperty('--table-min-width', `${Math.max(680, headers.length * 110)}px`);
+		if (headers.length < 4) return;
+		if (!states.has(table)) states.set(table, { sorts: [] });
 		headers.forEach((th, index) => {
 			if (!th.title) th.title = (th.textContent || '').replace(/\s+/g, ' ').trim();
-			// Headers the server sorts (`data-sort` + a declarative click) are skipped below, but
-			// they are just as clickable — make them reachable and operable from the keyboard.
 			if (th.hasAttribute('data-sort') || /sort/i.test(th.dataset.fhClick || '')) {
 				th.setAttribute('tabindex', '0');
 			}
-			if (actionHeader(th, index, headers.length)) return;
+			if (paged(table) || th.hasAttribute('data-table-sort-index') || actionHeader(th, index, headers.length)) return;
 			th.dataset.tableSortIndex = String(index);
 			th.setAttribute('tabindex', '0');
 			th.classList.add('table-sortable');
@@ -166,6 +129,7 @@
 				th.append(Object.assign(document.createElement('span'), { className: 'sort-icon' }));
 			}
 		});
+		if (paged(table)) leaveAlone(table);
 		rememberRows(table.tBodies[0]);
 	}
 
@@ -186,8 +150,6 @@
 			applySort(table);
 		});
 
-		// Enter / Space on a focused sortable header behaves like a click (generic sorter and the
-		// server-side `data-fh-click` sorters alike — both listen for the click).
 		document.addEventListener('keydown', event => {
 			if (event.key !== 'Enter' && event.key !== ' ') return;
 			const th = event.target;
@@ -198,6 +160,9 @@
 
 		const observer = new MutationObserver(mutations => {
 			const tablesToSort = new Set();
+			mutations.forEach(mutation => {
+				if (mutation.target.matches?.('.pagination')) refresh(mutation.target.closest('.table-wrap') || mutation.target);
+			});
 			mutations.forEach(mutation => mutation.addedNodes.forEach(node => {
 				if (!(node instanceof Element)) return;
 				refresh(node);
@@ -212,5 +177,5 @@
 		observer.observe(document.body, { childList: true, subtree: true });
 	}
 
-	window.FHTableSort = Object.freeze({ nextSorts, numericValue, dateValue, refresh });
+	window.FHTableSort = Object.freeze({ numericValue, refresh });
 })();

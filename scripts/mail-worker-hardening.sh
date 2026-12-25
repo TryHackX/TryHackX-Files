@@ -1,19 +1,13 @@
 #!/usr/bin/env bash
 # Switch the mail worker's sandbox between strict and relaxed.
 #
-# `NoNewPrivileges=true` is what makes the shipped unit safe, and it is also what stops PHP
-# `mail()` from reaching Postfix: `postdrop` is setgid, and the flag disarms it. The choice
-# belongs to whoever owns the machine — but it cannot be a button in the panel. The kernel
-# flag is one-way for the life of a process, so nothing running can clear it; only systemd can
-# decide it, at exec time, from a unit file that root owns. Giving the web user the power to
-# rewrite that file and restart the service would turn any panel compromise into control of a
-# root-owned unit, which is the exact thing the flag is there to prevent.
-#
-# So this script is the button, and root presses it.
+# `NoNewPrivileges=true` protects the machine and also stops PHP `mail()` from reaching Postfix, because
+# `postdrop` is setgid. Only systemd can change it, from a unit file that root owns, so this is a command for root
+# and not a button in the panel: a panel that could rewrite units would give a stolen session the machine.
 #
 #   sudo bash scripts/mail-worker-hardening.sh status
 #   sudo bash scripts/mail-worker-hardening.sh relaxed   # PHP mail() can reach postdrop
-#   sudo bash scripts/mail-worker-hardening.sh strict     # back to the shipped hardening
+#   sudo bash scripts/mail-worker-hardening.sh strict    # back to the shipped hardening
 set -euo pipefail
 
 UNIT=filehost-mail-worker.service

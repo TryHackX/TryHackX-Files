@@ -4,34 +4,37 @@
 	const esc = window.FHUtil.esc;
 	const t = (key, params) => window.t(key, params);
 
-	/**
-	 * Minimal Markdown renderer for the documentation shipped with TryHackX Files. Source text is
-	 * escaped before the small supported markup subset is emitted.
-	 */
 	function renderMarkdown(markdown) {
 		const lines = String(markdown).replace(/\r\n?/g, '\n').split('\n');
 		const output = [];
 		let inFence = false;
 		let fenceBuffer = [];
 		let listType = null;
+		let item = null;
 		let inTable = false;
 		let paragraph = [];
 
-		const inline = (source) => esc(source)
-			.replace(/`([^`]+)`/g, '<code>$1</code>')
-			.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
-			.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
-			.replace(
-				/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,
-				'<a href="$2" target="_blank" rel="noopener">$1</a>'
-			)
-			.replace(
-				/\[([^\]]+)\]\(((?!https?:|javascript:)[^)\s]+)\)/g,
-				'<span class="doc-ref">$1</span>'
-			);
+		const inline = (source) => esc(source).split(/(`[^`]+`)/).map((part, index) => (index % 2
+			? '<code>' + part.slice(1, -1) + '</code>'
+			: part
+				.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+				.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>')
+				.replace(
+					/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g,
+					'<a href="$2" target="_blank" rel="noopener">$1</a>'
+				)
+				.replace(
+					/\[([^\]]+)\]\(((?!https?:|javascript:)[^)\s]+)\)/g,
+					'<span class="doc-ref">$1</span>'
+				))).join('');
 
+		const closeItem = () => {
+			if (item) output.push('<li>' + inline(item.join(' ')) + '</li>');
+			item = null;
+		};
 		const closeList = () => {
 			if (!listType) return;
+			closeItem();
 			output.push('</' + listType + '>');
 			listType = null;
 		};
@@ -114,16 +117,22 @@
 				continue;
 			}
 
-			const item = line.match(/^\s*([-*+]|\d+\.)\s+(.*)$/);
-			if (item) {
+			const entry = line.match(/^\s*([-*+]|\d+\.)\s+(.*)$/);
+			if (entry) {
 				closeParagraph();
-				const wantedType = /^\d/.test(item[1]) ? 'ol' : 'ul';
+				closeItem();
+				const number = parseInt(entry[1], 10);
+				const wantedType = number >= 0 ? 'ol' : 'ul';
 				if (listType !== wantedType) {
 					closeList();
-					output.push('<' + wantedType + '>');
+					output.push('<' + wantedType + (number > 1 ? ` start="${number}"` : '') + '>');
 					listType = wantedType;
 				}
-				output.push('<li>' + inline(item[2]) + '</li>');
+				item = [entry[2]];
+				continue;
+			}
+			if (item && /^\s{2,}\S/.test(line)) {
+				item.push(line.trim());
 				continue;
 			}
 
@@ -147,7 +156,7 @@
 		window.showModal('docModal');
 
 		try {
-			const result = await window.FHApi.get('admin_doc', { name });
+			const result = await window.FHApi.get(name === 'api' ? 'user_doc' : 'admin_doc', { name });
 			if (result && result.success) {
 				title.textContent = result.title || '';
 				body.innerHTML = renderMarkdown(result.markdown || '');

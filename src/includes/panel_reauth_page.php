@@ -1,46 +1,26 @@
 <?php
-/**
- * The panel's second gate: a password, asked again after the authorization window closes.
- *
- * Being signed in is not the same as having just proved it. A browser left open, a shared
- * machine, a "stay signed in" cookie restoring a session weeks later — all of those produce a
- * perfectly valid session with no recent evidence that the person at the keyboard is the
- * account owner. The public site is content with that; the panel is not.
- *
- * The page dresses itself out of the site's own stylesheet rather than a private copy of the
- * palette: same background layer, same card, same input and button classes as the sign-in
- * modal, and the same cookie-driven light theme the panel itself uses. A gate that looks
- * like a different product is a gate people hesitate to type their password into.
- *
- * Expects: $reauthError (string), $reauthUsername (string), $appUrl (string),
- * $reauthLocked (bool), $reauthCaptchaRequired (bool). Optional $reauthNotice (string): why the
- * password is asked for when it is not the panel window (a settings form that was not saved).
- */
+
 if (!defined('APP_ROOT')) {
 	exit;
 }
-$reauthTheme = ($_COOKIE['theme'] ?? 'dark') === 'light' ? 'light' : '';
 $reauthLocked = !empty($reauthLocked);
 $reauthCaptchaRequired = !empty($reauthCaptchaRequired);
 $reauthNotice = isset($reauthNotice) && is_string($reauthNotice) ? $reauthNotice : '';
-$reauthCaptchaConfig = $reauthCaptchaRequired
-	? json_encode([
-		'captcha_provider' => CaptchaService::provider(),
-		'recaptcha_site_key' => CaptchaService::siteKey(),
-	], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT)
-	: '{}';
-if ($reauthCaptchaConfig === false) {
-	$reauthCaptchaConfig = '{}';
-}
 ?>
 <!DOCTYPE html>
-<html lang="<?= class_exists('Lang') ? Lang::current() : 'pl' ?>">
+<html lang="<?= class_exists('Lang') ? Lang::current() : 'pl' ?>"<?= Theme::attributes() ?>>
 
 <head>
 	<meta charset="UTF-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
+	<?= Theme::script($appUrl) ?>
 	<meta name="robots" content="noindex, nofollow">
-	<title><?= _h('panel.reauth.title') ?> - <?= htmlspecialchars(defined('APP_NAME') ? APP_NAME : (defined('PRODUCT_NAME') ? PRODUCT_NAME : 'TryHackX Files'), ENT_QUOTES, 'UTF-8') ?></title>
+	<?php if ($reauthCaptchaRequired): ?>
+		<?php $i18nScope = 'public'; ?>
+		<?php require __DIR__ . '/csrf_head.php'; ?>
+		<?php require __DIR__ . '/i18n_head.php'; ?>
+	<?php endif; ?>
+	<title><?= _h('panel.reauth.title') ?> - <?= htmlspecialchars(filehostAppName(), ENT_QUOTES, 'UTF-8') ?></title>
 	<link rel="stylesheet" href="<?= htmlspecialchars($appUrl, ENT_QUOTES, 'UTF-8') ?>/assets/css/base.css?v=<?= APP_VERSION ?>">
 	<link rel="stylesheet" href="<?= htmlspecialchars($appUrl, ENT_QUOTES, 'UTF-8') ?>/assets/css/index.css?v=<?= APP_VERSION ?>">
 	<link rel="stylesheet" href="<?= htmlspecialchars($appUrl, ENT_QUOTES, 'UTF-8') ?>/assets/css/background.css?v=<?= APP_VERSION ?>">
@@ -96,12 +76,13 @@ if ($reauthCaptchaConfig === false) {
 	</style>
 </head>
 
-<body class="<?= $reauthTheme ?>">
+<body>
+	<?php $backgroundStill = true; ?>
 	<?php require __DIR__ . '/bg_decoration.php'; ?>
 
 	<main class="reauth-shell">
 		<div class="auth-box reauth-box">
-			<h3><?= _h('panel.reauth.title') ?></h3>
+			<h1><?= _h('panel.reauth.title') ?></h1>
 			<?php if ($reauthNotice !== ''): ?>
 				<p class="reauth-notice"><?= htmlspecialchars($reauthNotice, ENT_QUOTES, 'UTF-8') ?></p>
 			<?php endif; ?>
@@ -109,7 +90,7 @@ if ($reauthCaptchaConfig === false) {
 				<span class="reauth-who"><?= htmlspecialchars($reauthUsername, ENT_QUOTES, 'UTF-8') ?></span></p>
 
 			<?php if ($reauthError !== ''): ?>
-				<div class="auth-message error show"><?= htmlspecialchars($reauthError, ENT_QUOTES, 'UTF-8') ?></div>
+				<div class="auth-message error show" id="reauthError" role="alert"><?= htmlspecialchars($reauthError, ENT_QUOTES, 'UTF-8') ?></div>
 			<?php endif; ?>
 
 			<?php if (!$reauthLocked): ?>
@@ -117,20 +98,20 @@ if ($reauthCaptchaConfig === false) {
 					<input type="hidden" name="_csrf" value="<?= htmlspecialchars(csrfToken(), ENT_QUOTES, 'UTF-8') ?>">
 					<input type="hidden" name="action" value="panel_reauth">
 					<?php if ($reauthNotice !== ''): ?>
-						<?php /* A wrong password brings this page back; the notice comes back with it. */ ?>
+						<?php ?>
 						<input type="hidden" name="reauth_reason" value="settings">
 					<?php endif; ?>
-					<?php /* Not submitted for anything: it tells a phone's password manager which
-					         saved account the password below belongs to, so it can offer it. */ ?>
+					<?php ?>
 					<input type="text" name="username" value="<?= htmlspecialchars($reauthUsername, ENT_QUOTES, 'UTF-8') ?>"
 						autocomplete="username" readonly hidden>
 					<div class="form-group">
 						<label for="reauthPassword"><?= _h('panel.reauth.password') ?></label>
-						<input class="auth-input" type="password" id="reauthPassword" name="password" required autofocus
-							autocomplete="current-password" maxlength="<?= (int) InputLimits::accountPasswordMax() ?>">
+						<input class="auth-input" type="password" id="reauthPassword" name="password" required autofocus<?= $reauthError !== '' ? ' aria-invalid="true" aria-describedby="reauthError"' : '' ?>
+
+							autocomplete="current-password" maxlength="<?= InputLimits::HARD_PASSWORD_MAX ?>">
 					</div>
 					<?php if ($reauthCaptchaRequired): ?>
-						<?php /* Shown from the third wrong password on: by then this is not a typo. */ ?>
+						<?php ?>
 						<div class="form-group">
 							<label><?= _h('panel.reauth.captcha') ?></label>
 							<input type="hidden" name="captcha_response" id="reauthCaptchaResponse">
@@ -142,15 +123,14 @@ if ($reauthCaptchaConfig === false) {
 			<?php endif; ?>
 
 			<a class="reauth-back"
+				href="<?= htmlspecialchars($appUrl, ENT_QUOTES, 'UTF-8') ?>/?action=recovery"><?= _h('auth.forgot') ?></a>
+			<a class="reauth-back"
 				href="<?= htmlspecialchars($appUrl, ENT_QUOTES, 'UTF-8') ?>/"><?= _h('panel.reauth.back') ?></a>
 		</div>
 	</main>
 
 	<?php if ($reauthCaptchaRequired && !$reauthLocked): ?>
-		<?php /* Inline scripts are refused here (script-src-attr 'none'), so the widget is
-		         configured from a data attribute by an external boot file. */ ?>
-		<div id="reauthCaptchaBootstrap" hidden
-			data-config="<?= htmlspecialchars($reauthCaptchaConfig, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8') ?>"></div>
+		<script src="<?= htmlspecialchars($appUrl, ENT_QUOTES, 'UTF-8') ?>/assets/js/ui.js?v=<?= APP_VERSION ?>"></script>
 		<script src="<?= htmlspecialchars($appUrl, ENT_QUOTES, 'UTF-8') ?>/assets/js/captcha.js?v=<?= APP_VERSION ?>"></script>
 		<script src="<?= htmlspecialchars($appUrl, ENT_QUOTES, 'UTF-8') ?>/assets/js/reauth-captcha.js?v=<?= APP_VERSION ?>"></script>
 	<?php endif; ?>

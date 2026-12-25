@@ -1,20 +1,16 @@
 'use strict';
 
-/**
- * Guards for the phone layout fixes measured in a browser at 360/375 px (round-2 UI audit):
- * each assertion names the defect it keeps from coming back.
- */
-
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
 
+const { createMiniDocument } = require('./support/mini-dom');
+
 const root = path.resolve(__dirname, '../..');
 const read = relative => fs.readFileSync(path.join(root, relative), 'utf8');
 const css = name => read('public/assets/css/' + name).replace(/\/\*[\s\S]*?\*\//g, '');
 
-/** The bodies of every `@media (<query>) { ... }` block in a stylesheet, joined. */
 function mediaBlocks(source, query) {
 	const blocks = [];
 	let at = source.indexOf('@media (' + query + ')');
@@ -31,16 +27,16 @@ function mediaBlocks(source, query) {
 }
 
 test('ticking rows on a phone does not push the table down: the selection actions float', () => {
-	const premium = css('panel-premium.css');
-	assert.match(premium, /\.selection-bar\s*\{\s*display:\s*contents;/);
-	const phone = mediaBlocks(premium, 'max-width: 600px');
+	const panel = css('panel.css');
+	assert.match(panel, /\.selection-bar\s*\{\s*display:\s*contents;/);
+	const phone = mediaBlocks(panel, 'max-width: 1350px');
 	assert.match(phone, /\.selection-bar\s*\{[^}]*position:\s*fixed;[^}]*bottom:/);
 	for (const view of ['src/includes/panel/views_files.php', 'src/includes/panel/views_myfiles.php']) {
-		const markup = read(view);
-		const buttons = markup.match(/class="btn [^"]*collect-slide"/g) || [];
-		const wrapped = markup.match(/<div class="selection-bar">\s*(?:<\?php[^?]*\?>\s*)?<button class="btn [^"]*collect-slide"/g) || [];
-		assert.ok(buttons.length > 0, view);
-		assert.ok(wrapped.length > 0, view + ' keeps its selection actions outside a .selection-bar');
+		const buttonsDrawn = read(view).replace(/<\?=(?:(?!\?>)[\s\S])*?\$selectionButton\('([^']+)'(?:(?!\?>)[\s\S])*\?>/g, '<button class="collect-slide" id="$1"></button>');
+		const document = createMiniDocument({ html: buttonsDrawn.replace(/<\?(?:php|=)[\s\S]*?\?>/g, '') });
+		const buttons = document.querySelectorAll('.collect-slide');
+		assert.ok(buttons.length > 1, view);
+		for (const button of buttons) assert.ok(button.closest('.selection-bar'), `${view}: ${button.id} stands outside a .selection-bar`);
 	}
 });
 
@@ -90,10 +86,12 @@ test('four stat tiles make two rows of two on a phone', () => {
 });
 
 test('a long uploads path breaks inside the System box', () => {
-	assert.match(read('src/includes/panel/views_settings.php'), /<div class="sysinfo-box">/);
+	assert.match(read('src/includes/panel/views_settings_system.php'), /<div class="sysinfo-box">/);
 	assert.match(css('panel-forms.css'), /\.sysinfo-box p\s*\{[^}]*overflow-wrap:\s*anywhere;/);
 });
 
-test('a long status in a queue row wraps beside the remove button instead of pushing it onto a line of its own', () => {
-	assert.match(mediaBlocks(css('index.css'), 'max-width: 480px'), /\.file-status\s*\{[^}]*flex:\s*1 1 0;/);
+test('the status of a queue row gets a line of its own under the name, so the buttons stay beside the name', () => {
+	const status = mediaBlocks(css('index.css'), 'max-width: 480px').match(/\.file-status\s*\{([^}]*)\}/)[1];
+	assert.match(status, /order:\s*1;/);
+	assert.match(status, /flex:\s*1 0 100%;/);
 });

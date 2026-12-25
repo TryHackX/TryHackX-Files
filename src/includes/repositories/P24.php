@@ -1,25 +1,10 @@
 <?php
-/**
- * Przelewy24 REST v1 client.
- *
- * The provider uses HTTP Basic authentication (POS id + API key) and SHA-384 signatures over
- * JSON objects whose key order is part of the protocol. All public methods accept/return the
- * provider-neutral shapes used by the existing payment ledger.
- */
+
 final class P24
 {
 	private const HOST_SANDBOX = 'https://sandbox.przelewy24.pl';
 	private const HOST_LIVE = 'https://secure.przelewy24.pl';
-	private const CONNECT_TIMEOUT = 5;
-	private const TIMEOUT = 15;
-
-	/** Test-only transport seam. Production leaves this null. */
-	private static $transport = null;
-
-	public static function setTransport(?callable $transport): void
-	{
-		self::$transport = $transport;
-	}
+	private const EMAIL_MAX = 50;
 
 	public static function config(): array
 	{
@@ -67,6 +52,9 @@ final class P24
 		if ($amount <= 0 || $sessionId === '' || !preg_match('/^[A-Z]{3}$/', $currency)) {
 			return ['success' => false, 'error' => 'invalid_order'];
 		}
+		if (mb_strlen((string) ($order['buyer_email'] ?? '')) > self::EMAIL_MAX) {
+			return ['success' => false, 'error' => 'email_long'];
+		}
 
 		$payload = [
 			'merchantId' => (int) $c['merchant_id'],
@@ -75,15 +63,12 @@ final class P24
 			'amount' => $amount,
 			'currency' => $currency,
 			'description' => mb_substr((string) ($order['description'] ?? ''), 0, 1024),
-			'email' => mb_substr((string) ($order['buyer_email'] ?? ''), 0, 50),
+			'email' => (string) ($order['buyer_email'] ?? ''),
 			'client' => mb_substr((string) ($order['buyer_name'] ?? ''), 0, 40),
 			'country' => self::country((string) ($order['country'] ?? 'PL')),
 			'language' => self::language((string) ($order['language'] ?? 'pl')),
 			'urlReturn' => mb_substr((string) ($order['continue_url'] ?? ''), 0, 250),
 			'urlStatus' => mb_substr((string) ($order['notify_url'] ?? ''), 0, 250),
-			// The published schema calls this field timeLimit (0 means no limit). Its
-			// `required` list currently contains the obsolete name `ttl`, so follow the
-			// documented request samples and field definition rather than that schema typo.
 			'timeLimit' => 0,
 		];
 		$payload['sign'] = self::checksum([
@@ -108,7 +93,6 @@ final class P24
 		return ['success' => false, 'error' => self::errorCode($res, $data)];
 	}
 
-	/** Validate the signed transaction result sent to urlStatus. */
 	public static function verifyNotification(array $body): bool
 	{
 		$c = self::config();
@@ -134,7 +118,6 @@ final class P24
 		return hash_equals($expected, strtolower((string) $body['sign']));
 	}
 
-	/** Mandatory merchant verification performed after a valid notification or paid poll. */
 	public static function verifyTransaction(
 		string $sessionId,
 		int $orderId,
@@ -172,7 +155,6 @@ final class P24
 		return $ok;
 	}
 
-	/** @return array|null Provider status shape normalized for PaymentReconciler. */
 	public static function orderStatus(string $sessionId): ?array
 	{
 		if (!self::isConfigured() || $sessionId === '') {
@@ -194,12 +176,7 @@ final class P24
 		];
 	}
 
-	/**
-	 * Request a refund. A successful response only means "accepted"; the signed callback is
-	 * authoritative and is what moves the ledger to REFUNDED.
-	 *
-	 * @return array{success:bool,requestId?:string,refundsUuid?:string,status?:string,error?:string}
-	 */
+	/** @return array{success:bool,unknown?:bool,requestId?:string,refundsUuid?:string,status?:string,error?:string} */
 	public static function refund(
 		int $orderId,
 		string $sessionId,
@@ -239,7 +216,53 @@ final class P24
 			];
 		}
 		self::log('refund_failed', $sessionId . ': ' . self::errorDetail($res, $data));
-		return ['success' => false, 'error' => self::errorCode($res, $data)];
+		$status = (int) ($res['status'] ?? 0);
+		return [
+			'success' => false,
+			'unknown' => $status === 0 || $status >= 500,
+			'error' => self::errorCode($res, $data),
+		];
+	}
+
+	/** @return array{state: string, refundId: string} */
+	public static function refundStatus(int $orderId, string $requestId, int $amountMinor): array
+	{
+		$unknown = ['state' => 'unknown', 'refundId' => ''];
+		if (!self::isConfigured() || $orderId < 1) {
+			return $unknown;
+		}
+		$res = self::request('/api/v1/refund/by/orderId/' . $orderId, 'GET');
+		$status = (int) ($res['status'] ?? 0);
+		if ($status === 404) {
+			return ['state' => 'none', 'refundId' => ''];
+		}
+		$data = json_decode((string) ($res['body'] ?? ''), true) ?: [];
+		if ($status !== 200 || (int) ($data['responseCode'] ?? -1) !== 0) {
+			self::log('refund_status_failed', $orderId . ': ' . self::errorDetail($res, $data));
+			return $unknown;
+		}
+		$list = is_array($data['data']['refunds'] ?? null) ? $data['data']['refunds'] : [];
+		$found = ['state' => 'none', 'refundId' => ''];
+		foreach ($list as $item) {
+			if (!is_array($item)) {
+				continue;
+			}
+			$row = [
+				'state' => match ((int) ($item['status'] ?? 0)) {
+					1 => 'done',
+					4 => 'refused',
+					default => 'pending',
+				},
+				'refundId' => (string) ($item['batchId'] ?? ''),
+			];
+			if ($requestId !== '' && (string) ($item['requestId'] ?? '') === $requestId) {
+				return $row;
+			}
+			if ($row['state'] !== 'refused' && (int) ($item['amount'] ?? 0) === $amountMinor) {
+				$found = $row;
+			}
+		}
+		return $found;
 	}
 
 	public static function verifyRefundNotification(array $body): bool
@@ -264,7 +287,6 @@ final class P24
 		return hash_equals($expected, strtolower((string) $body['sign']));
 	}
 
-	/** Stable fingerprint over exactly the signed transaction-notification fields. */
 	public static function notificationEventId(array $body): string
 	{
 		$fields = [
@@ -322,6 +344,12 @@ final class P24
 
 	private static function host(): string
 	{
+		if (getenv('FH_TEST_MODE') === '1') {
+			$testHost = (string) getenv('TEST_P24_HOST');
+			if (preg_match('#\Ahttp://127\.0\.0\.1:\d{2,5}\z#', $testHost) === 1) {
+				return $testHost;
+			}
+		}
 		return self::config()['sandbox'] ? self::HOST_SANDBOX : self::HOST_LIVE;
 	}
 
@@ -337,50 +365,11 @@ final class P24
 		if ($payload !== null) {
 			$headers[] = 'Content-Type: application/json';
 		}
-		if (self::$transport !== null) {
-			$result = call_user_func(self::$transport, $url, $method, $body, $headers);
-			return is_array($result) ? $result : ['status' => 0, 'body' => ''];
+		$res = ProviderHttp::send($url, $method, $payload === null ? null : $body, $headers);
+		if ($res['error'] !== '') {
+			self::log('transport_error', $res['error']);
 		}
-		if (function_exists('curl_init')) {
-			$ch = curl_init($url);
-			curl_setopt_array($ch, [
-				CURLOPT_CUSTOMREQUEST => $method,
-				CURLOPT_POSTFIELDS => $payload === null ? null : $body,
-				CURLOPT_HTTPHEADER => $headers,
-				CURLOPT_RETURNTRANSFER => true,
-				CURLOPT_FOLLOWLOCATION => false,
-				CURLOPT_CONNECTTIMEOUT => self::CONNECT_TIMEOUT,
-				CURLOPT_TIMEOUT => self::TIMEOUT,
-				CURLOPT_SSL_VERIFYPEER => true,
-				CURLOPT_SSL_VERIFYHOST => 2,
-			]);
-			$out = curl_exec($ch);
-			$status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-			if ($out === false) {
-				self::log('transport_error', curl_error($ch));
-				$out = '';
-			}
-			return ['status' => $status, 'body' => (string) $out];
-		}
-		$ctx = stream_context_create(['http' => [
-			'method' => $method,
-			'header' => implode("\r\n", $headers),
-			'content' => $body,
-			'timeout' => self::TIMEOUT,
-			'follow_location' => 0,
-			'ignore_errors' => true,
-		]]);
-		// Load-bearing, do not delete — see the note in PayU::request(). Declaring this before
-		// the call is what keeps PHP 8.5 from deprecating the implicit variable at compile time.
-		$http_response_header = [];
-		$out = @file_get_contents($url, false, $ctx);
-		$status = 0;
-		foreach ($http_response_header as $line) {
-			if (preg_match('#^HTTP/\S+\s+(\d{3})#', $line, $m)) {
-				$status = (int) $m[1];
-			}
-		}
-		return ['status' => $status, 'body' => (string) $out];
+		return ['status' => $res['status'], 'body' => $res['body']];
 	}
 
 	private static function errorCode(array $response, array $data): string

@@ -1,12 +1,5 @@
 <?php
-/**
- * RecoveryRepository (Faza 5 · #2).
- *
- * Password-recovery plumbing: per-IP attempt logging + count (rate-limiting the "forgot
- * password" flow) and short-lived, single-user reset tokens (15-minute validity, one live
- * token per user). Extracted from the Database god-object; the matching Database::* methods
- * delegate here. Old rows are purged by cron (Database::cleanupExpired); reads are time-filtered.
- */
+
 final class RecoveryRepository
 {
 	public static function logAttempt(string $ip): void
@@ -40,10 +33,22 @@ final class RecoveryRepository
 		}
 	}
 
-	/**
-	 * Whether a still-valid reset link was issued for this account in the last $seconds. The
-	 * recovery endpoint then leaves that link alone instead of replacing it with a new one.
-	 */
+	public static function hoursUntilFree(string $ip, int $hours): int
+	{
+		$pdo = Database::getInstance();
+		$window = $hours * 3600;
+		try {
+			$stmt = $pdo?->prepare(
+				"SELECT MIN(`attempted_at`) FROM `" . Database::table('recovery_attempts') . "` WHERE `ip_address` = ? AND `attempted_at` > ?"
+			);
+			$stmt?->execute([$ip, time() - $window]);
+			$oldest = (int) $stmt?->fetchColumn();
+		} catch (PDOException $e) {
+			$oldest = 0;
+		}
+		return $oldest > 0 ? max(1, (int) ceil(($oldest + $window - time()) / 3600)) : $hours;
+	}
+
 	public static function issuedWithin(int $userId, int $seconds): bool
 	{
 		$pdo = Database::getInstance();
@@ -63,7 +68,6 @@ final class RecoveryRepository
 		}
 	}
 
-	/** Issue a fresh 15-minute reset token, replacing any prior token for this user. */
 	public static function createToken(int $userId): ?string
 	{
 		$pdo = Database::getInstance();
@@ -74,7 +78,7 @@ final class RecoveryRepository
 		$token = bin2hex(random_bytes(32));
 		$tokenHash = hash('sha256', $token);
 		$createdAt = time();
-		$expiresAt = $createdAt + (15 * 60); // 15 minutes validity
+		$expiresAt = $createdAt + (15 * 60);
 
 		try {
 			$stmt = $pdo->prepare(
@@ -92,17 +96,14 @@ final class RecoveryRepository
 		}
 	}
 
-	/**
-	 * Atomically claim a reset capability, change the password and revoke all credentials.
-	 */
-	public static function consumeAndResetPassword(string $token, string $newPassword): bool
+	public static function consumeAndResetPassword(string $token, string $newPassword): int
 	{
 		if (!PasswordPolicy::isValid($newPassword)) {
-			return false;
+			return 0;
 		}
 		$pdo = Database::getInstance();
 		if (!$pdo) {
-			return false;
+			return 0;
 		}
 		$table = Database::table('recovery_tokens');
 		$tokenHash = hash('sha256', $token);
@@ -116,26 +117,25 @@ final class RecoveryRepository
 			$userId = (int) ($stmt->fetchColumn() ?: 0);
 			if ($userId < 1) {
 				$pdo->rollBack();
-				return false;
+				return 0;
 			}
 
-			if (!UserRepository::replacePasswordHashInTransaction(
+			if (!AccountCredentials::replacePasswordHashInTransaction(
 				$pdo,
 				$userId,
-				password_hash($newPassword, PASSWORD_DEFAULT)
+				PasswordPolicy::hash($newPassword)
 			)) {
 				$pdo->rollBack();
-				return false;
+				return 0;
 			}
 
-			// invalidateAccessInTransaction removes every recovery token for the account.
 			$pdo->commit();
-			return true;
+			return $userId;
 		} catch (Throwable $e) {
 			if ($pdo->inTransaction()) {
 				$pdo->rollBack();
 			}
-			return false;
+			return 0;
 		}
 	}
 }

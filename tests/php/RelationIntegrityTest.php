@@ -1,9 +1,5 @@
 <?php
 
-/**
- * Foreign-key policy is part of the data contract: operational children disappear with their
- * parent, historical rows keep their snapshot and lose only the dangling identifier.
- */
 final class RelationIntegrityTest extends RepoTestCase
 {
 	public function testCriticalForeignKeysExposeExpectedDeletePolicies(): void
@@ -22,7 +18,7 @@ final class RelationIntegrityTest extends RepoTestCase
 		$expected = [
 			['collection_files', 'collection_id', 'CASCADE'],
 			['collection_files', 'file_id', 'CASCADE'],
-			['reports', 'file_id', 'CASCADE'],
+			['reports', 'file_id', 'SET NULL'],
 			['webhook_deliveries', 'webhook_id', 'CASCADE'],
 			['notifications', 'user_id', 'CASCADE'],
 			['files', 'user_id', 'RESTRICT'],

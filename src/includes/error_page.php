@@ -1,22 +1,12 @@
 <?php
-/**
- * Minimal, self-contained error/notice page (ban, maintenance, premium switched off).
- * Expects: $pageTitle, $pageIcon, $pageHeading, $pageMessage (all plain text; $pageIcon is a
- * Font Awesome icon NAME such as "fa-ban", not markup), optional $pageMeta (array of
- * [label => value], values shown as text), optional $pageLink (['href', 'label', 'icon']: one
- * way onward, such as back to the home page — never on a page that IS the home page) and
- * optional $pageSignIn (true: the maintenance notice with the sign-in dialog, which then also
- * needs $appUrl and $currentUser, like every page that includes auth_modal.php).
- * Sends no external requests (the icon font is the self-hosted copy); follows the visitor's
- * theme cookie like every other page.
- */
+
 if (!defined('APP_ROOT')) {
 	exit;
 }
+require_once __DIR__ . '/LocalConfig.php';
+require_once __DIR__ . '/Theme.php';
 $metaRows = $pageMeta ?? [];
-// A bare icon name: letters, digits and dashes only, whatever a caller passes.
 $pageIconName = preg_replace('/[^a-z0-9-]/i', '', (string) ($pageIcon ?? '')) ?: 'fa-circle-info';
-$pageTheme = ($_COOKIE['theme'] ?? 'dark') === 'light' ? 'light' : '';
 $pageLinkRow = isset($pageLink) && is_array($pageLink) && is_string($pageLink['href'] ?? null)
 	? [
 		'href' => (string) $pageLink['href'],
@@ -26,21 +16,20 @@ $pageLinkRow = isset($pageLink) && is_array($pageLink) && is_string($pageLink['h
 	: null;
 $pageSignIn = !empty($pageSignIn);
 $pageAssetVersion = defined('APP_VERSION') ? htmlspecialchars(APP_VERSION) : '';
-$pageBaseUrl = htmlspecialchars(defined('APP_URL') ? APP_URL : '');
+$pageBaseUrl = htmlspecialchars(filehostUrl());
 ?>
 <!DOCTYPE html>
-<html lang="<?= class_exists('Lang') ? Lang::current() : 'pl' ?>">
+<html lang="<?= class_exists('Lang') ? Lang::current() : 'pl' ?>"<?= Theme::attributes() ?>>
 
 <head>
 	<meta charset="UTF-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1.0">
+	<?= Theme::script(filehostUrl()) ?>
 	<meta name="robots" content="noindex, nofollow">
-	<title><?= htmlspecialchars($pageTitle) ?> - <?= htmlspecialchars(defined('APP_NAME') ? APP_NAME : (defined('PRODUCT_NAME') ? PRODUCT_NAME : 'TryHackX Files')) ?></title>
+	<title><?= htmlspecialchars($pageTitle) ?> - <?= htmlspecialchars(filehostAppName()) ?></title>
 	<link rel="stylesheet" href="<?= $pageBaseUrl ?>/assets/fontawesome/css/all.min.css?v=<?= $pageAssetVersion ?>">
 	<?php if ($pageSignIn): ?>
-		<?php /* The sign-in dialog is the site's own, so it brings the site's stylesheet, token
-		         and dictionary; the notice card below keeps its own look (the rules after this
-		         link win). */ ?>
+		<?php ?>
 		<link rel="stylesheet" href="<?= $pageBaseUrl ?>/assets/css/base.css?v=<?= $pageAssetVersion ?>">
 		<?php require __DIR__ . '/csrf_head.php'; ?>
 		<?php require __DIR__ . '/i18n_head.php'; ?>
@@ -58,7 +47,7 @@ $pageBaseUrl = htmlspecialchars(defined('APP_URL') ? APP_URL : '');
 			--panel-line: rgba(255, 255, 255, .06);
 			--row-line: rgba(255, 255, 255, .05);
 		}
-		body.light {
+		.light {
 			color-scheme: light;
 			--page-bg: #fafafa;
 			--card-bg: #ffffff;
@@ -120,8 +109,8 @@ $pageBaseUrl = htmlspecialchars(defined('APP_URL') ? APP_URL : '');
 	</style>
 </head>
 
-<body class="<?= $pageTheme ?>">
-	<div class="box">
+<body>
+	<main class="box">
 		<div class="icon"><i class="fa-solid <?= htmlspecialchars($pageIconName) ?>" aria-hidden="true"></i></div>
 		<h1><?= htmlspecialchars($pageHeading) ?></h1>
 		<p><?= htmlspecialchars($pageMessage) ?></p>
@@ -135,10 +124,12 @@ $pageBaseUrl = htmlspecialchars(defined('APP_URL') ? APP_URL : '');
 		<?php if ($pageLinkRow !== null): ?>
 			<a class="onward" href="<?= htmlspecialchars($pageLinkRow['href']) ?>"><i class="fa-solid <?= htmlspecialchars($pageLinkRow['icon']) ?>" aria-hidden="true"></i><?= htmlspecialchars($pageLinkRow['label']) ?></a>
 		<?php endif; ?>
-	</div>
+	</main>
 	<?php if ($pageSignIn): ?>
 		<?php require __DIR__ . '/auth_modal.php'; ?>
+		<script src="<?= $pageBaseUrl ?>/assets/js/util.js?v=<?= $pageAssetVersion ?>"></script>
 		<script src="<?= $pageBaseUrl ?>/assets/js/api.js?v=<?= $pageAssetVersion ?>"></script>
+		<script src="<?= $pageBaseUrl ?>/assets/js/ui.js?v=<?= $pageAssetVersion ?>"></script>
 		<?php require __DIR__ . '/auth_scripts.php'; ?>
 	<?php endif; ?>
 </body>

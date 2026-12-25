@@ -1,9 +1,5 @@
 <?php
 
-/**
- * RecoveryCodeRepository: single-use 2FA fallback codes — issued as a batch, spendable once,
- * and tolerant of how the user retypes them.
- */
 final class RecoveryCodeRepositoryTest extends RepoTestCase
 {
 	private int $userId;
@@ -19,7 +15,7 @@ final class RecoveryCodeRepositoryTest extends RepoTestCase
 
 	public function testRegenerateIssuesABatch(): void
 	{
-		$codes = Database::regenerateRecoveryCodes($this->userId);
+		$codes = RecoveryCodeRepository::regenerate($this->userId);
 		$this->assertCount(RecoveryCodeRepository::BATCH_SIZE, $codes);
 		$this->assertSame(RecoveryCodeRepository::BATCH_SIZE, Database::countRecoveryCodes($this->userId));
 		$this->assertSame(count($codes), count(array_unique($codes)), 'codes must not repeat');
@@ -27,7 +23,7 @@ final class RecoveryCodeRepositoryTest extends RepoTestCase
 
 	public function testCodesAreStoredHashedNotInPlaintext(): void
 	{
-		$codes = Database::regenerateRecoveryCodes($this->userId);
+		$codes = RecoveryCodeRepository::regenerate($this->userId);
 		$stored = Database::getInstance()
 			->query("SELECT `code_hash` FROM `" . Database::table('totp_recovery_codes') . "`")
 			->fetchAll(PDO::FETCH_COLUMN);
@@ -40,34 +36,32 @@ final class RecoveryCodeRepositoryTest extends RepoTestCase
 
 	public function testConsumeSpendsACodeExactlyOnce(): void
 	{
-		$codes = Database::regenerateRecoveryCodes($this->userId);
+		$codes = RecoveryCodeRepository::regenerate($this->userId);
 
 		$this->assertTrue(Database::consumeRecoveryCode($this->userId, $codes[0]));
 		$this->assertSame(RecoveryCodeRepository::BATCH_SIZE - 1, Database::countRecoveryCodes($this->userId));
 
-		// The same code must not work a second time.
 		$this->assertFalse(Database::consumeRecoveryCode($this->userId, $codes[0]));
 		$this->assertSame(RecoveryCodeRepository::BATCH_SIZE - 1, Database::countRecoveryCodes($this->userId));
 	}
 
 	public function testConsumeAcceptsSloppyFormatting(): void
 	{
-		$codes = Database::regenerateRecoveryCodes($this->userId);
-		// Lower case, dash swapped for a space, padded — all the same code to a human.
+		$codes = RecoveryCodeRepository::regenerate($this->userId);
 		$sloppy = '  ' . strtolower(str_replace('-', ' ', $codes[0])) . '  ';
 		$this->assertTrue(Database::consumeRecoveryCode($this->userId, $sloppy));
 	}
 
 	public function testConsumeRejectsUnknownCode(): void
 	{
-		Database::regenerateRecoveryCodes($this->userId);
+		RecoveryCodeRepository::regenerate($this->userId);
 		$this->assertFalse(Database::consumeRecoveryCode($this->userId, 'AAAA-BBBB'));
 		$this->assertFalse(Database::consumeRecoveryCode($this->userId, ''));
 	}
 
 	public function testCodesAreScopedToTheirUser(): void
 	{
-		$codes = Database::regenerateRecoveryCodes($this->userId);
+		$codes = RecoveryCodeRepository::regenerate($this->userId);
 
 		$pdo = Database::getInstance();
 		$pdo->prepare("INSERT INTO `" . Database::table('users') . "` (username,email,password_hash,role,is_active,created_at) VALUES (?,?,?,?,1,?)")
@@ -79,8 +73,8 @@ final class RecoveryCodeRepositoryTest extends RepoTestCase
 
 	public function testRegenerateInvalidatesThePreviousBatch(): void
 	{
-		$old = Database::regenerateRecoveryCodes($this->userId);
-		$new = Database::regenerateRecoveryCodes($this->userId);
+		$old = RecoveryCodeRepository::regenerate($this->userId);
+		$new = RecoveryCodeRepository::regenerate($this->userId);
 
 		$this->assertSame(RecoveryCodeRepository::BATCH_SIZE, Database::countRecoveryCodes($this->userId));
 		$this->assertFalse(Database::consumeRecoveryCode($this->userId, $old[0]), 'old codes must stop working');
@@ -89,8 +83,8 @@ final class RecoveryCodeRepositoryTest extends RepoTestCase
 
 	public function testClearRemovesEverything(): void
 	{
-		Database::regenerateRecoveryCodes($this->userId);
-		Database::clearRecoveryCodes($this->userId);
+		RecoveryCodeRepository::regenerate($this->userId);
+		RecoveryCodeRepository::clear($this->userId);
 		$this->assertSame(0, Database::countRecoveryCodes($this->userId));
 	}
 }

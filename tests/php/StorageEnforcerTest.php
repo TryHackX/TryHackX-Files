@@ -1,9 +1,5 @@
 <?php
 
-/**
- * StorageEnforcer: what happens to stored files when a group shrinks under an account
- * (an admin moves someone, or a paid plan lapses) — see pkt B.
- */
 final class StorageEnforcerTest extends RepoTestCase
 {
 	private int $groupId;
@@ -11,11 +7,11 @@ final class StorageEnforcerTest extends RepoTestCase
 
 	protected function setUp(): void
 	{
-		$this->truncate('files', 'users');
+		$this->truncate('files', 'users', 'notifications');
 		Database::setSetting('storage_enforce', '1');
+		Database::setSetting('storage_enforce_file_size', '1');
 		Database::setSetting('storage_grace_days', 15);
 
-		// 10 MiB quota, 2 MiB per file.
 		$res = Database::saveGroup(null, [
 			'name' => 'Small ' . bin2hex(random_bytes(3)),
 			'storage_quota_mb' => 10,
@@ -23,27 +19,30 @@ final class StorageEnforcerTest extends RepoTestCase
 		]);
 		$this->groupId = (int) $res['id'];
 
-		$name = 'quotauser' . bin2hex(random_bytes(3));
-		Database::registerUser($name, $name . '@example.com', 'Str0ng!pass');
-		$this->userId = (int) Database::loginUser($name, 'Str0ng!pass')['user']['id'];
+		$this->userId = self::makeUser();
 		Database::setUserGroup($this->userId, $this->groupId);
-
-		// Registration seeds a per-account quota from `default_storage_limit_mb`, and that
-		// override beats the group's (same precedence as get_user_quota() in the upload server).
-		// Clear it so these tests exercise the group limit.
-		Database::getInstance()
-			->prepare('UPDATE `' . Database::table('users') . '` SET `storage_limit` = 0 WHERE `id` = ?')
-			->execute([$this->userId]);
 	}
 
 	protected function tearDown(): void
 	{
 		Database::deleteGroup($this->groupId);
+		Database::setSetting('storage_enforce', '1');
+		Database::setSetting('storage_enforce_file_size', '0');
 	}
 
 	private const MIB = 1048576;
 
-	/** Insert a file owned by the test user, `$ageDays` old. */
+	/** @return list<array{0: string, 1: string, 2: int, 3: array<string, mixed>}> */
+	private function told(): array
+	{
+		return array_map(
+			static fn(array $row): array => [$row[0], $row[1], (int) $row[2], (array) json_decode((string) $row[3], true)],
+			Database::getInstance()->query(
+				'SELECT `type`, `subject`, `count`, `data` FROM `' . Database::table('notifications') . '` ORDER BY `id`'
+			)->fetchAll(PDO::FETCH_NUM)
+		);
+	}
+
 	private function file(string $id, int $sizeMib, int $ageDays = 0): void
 	{
 		$this->insertFile($id, $this->userId, [
@@ -85,7 +84,7 @@ final class StorageEnforcerTest extends RepoTestCase
 	public function testOverQuotaStartsAClockButDeletesNothing(): void
 	{
 		for ($i = 0; $i < 6; $i++) {
-			$this->file('se_q' . $i, 2, 10 - $i); // 12 MiB against a 10 MiB quota
+			$this->file('se_q' . $i, 2, 10 - $i);
 		}
 
 		$res = StorageEnforcer::enforce($this->userId);
@@ -101,28 +100,25 @@ final class StorageEnforcerTest extends RepoTestCase
 
 	public function testOldestGoFirstOnceTheGraceHasPassed(): void
 	{
-		// Oldest first in the list; 12 MiB total against a 10 MiB quota.
 		for ($i = 0; $i < 6; $i++) {
 			$this->file('se_g' . $i, 2, 10 - $i);
 		}
-		StorageEnforcer::enforce($this->userId);   // starts the clock
+		StorageEnforcer::enforce($this->userId);
 		$this->backdateClock(20);
 
 		$res = StorageEnforcer::enforce($this->userId);
 		$this->assertSame('enforced', $res['state']);
-		$this->assertSame(1, $res['deleted']);     // one 2 MiB file is enough
+		$this->assertSame(1, $res['deleted']);
 		$this->assertSame(2 * self::MIB, $res['freed']);
 
 		$left = $this->fileIds();
 		$this->assertCount(5, $left);
-		$this->assertNotContains('se_g0', $left);  // the oldest one went
-		$this->assertContains('se_g5', $left);     // the newest stayed
+		$this->assertNotContains('se_g0', $left);
+		$this->assertContains('se_g5', $left);
 
-		// Back within limits, so the clock is cleared.
 		$this->assertNull(StorageEnforcer::status($this->userId)['since']);
 	}
 
-	/** C-F20: the owner's integrations hear about a file the storage policy removed, and why. */
 	public function testAPolicyRemovalTellsTheOwnersWebhooks(): void
 	{
 		$this->truncate('webhook_deliveries', 'webhooks');
@@ -141,15 +137,14 @@ final class StorageEnforcerTest extends RepoTestCase
 		$this->assertSame('storage_policy', $payload['reason'] ?? null);
 	}
 
-	/** A file larger than the group's per-file limit is a violation on its own. */
 	public function testOversizeFileIsReportedAndRemovedFirst(): void
 	{
-		$this->file('se_big', 5, 1);    // 5 MiB > the 2 MiB per-file limit
-		$this->file('se_small', 1, 9);  // older, but perfectly legal
+		$this->file('se_big', 5, 1);
+		$this->file('se_small', 1, 9);
 
 		$status = StorageEnforcer::status($this->userId);
 		$this->assertTrue($status['over']);
-		$this->assertSame(0, $status['overBy']);            // 6 MiB is inside the 10 MiB quota
+		$this->assertSame(0, $status['overBy']);
 		$this->assertCount(1, $status['oversize']);
 		$this->assertSame('se_big', $status['oversize'][0]['id']);
 
@@ -158,8 +153,72 @@ final class StorageEnforcerTest extends RepoTestCase
 		$res = StorageEnforcer::enforce($this->userId);
 
 		$this->assertSame('enforced', $res['state']);
-		// The oversize file goes even though it is the newer one; the legal file stays.
 		$this->assertSame(['se_small'], $this->fileIds());
+
+		StorageEnforcer::enforce($this->userId);
+		[$warning, $done] = $this->told();
+		$this->assertCount(2, $this->told());
+		$this->assertSame(['storage.large_files', 'se_big.bin', 1], array_slice($warning, 0, 3));
+		$this->assertEqualsWithDelta(time() + 15 * 86400, $warning[3]['date']['day'], 60);
+		$this->assertSame([15, ['size' => 2 * self::MIB]], [$warning[3]['days'], $warning[3]['max']]);
+		$this->assertSame(['storage.reclaimed', 'se_big.bin', 1, ['files' => 1, 'size' => ['size' => 5 * self::MIB]]], $done);
+	}
+
+	public function testLargeFilesStayUnlessTheSwitchIsOn(): void
+	{
+		Database::setSetting('storage_enforce_file_size', '0');
+		$this->file('se_big', 5, 1);
+
+		$this->assertFalse(StorageEnforcer::status($this->userId)['over']);
+		$this->backdateClock(20);
+		$this->assertSame('ok', StorageEnforcer::enforce($this->userId)['state']);
+		$this->assertSame(['se_big'], $this->fileIds());
+	}
+
+	public function testSwitchingTheRemovalOnAgainStartsTheGracePeriodAnew(): void
+	{
+		for ($i = 0; $i < 6; $i++) {
+			$this->file('se_n' . $i, 2, 10 - $i);
+		}
+		StorageEnforcer::enforce($this->userId);
+		$this->backdateClock(40);
+		Database::setSetting('storage_enforce', '0');
+		StorageEnforcer::enforce($this->userId);
+		Database::setSetting('storage_enforce', '1');
+		self::truncate('notifications');
+
+		$this->assertSame('grace', StorageEnforcer::enforce($this->userId)['state']);
+		$this->assertCount(6, $this->fileIds());
+		$this->assertEqualsWithDelta(time() + 15 * 86400, $this->told()[0][3]['date']['day'], 60, 'and warns again, with the new date');
+	}
+
+	public function testANewReasonGetsAGracePeriodOfItsOwn(): void
+	{
+		for ($i = 0; $i < 6; $i++) {
+			$this->file('se_r' . $i, 2, 10 - $i);
+		}
+		StorageEnforcer::enforce($this->userId);
+		$this->backdateClock(14);
+		$this->file('se_large', 3);
+
+		$this->assertSame('grace', StorageEnforcer::enforce($this->userId)['state']);
+		$this->backdateClock(14);
+		$this->assertSame('grace', StorageEnforcer::enforce($this->userId)['state']);
+		$this->assertCount(7, $this->fileIds());
+		$this->assertSame(['storage.quota', 'storage.large_files'], array_column($this->told(), 0), 'each said once');
+	}
+
+	public function testOpeningThePageOnlyKeepsTheClock(): void
+	{
+		for ($i = 0; $i < 6; $i++) {
+			$this->file('se_p' . $i, 2, 10 - $i);
+		}
+		$this->assertSame('grace', StorageEnforcer::enforce($this->userId, false)['state']);
+		$this->backdateClock(20);
+
+		$this->assertSame(0, StorageEnforcer::enforce($this->userId, false)['deleted']);
+		$this->assertCount(6, $this->fileIds());
+		$this->assertSame(1, StorageEnforcer::enforce($this->userId)['deleted']);
 	}
 
 	public function testEnforcementCanBeSwitchedOff(): void

@@ -1,11 +1,5 @@
 <?php
-/**
- * AuditService (Faza 5 · #2).
- *
- * Append-only admin audit trail. Extracted from the Database god-object;
- * Database::logAudit / getAuditLog delegate here. Logging must never break the
- * primary action, so all failures are swallowed.
- */
+
 final class AuditService
 {
 	public static function log(string $action, string $details = '', ?int $userId = null, ?string $username = null): void
@@ -19,26 +13,28 @@ final class AuditService
 			$username = $username ?? ($_SESSION['user_name'] ?? null);
 		}
 		$table = Database::table('audit_log');
-		// getClientIP() belongs to the web bootstrap (src/config.php). Cron jobs load only
-		// Database.php, so calling it unguarded raised an *Error* — which the PDOException
-		// catch below does not stop — and killed the whole run the first time anything logged.
 		$ip = function_exists('getClientIP') ? getClientIP() : 'cli';
 		try {
 			$stmt = $pdo->prepare("INSERT INTO `{$table}` (`user_id`, `username`, `action`, `details`, `ip_address`, `created_at`) VALUES (?, ?, ?, ?, ?, ?)");
 			$stmt->execute([$userId, $username, $action, mb_substr($details, 0, 512), $ip, time()]);
 		} catch (Throwable $e) {
-			// Audit logging must never break the primary action.
 		}
-		// Opportunistic retention pruning (B7). Must never break the primary action.
 		try {
 			self::autoPrune();
 		} catch (Throwable $e) {
 		}
 	}
 
-	/**
-	 * Delete audit entries older than $days days. 0/negative = keep forever. Returns rows removed.
-	 */
+	public static function logOncePerWindow(string $action, string $details): void
+	{
+		$subject = filehostThrottleKey(function_exists('getClientIP') ? getClientIP() : '');
+		$seen = Database::getSecurityEvent($subject, $action);
+		Database::incrementSecurityEvent($subject, $action);
+		if ($seen === 0) {
+			self::log($action, $details);
+		}
+	}
+
 	public static function prune(int $days): int
 	{
 		if ($days <= 0) {
@@ -58,11 +54,6 @@ final class AuditService
 		}
 	}
 
-	/**
-	 * Run retention pruning at most once per day (there is no cron on this box, so audit
-	 * writes drive it). Retention comes from the `audit_retention_days` setting (default 30;
-	 * 0 disables). A `audit_last_prune_day` marker throttles it to one DELETE per day.
-	 */
 	private static function autoPrune(): void
 	{
 		$retention = (int) Database::getSetting('audit_retention_days', 30);

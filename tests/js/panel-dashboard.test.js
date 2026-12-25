@@ -1,50 +1,16 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const test = require('node:test');
-const vm = require('node:vm');
 
-const source = fs.readFileSync(
-	path.join(__dirname, '../../public/assets/js/panel-dashboard.js'),
-	'utf8'
-);
+const { loadPanelModule, readFile, readScript } = require('./support/page');
 
-function loadModule() {
-	const bootstrap = { dataset: { config: JSON.stringify({ apiUrl: '/api.php', tab: 'files' }) } };
-	const document = {
-		getElementById(id) {
-			return id === 'panelBootstrap' ? bootstrap : null;
-		},
-		querySelector() { return null; },
-		querySelectorAll() { return []; },
-		visibilityState: 'visible'
-	};
-	const window = {
-		FHUtil: {
-			esc: value => String(value ?? ''),
-			formatSize: value => String(value),
-			formatDate: value => String(value)
-		},
-		t: key => key,
-		document
-	};
-	const context = {
-		console,
-		document,
-		localStorage: {
-			getItem() { return null; },
-			setItem() {}
-		},
-		setInterval() { return 1; },
-		clearInterval() {},
-		window
-	};
-	window.window = window;
-	vm.runInNewContext(source, context, { filename: 'panel-dashboard.js' });
-	return window.FHPanelDashboard;
-}
+const VIEW = readFile('src/includes/panel/views_dashboard.php').replace(/<\?(?:php|=)[\s\S]*?\?>/g, 'Loading')
+	+ readFile('src/includes/panel/modals_dashboard.php').replace(/<\?(?:php|=)[\s\S]*?\?>/g, '');
+
+const source = readScript('panel-dashboard.js');
+const load = (options = {}) => loadPanelModule('panel-dashboard.js', Object.assign({ tab: 'dashboard', loose: false }, options));
+const loadModule = () => load().window.FHPanelDashboard;
 
 test('dashboard module publishes a frozen, explicit action surface', () => {
 	const dashboard = loadModule();
@@ -83,7 +49,6 @@ test('live transfer tables update only the cells that changed', () => {
 	const row = (key, ...cells) => ({ key, cells });
 	const before = [row('d1', 'file-a', '1.2.3.4', '10s', '<button>kill</button>'), row('d2', 'file-b', '5.6.7.8', '3s', '<button>kill</button>')];
 
-	// a tick: only the running-time cell of d1 differs, d2 is gone, d3 is new
 	const plan = diffRows(before, [
 		row('d1', 'file-a', '1.2.3.4', '11s', '<button>kill</button>'),
 		row('d3', 'file-c', '9.9.9.9', '1s', '<button>kill</button>')
@@ -92,114 +57,35 @@ test('live transfer tables update only the cells that changed', () => {
 	assert.deepEqual(plan.rows.map(step => [step.key, step.op]), [['d1', 'update'], ['d3', 'add']]);
 	assert.deepEqual(Array.from(plan.rows[0].changed), [2], 'the action button cell is left alone');
 
-	// an unchanged snapshot touches nothing at all
 	assert.deepEqual(
 		diffRows(before, before).rows.map(step => step.op),
 		['keep', 'keep']
 	);
-	// a different column count replaces the row rather than patching cells by index
 	assert.equal(diffRows(before, [row('d1', 'a', 'b')]).rows[0].op, 'replace');
 });
 
-/**
- * Just enough of a table for syncRows(): rows parsed out of innerHTML, and a `cells` collection
- * that is live like the DOM's — moving a cell out of a row renumbers the cells after it.
- */
-class TableNode {
-	constructor(tag, html = '') {
-		this.tagName = tag.toUpperCase();
-		this.html = html;
-		this.parentNode = null;
-		this.children = [];
-		this.dataset = {};
-	}
-
-	get outerHTML() { return this.html; }
-	get cells() { return this.children; }
-	get textContent() { return this.html.replace(/<[^>]*>/g, ''); }
-
-	set innerHTML(html) {
-		this.replaceChildren();
-		for (const rowHtml of String(html).match(/<tr\b[\s\S]*?<\/tr>/g) || []) {
-			const row = new TableNode('tr', rowHtml);
-			for (const cellHtml of rowHtml.match(/<td\b[\s\S]*?<\/td>/g) || []) row.appendChild(new TableNode('td', cellHtml));
-			this.appendChild(row);
-		}
-	}
-
-	detach(node) {
-		const at = this.children.indexOf(node);
-		if (at >= 0) this.children.splice(at, 1);
-		node.parentNode = null;
-	}
-
-	appendChild(node) {
-		if (node.parentNode) node.parentNode.detach(node);
-		node.parentNode = this;
-		this.children.push(node);
-		return node;
-	}
-
-	replaceWith(node) {
-		const parent = this.parentNode;
-		if (node.parentNode) node.parentNode.detach(node);
-		parent.children.splice(parent.children.indexOf(this), 1, node);
-		node.parentNode = parent;
-		this.parentNode = null;
-	}
-
-	remove() { if (this.parentNode) this.parentNode.detach(this); }
-	replaceChildren() { this.children.slice().forEach(node => this.detach(node)); }
-}
-
 test('an upload row whose progress and running time both changed keeps one kill button', async () => {
-	const uploads = new TableNode('tbody');
-	const downloads = new TableNode('tbody');
-	const responses = [];
-	const document = {
-		getElementById(id) {
-			if (id === 'panelBootstrap') return { dataset: { config: JSON.stringify({ apiUrl: '/api.php', tab: 'dashboard' }) } };
-			return { activeUploadsBody: uploads, activeDownloadsBody: downloads }[id] || null;
-		},
-		createElement: tag => new TableNode(tag),
-		querySelector() { return null; },
-		querySelectorAll() { return []; },
-		visibilityState: 'visible'
-	};
 	const strings = { 'js.duration_s': ':s s', 'js.duration_ms': ':m min :s s' };
-	const window = {
-		FHUtil: { esc: v => String(v ?? ''), formatSize: v => String(v) + ' B', formatDate: v => String(v) },
-		t: (key, params = {}) => (strings[key] || key).replace(/:([a-z]+)/g, (match, name) => name in params ? String(params[name]) : match),
-		document
-	};
-	window.window = window;
-	vm.runInNewContext(source, {
-		console,
-		document,
-		localStorage: { getItem() { return null; }, setItem() {} },
-		setInterval() { return 1; },
-		clearInterval() {},
-		FHApi: { get: async () => responses.shift() },
-		window
-	}, { filename: 'panel-dashboard.js' });
-
 	const upload = (received, now) => ({
 		success: true, now, downloads: [],
 		uploads: [{ id: 7, filename: 'big.iso', username: 'bob', ip_address: '1.2.3.4', size: 1000, received, started_at: 990 }]
 	});
-	responses.push(upload(100, 1000));
+	const { window, byId } = load({
+		html: '<table><tbody id="activeUploadsBody"></tbody></table><table><tbody id="activeDownloadsBody"></tbody></table>',
+		api: { admin_active_downloads: [upload(100, 1000), upload(400, 1003)] },
+		globals: { t: (key, params = {}) => (strings[key] || key).replace(/:([a-z]+)/g, (match, name) => (name in params ? String(params[name]) : match)) }
+	});
 	await window.FHPanelDashboard.loadActiveDownloads();
-	const row = uploads.children[0];
-	assert.match(row.cells[4].outerHTML, />10 s</);
+	const row = byId('activeUploadsBody').children[0];
+	assert.equal(row.cells[4].textContent, '10 s');
 
-	responses.push(upload(400, 1003));
 	await window.FHPanelDashboard.loadActiveDownloads();
-	assert.equal(uploads.children[0], row, 'the row node is kept, only its cells change');
+	assert.equal(byId('activeUploadsBody').children[0], row, 'the row node is kept, only its cells change');
 	assert.equal(row.cells.length, 6);
-	assert.match(row.cells[3].outerHTML, /40%/);
-	assert.match(row.cells[4].outerHTML, />13 s</, 'the running time is still in its own column');
-	assert.equal(row.cells.filter(cell => /killUpload/.test(cell.outerHTML)).length, 1, 'exactly one kill button');
-	assert.match(row.cells[5].outerHTML, /killUpload\(7\)/);
+	assert.match(row.cells[3].textContent, /40%/);
+	assert.equal(row.cells[4].textContent, '13 s', 'the running time is still in its own column');
+	assert.equal(row.querySelectorAll('[data-fh-click^="killUpload"]').length, 1, 'exactly one kill button');
+	assert.equal(row.cells[5].querySelector('button').getAttribute('data-fh-click'), 'killUpload(7)');
 });
 
 test('the transfer tables are polled every few seconds, not every second', () => {
@@ -208,89 +94,133 @@ test('the transfer tables are polled every few seconds, not every second', () =>
 });
 
 test('top files widget says when the server cut the period to the detailed log', async () => {
-	const holder = { textContent: '', innerHTML: '' };
-	const label = { textContent: '' };
-	const bootstrap = { dataset: { config: JSON.stringify({ apiUrl: '/api.php', tab: 'dashboard' }) } };
-	const elements = { panelBootstrap: bootstrap, topFiles: holder, topFilesPeriod: label };
-	const document = {
-		getElementById: id => elements[id] || null,
-		querySelector() { return null; },
-		querySelectorAll() { return []; },
-		visibilityState: 'visible'
-	};
-	const window = {
-		FHUtil: { esc: v => String(v ?? ''), formatSize: v => String(v), formatDate: v => String(v) },
-		t: (key, params) => key + (params && params.days ? ':' + params.days : ''),
-		document
-	};
-	window.window = window;
-	vm.runInNewContext(source, {
-		console,
-		document,
-		localStorage: {
-			getItem() { return null; },
-			setItem() {}
-		},
-		setInterval() { return 1; },
-		clearInterval() {},
-		FHApi: { get: async () => ({ success: true, top_files: [], clamped: true, detail_days: 30 }) },
-		window
-	}, { filename: 'panel-dashboard.js' });
-
+	const { window, byId } = load({
+		html: VIEW,
+		api: { admin_top_files: { success: true, top_files: [], clamped: true, detail_days: 30 } }
+	});
 	await window.FHPanelDashboard.loadTopFiles();
-	assert.equal(label.textContent, 'panel.top.all panel.top.clamped:30');
+	assert.equal(byId('topFilesPeriod').textContent, 'panel.top.all panel.top.clamped {"time":"time.days_many {\\"n\\":30}"}');
 });
 
-async function renderTrafficAt(clientWidth) {
-	const holder = { clientWidth, innerHTML: '', textContent: '' };
-	const series = Array.from({ length: 30 }, (_, i) => ({
-		date: `2026-09-${String(i + 1).padStart(2, '0')}`,
-		upload: 1000 * (i + 1),
-		download: 500 * (i + 1)
-	}));
-	const document = {
-		getElementById(id) {
-			if (id === 'panelBootstrap') {
-				return { dataset: { config: JSON.stringify({ apiUrl: '/api.php', tab: 'dashboard' }) } };
-			}
-			return id === 'trafficChart' ? holder : null;
-		},
-		querySelector() { return null; },
-		querySelectorAll() { return []; },
-		visibilityState: 'visible'
-	};
-	const window = {
-		FHUtil: { esc: v => String(v ?? ''), formatSize: v => String(v), formatDate: v => String(v) },
-		t: key => key,
-		document
-	};
-	window.window = window;
-	vm.runInNewContext(source, {
-		console,
-		document,
-		localStorage: { getItem() { return null; }, setItem() {} },
-		setInterval() { return 1; },
-		clearInterval() {},
-		URLSearchParams,
-		FHApi: { get: async () => ({ success: true, from: 0, to: 0, bucket: 'day', series }) },
-		window
-	}, { filename: 'panel-dashboard.js' });
-	await window.FHPanelDashboard.loadTraffic();
-	return holder.innerHTML;
+const STATS = { success: true, stats: { total_files: 3, total_size: 10, total_downloads: 4 }, active_downloads: 1 };
+const TRAFFIC = { success: true, bucket: 'day', from_date: '2026-12-18', to_date: '2026-12-24', hourly_days: 7, detail_days: 30, series: [{ date: '2026-12-24', upload: 1, download: 2 }] };
+const TOP = { success: true, top_files: [{ original_name: 'a.txt', downloads: 4, size: 10 }] };
+
+function dashboard(api, options = {}) {
+	const page = load(Object.assign({ html: VIEW, api: Object.assign({ admin_dashboard: STATS, admin_traffic: TRAFFIC, admin_top_files: TOP }, api) }, options));
+	page.dashboard = page.window.FHPanelDashboard;
+	page.text = id => page.byId(id).textContent;
+	return page;
 }
 
-test('traffic chart is drawn at a phone card\'s real width with readable labels', async () => {
-	const svg = await renderTrafficAt(285);
-	assert.match(svg, /viewBox="0 0 300 210"/);
-	assert.doesNotMatch(svg, /font-size="(?:9|10)"/);
-	assert.match(svg, /font-size="11"/);
-	// 30 daily buckets on a narrow card: no more than a handful of date labels.
-	assert.ok((svg.match(/text-anchor="middle"/g) || []).length <= 8);
+test('every part of the dashboard loads on its own and says what is wrong in its place', async () => {
+	const page = dashboard({ admin_dashboard: { success: false, error: 'Too many requests' }, admin_traffic: new TypeError('Failed to fetch') });
+	await page.dashboard.loadDashboard();
+	await page.flush();
+	assert.equal(page.text('dashNote'), 'Too many requests');
+	assert.equal(page.byId('dashNote').hidden, false);
+	assert.equal(page.text('trafficChart'), 'common.connection_error');
+	assert.match(page.text('topFiles'), /a\.txt/);
+	assert.deepEqual(page.notes, [], 'nothing pops up');
 });
 
-test('traffic chart keeps the desktop 640-unit layout on wide cards', async () => {
-	const svg = await renderTrafficAt(1100);
-	assert.match(svg, /viewBox="0 0 640 210"/);
-	assert.match(svg, /font-size="9"/);
-	assert.match(svg, /font-size="10"/);
+test('a part that failed is asked for again in the background until it answers', async () => {
+	const page = dashboard({ admin_traffic: [{ success: false, error: 'Too many requests' }, TRAFFIC], admin_dashboard: [STATS, { __status: 304 }, { __status: 304 }] });
+	await page.dashboard.loadDashboard();
+	await page.flush();
+	assert.equal(page.text('trafficChart'), 'Too many requests');
+	await page.dashboard.loadDashboard(true);
+	await page.flush();
+	assert.ok(page.byId('trafficChart').querySelector('svg'));
+	const asked = page.sent('admin_traffic').length;
+	await page.dashboard.loadDashboard(true);
+	await page.flush();
+	assert.equal(page.sent('admin_traffic').length, asked, 'nothing changed and nothing is missing');
+});
+
+test('a failed refresh keeps the older chart and says so under it', async () => {
+	const page = dashboard({ admin_traffic: [TRAFFIC, new TypeError('Failed to fetch')] });
+	await page.dashboard.loadTraffic();
+	assert.match(page.text('trafficPeriod'), /^2026-12-18 – 2026-12-24 · /);
+	await page.dashboard.loadTraffic(true);
+	assert.ok(page.byId('trafficChart').querySelector('svg'));
+	assert.match(page.text('trafficPeriod'), /panel\.dash\.stale/);
+});
+
+test('a slow answer to an older question does not replace a newer one', async () => {
+	const page = dashboard({});
+	const answers = [];
+	page.window.FHApi = Object.assign({}, page.window.FHApi, { get: () => new Promise(resolve => answers.push(resolve)) });
+	const slow = page.dashboard.loadTraffic();
+	const quick = page.dashboard.loadTraffic();
+	answers[1](Object.assign({}, TRAFFIC, { bucket: 'hour' }));
+	await quick;
+	answers[0](Object.assign({}, TRAFFIC, { bucket: 'month' }));
+	await slow;
+	assert.match(page.text('trafficPeriod'), /bucket_hour/);
+});
+
+test('the live dot goes out after three refreshes without an answer and comes back', async () => {
+	const page = dashboard({ admin_active_downloads: [new TypeError('x'), new TypeError('x'), new TypeError('x'), { success: true, downloads: [], uploads: [] }] });
+	const dot = page.$('.live-dot');
+	const states = [];
+	for (let i = 0; i < 4; i += 1) { await page.dashboard.loadActiveDownloads(i > 0); states.push(dot.classList.contains('off')); }
+	assert.deepEqual(states, [false, false, true, false]);
+	assert.equal(dot.title, 'panel.dash.live');
+});
+
+test('hours of a chart: the day where it changes, only days on a longer one, and no choice beyond the log', async () => {
+	const hours = (count, first) => Array.from({ length: count }, (_, i) => ({ date: new Date(Date.UTC(2026, 11, 24, first + i)).toISOString().slice(0, 16).replace('T', ' '), upload: 1, download: 1 }));
+	const labels = page => page.$$('#trafficChart text').filter(node => node.getAttribute('text-anchor') === 'middle').map(node => node.textContent);
+	const day = dashboard({ admin_traffic: Object.assign({}, TRAFFIC, { bucket: 'hour', series: hours(24, 14) }) });
+	day.byId('trafficChart').clientWidth = 1100;
+	await day.dashboard.loadTraffic();
+	assert.deepEqual(labels(day).slice(0, 7), ['14:00', '16:00', '18:00', '20:00', '22:00', '12-25', '02:00']);
+	const week = dashboard({ admin_traffic: Object.assign({}, TRAFFIC, { bucket: 'hour', series: hours(120, 0) }) });
+	week.byId('trafficChart').clientWidth = 1100;
+	await week.dashboard.loadTraffic();
+	assert.deepEqual(labels(week), ['12-24', '12-25', '12-26', '12-27', '12-28']);
+
+	const today = day.window.FHUtil.serverDate(Math.floor(Date.now() / 1000), 'UTC');
+	const before = days => new Date(Date.parse(today) - days * 86400000).toISOString().slice(0, 10);
+	for (const [from, to, allowed] of [[before(4), today, true], [before(6), today, true], [before(7), today, false], [before(40), before(39), false], [today, before(3), true], ['', '', true]]) {
+		day.byId('trFrom').value = from;
+		day.byId('trTo').value = to;
+		day.byId('trBucket').value = 'hour';
+		day.dashboard.onTrafficRangeChange();
+		assert.equal(day.byId('trBucket').value, allowed ? 'hour' : '', from + ' ' + to);
+	}
+});
+
+test('swapped dates come back in the order the server used', async () => {
+	const page = dashboard({ admin_traffic: Object.assign({}, TRAFFIC, { from_date: '2026-12-01', to_date: '2026-12-20', clamped: true }) });
+	page.byId('trFrom').value = '2026-12-20';
+	page.byId('trTo').value = '2026-12-01';
+	page.byId('trBucket').value = '';
+	page.dashboard.applyTrafficRange();
+	await page.flush();
+	page.dashboard.openTrafficRange();
+	assert.deepEqual([page.byId('trFrom').value, page.byId('trTo').value], ['2026-12-01', '2026-12-20']);
+	assert.match(page.text('trafficPeriod'), /panel\.dash\.hours_hint/);
+});
+
+test('the state of the service shows what is down, links only where there is something to do, and asks again every minute', async () => {
+	const check = (name, state, link = '?tab=settings') => ({ name, state, link, text: `<b>${name}</b> ${state}` });
+	const answers = [
+		{ success: true, checks: [check('Mail', 'down'), check('Space', 'warn'), check('Files', 'ok'), check('Hooks', 'warn', '')] },
+		{ success: true, checks: [check('Mail', 'ok')] }
+	];
+	const page = dashboard({ admin_health: answers });
+	page.dashboard.initHealth();
+	await page.flush();
+	const rows = () => page.$$('#healthBody tr').map(row => [row.querySelector('.badge').className, row.querySelectorAll('a').length]);
+	assert.deepEqual(rows(), [['badge badge-danger', 1], ['badge badge-info', 1], ['badge badge-success', 0], ['badge badge-info', 0]]);
+	assert.equal(page.$$('#healthBody b').length, 0, 'texts of the server stay text');
+	page.document.visibilityState = 'visible';
+	await page.timers.advance(60000);
+	await page.flush();
+	assert.deepEqual(rows(), [['badge badge-success', 0]]);
+	page.document.visibilityState = 'hidden';
+	await page.timers.advance(180000);
+	assert.equal(page.sent('admin_health').length, 2, 'a page nobody looks at asks nothing');
 });

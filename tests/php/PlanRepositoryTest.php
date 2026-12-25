@@ -1,17 +1,12 @@
 <?php
 
-/**
- * PlanRepository: paid access plans (pt 9) — validation, and the group grant/expiry that
- * is the only part of a purchase the app itself owns.
- */
 final class PlanRepositoryTest extends RepoTestCase
 {
 	private int $groupId;
 
 	protected function setUp(): void
 	{
-		// Payments too: plan ids restart after the truncate, so an unfinished order left by
-		// another class would point at this class's plans (and, rightly, block group deletion).
+		// Payments too: plan ids start again after the truncate.
 		$this->truncate('payments', 'plans', 'users');
 		$res = Database::saveGroup(null, ['name' => 'Pro ' . bin2hex(random_bytes(3))]);
 		$this->groupId = (int) $res['id'];
@@ -20,14 +15,6 @@ final class PlanRepositoryTest extends RepoTestCase
 	protected function tearDown(): void
 	{
 		Database::deleteGroup($this->groupId);
-	}
-
-	private function makeUser(): int
-	{
-		$name = 'planuser' . bin2hex(random_bytes(3));
-		$res = Database::registerUser($name, $name . '@example.com', 'Str0ng!pass');
-		$this->assertTrue($res['success'], $res['error'] ?? '');
-		return (int) Database::loginUser($name, 'Str0ng!pass')['user']['id'];
 	}
 
 	private function makePlan(array $overrides = []): array
@@ -45,9 +32,7 @@ final class PlanRepositoryTest extends RepoTestCase
 	public function testPlanNeedsANameAndAGroupBeforeGoingLive(): void
 	{
 		$this->assertFalse(PlanRepository::save(null, ['name' => ''])['success']);
-		// A live plan with no group would take money for nothing.
 		$this->assertFalse(PlanRepository::save(null, ['name' => 'Ghost', 'enabled' => 1])['success']);
-		// As a draft it is fine — the group can be picked later.
 		$this->assertTrue(PlanRepository::save(null, ['name' => 'Draft', 'enabled' => 0])['success']);
 	}
 
@@ -94,7 +79,6 @@ final class PlanRepositoryTest extends RepoTestCase
 		$this->assertSame($this->groupId, (int) $group['id']);
 	}
 
-	/** Renewing the same plan adds to what is left instead of throwing it away. */
 	public function testRebuyingTheSamePlanExtendsIt(): void
 	{
 		$plan = $this->makePlan();
@@ -193,11 +177,6 @@ final class PlanRepositoryTest extends RepoTestCase
 		$this->assertSame($this->groupId, (int) Database::getUserGroup($userId)['id']);
 	}
 
-	/**
-	 * C-F4: days granted on top of a membership that never ends (a lifetime plan, a manual
-	 * assignment) leave it never-ending. It used to become a now + N days membership, and the
-	 * payment that bought the lifetime stays the one a refund would revoke.
-	 */
 	public function testALifetimeMemberStaysLifetimeWhenDaysAreGranted(): void
 	{
 		$lifetime = $this->makePlan(['name' => 'Lifetime', 'duration_days' => 0]);
@@ -213,17 +192,11 @@ final class PlanRepositoryTest extends RepoTestCase
 		$this->assertSame($this->groupId, (int) $user['group_id']);
 		$this->assertSame('fh-lifetime', $user['group_payment_ext_order_id']);
 
-		// A timed membership is still extended as before.
 		$other = $this->makeUser();
 		$first = PlanRepository::grant($other, $monthly)['expires_at'];
 		$this->assertSame($first + 7 * 86400, PlanRepository::grant($other, $monthly, 7)['expires_at']);
 	}
 
-	/**
-	 * C-F4/C-F23: "active subscribers" are holders of a paid plan, and the bulk tool's
-	 * subscriber source extends the chosen plan's own subscribers instead of moving holders of
-	 * other plans (or of the free tier) into it.
-	 */
 	public function testSubscribersAreHoldersOfAPaidPlanAndTheBulkSourceStaysInThePlan(): void
 	{
 		$paid = $this->makePlan(['name' => 'Paid']);
@@ -241,14 +214,20 @@ final class PlanRepositoryTest extends RepoTestCase
 				->execute([(int) $free['id'], $freeUser]);
 			PlanRepository::save(null, ['name' => 'Free card', 'kind' => 'free', 'group_id' => (int) $free['id'], 'enabled' => 1]);
 
-			$listed = array_map(static fn(array $row): int => (int) $row['id'], PaymentRepository::subscribers());
+			$listed = array_map(static fn(array $row): int => (int) $row['id'], PaymentStats::subscribers()['subscribers']);
 			sort($listed);
 			$expected = [$subscriber, $otherSubscriber];
 			sort($expected);
 			$this->assertSame($expected, $listed, 'the free tier is nobody\'s subscription');
-			$this->assertSame(2, PaymentRepository::stats(30)['active']);
+			$this->assertSame(2, PaymentStats::totals(30)['active']);
+			$pages = [PaymentStats::subscribers(1, 1), PaymentStats::subscribers(2, 1)];
+			$this->assertSame([2, 2], array_column($pages, 'total'));
+			$this->assertEqualsCanonicalizing($expected, array_map('intval', array_merge(...array_map(static fn(array $page): array => array_column($page['subscribers'], 'id'), $pages))));
+			$name = (string) Database::getUserById($subscriber)['username'];
+			$this->assertSame([$subscriber], array_map('intval', array_column(PaymentStats::subscribers(1, 20, $name)['subscribers'], 'id')));
+			$this->assertSame(0, PaymentStats::subscribers(1, 20, '%%')['total']);
 
-			$this->assertSame([$subscriber], PaymentRepository::bulkGrantCandidates([
+			$this->assertSame([$subscriber], PaymentStats::bulkGrantCandidates([
 				'source' => 'active_subscribers',
 				'plan_group_id' => $this->groupId,
 			]));
@@ -264,6 +243,8 @@ final class PlanRepositoryTest extends RepoTestCase
 	{
 		$plan = $this->makePlan();
 		$userId = $this->makeUser();
+		$this->assertFalse(Database::deleteGroup($this->groupId)['success'], 'the plan is still on sale');
+		Database::getInstance()->exec('UPDATE `' . Database::table('plans') . '` SET `enabled` = 0');
 		$this->assertTrue(Database::deleteGroup($this->groupId)['success']);
 
 		$result = PlanRepository::grant($userId, $plan);
@@ -271,10 +252,6 @@ final class PlanRepositoryTest extends RepoTestCase
 		$this->assertNotSame($this->groupId, (int) (Database::getUserById($userId)['group_id'] ?? 0));
 	}
 
-	/**
-	 * The expiry is enforced on read, so a lapsed subscription ends on time even if nothing
-	 * ran on a schedule to clean it up.
-	 */
 	public function testLapsedAssignmentFallsBackToTheDefaultGroup(): void
 	{
 		$plan = $this->makePlan();
@@ -288,7 +265,6 @@ final class PlanRepositoryTest extends RepoTestCase
 		$group = Database::getUserGroup($userId);
 		$this->assertNotSame($this->groupId, (int) ($group['id'] ?? 0));
 
-		// And the row was cleared, not merely ignored.
 		$stmt = $pdo->prepare('SELECT `group_id` FROM `' . Database::table('users') . '` WHERE `id` = ?');
 		$stmt->execute([$userId]);
 		$this->assertNull($stmt->fetchColumn() ?: null);
@@ -304,9 +280,6 @@ final class PlanRepositoryTest extends RepoTestCase
 		$this->assertNotSame($this->groupId, (int) (Database::getUserGroup($userId)['id'] ?? 0));
 	}
 
-	/* ---- showcase cards: `free` / `guest` ---- */
-
-	/** Nothing about a showcase card may end up looking purchasable, whatever was submitted. */
 	public function testShowcaseKindsCannotCarryACheckout(): void
 	{
 		$plan = $this->makePlan([
@@ -332,10 +305,6 @@ final class PlanRepositoryTest extends RepoTestCase
 		$this->assertSame(1, (int) $free['show_limits'], 'the generated card is the limits');
 	}
 
-	/**
-	 * The generated card describes the bound group: its permissions become the feature list, so
-	 * granting one in Settings adds a line to the pricing page and nothing has to be retyped.
-	 */
 	public function testAutomaticContentFollowsTheGroupPermissions(): void
 	{
 		Database::saveGroup($this->groupId, ['name' => 'Pro auto ' . bin2hex(random_bytes(2)), 'permissions' => '']);
@@ -352,7 +321,6 @@ final class PlanRepositoryTest extends RepoTestCase
 		$this->assertContains(__('premium.auto_feat_collections'), $after);
 	}
 
-	/** A built-in card is switched off, never deleted — the next migration would put it back. */
 	public function testSystemPlansRefuseToBeDeleted(): void
 	{
 		$plan = $this->makePlan(['kind' => 'guest']);
@@ -360,11 +328,10 @@ final class PlanRepositoryTest extends RepoTestCase
 		$pdo->prepare('UPDATE `' . Database::table('plans') . '` SET `is_system` = 1 WHERE `id` = ?')
 			->execute([(int) $plan['id']]);
 
-		$this->assertFalse(PlanRepository::delete((int) $plan['id']));
+		$this->assertSame('blocked', PlanRepository::delete((int) $plan['id']));
 		$this->assertNotNull(PlanRepository::get((int) $plan['id']));
 	}
 
-	/** The plans page's CSP blocks scripts, forms and frames, so an HTML block holding them is refused on save. */
 	public function testHtmlCheckoutBlockRefusesScriptsFormsAndFrames(): void
 	{
 		foreach (['<script>x()</script>', '<form action="https://pay.example"><button>Pay</button></form>', '<iframe src="https://pay.example"></iframe>', '<a href="javascript:alert(1)">pay</a>', '<p onclick="x()">pay</p>'] as $html) {
@@ -378,7 +345,6 @@ final class PlanRepositoryTest extends RepoTestCase
 			'checkout_html' => '<p><strong>Bank transfer</strong><br>PL00 0000 0000 0000<br><a href="https://pay.example/">Pay online</a></p>',
 		]);
 		$this->assertTrue($ok['success'], (string) ($ok['error'] ?? ''));
-		// other checkout types never look at the HTML field's content
 		$link = PlanRepository::save(null, [
 			'name' => 'Link plan', 'group_id' => $this->groupId, 'checkout_type' => 'link',
 			'checkout_url' => 'https://pay.example/', 'checkout_html' => '<script>ignored</script>',

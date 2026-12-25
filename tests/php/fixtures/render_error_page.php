@@ -1,10 +1,5 @@
 <?php
-/**
- * Renders src/includes/error_page.php the way the ban page does, in its own process (the
- * template is guarded by APP_ROOT and should not leak that constant into the test run).
- *
- * usage: php render_error_page.php [dark|light] [icon-name]
- */
+
 define('APP_ROOT', dirname(__DIR__, 3) . '/src');
 define('APP_URL', 'http://localhost');
 define('APP_NAME', 'FileHostTest');

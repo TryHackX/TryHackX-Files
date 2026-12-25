@@ -2,14 +2,6 @@
 
 require_once PROJECT_ROOT . '/src/includes/ContentSecurityPolicy.php';
 
-/**
- * CaptchaService: provider selection, per-provider key storage and the answer checks.
- *
- * Nothing here talks to Google/Cloudflare/hCaptcha — the parts worth testing are the ones
- * that decide WHICH provider is asked, with which credentials, and what is done with the
- * answer once it arrives. The verdict helpers are exercised through reflection so the
- * network call stays out of the picture entirely.
- */
 final class CaptchaServiceTest extends RepoTestCase
 {
 	/** @var array<string, string> */
@@ -47,7 +39,6 @@ final class CaptchaServiceTest extends RepoTestCase
 		foreach (self::SECRETS as $key) {
 			Database::setSecretSetting($key, '');
 		}
-		// A hostname check needs a hostname to compare against; the tests that care set it.
 		Database::setSetting('recaptcha_expected_hostname', '');
 		Database::invalidateSettingsCache();
 	}
@@ -77,20 +68,19 @@ final class CaptchaServiceTest extends RepoTestCase
 	public function testSelectingAProviderSwitchesEndpointKeysAndWidget(): void
 	{
 		$expected = [
-			CaptchaService::PROVIDER_TURNSTILE => ['turnstile_site_key', 'turnstile_secret_key', 'cf-turnstile'],
-			CaptchaService::PROVIDER_RECAPTCHA_V3 => ['recaptcha_v3_site_key', 'recaptcha_v3_secret_key', 'g-recaptcha'],
-			CaptchaService::PROVIDER_RECAPTCHA_V2 => ['recaptcha_site_key', 'recaptcha_secret_key', 'g-recaptcha'],
-			CaptchaService::PROVIDER_HCAPTCHA => ['hcaptcha_site_key', 'hcaptcha_secret_key', 'h-captcha'],
+			CaptchaService::PROVIDER_TURNSTILE => ['turnstile_site_key', 'turnstile_secret_key'],
+			CaptchaService::PROVIDER_RECAPTCHA_V3 => ['recaptcha_v3_site_key', 'recaptcha_v3_secret_key'],
+			CaptchaService::PROVIDER_RECAPTCHA_V2 => ['recaptcha_site_key', 'recaptcha_secret_key'],
+			CaptchaService::PROVIDER_HCAPTCHA => ['hcaptcha_site_key', 'hcaptcha_secret_key'],
 		];
 
-		foreach ($expected as $provider => [$site, $secret, $widget]) {
+		foreach ($expected as $provider => [$site, $secret]) {
 			Database::setSetting('captcha_provider', $provider);
 			Database::invalidateSettingsCache();
 
 			$this->assertSame($provider, CaptchaService::provider());
 			$this->assertSame($site, CaptchaService::siteKeySetting());
 			$this->assertSame($secret, CaptchaService::secretKeySetting());
-			$this->assertSame($widget, CaptchaService::widget());
 		}
 	}
 
@@ -106,7 +96,6 @@ final class CaptchaServiceTest extends RepoTestCase
 		);
 	}
 
-	/** The headline promise: switching providers must not discard the previous key pair. */
 	public function testSwitchingProviderKeepsEveryProvidersKeys(): void
 	{
 		$keys = [
@@ -121,7 +110,6 @@ final class CaptchaServiceTest extends RepoTestCase
 		}
 		Database::invalidateSettingsCache();
 
-		// Walk through all four, then back to the first one.
 		foreach ([...array_keys($keys), CaptchaService::PROVIDER_TURNSTILE] as $provider) {
 			Database::setSetting('captcha_provider', $provider);
 			Database::invalidateSettingsCache();
@@ -130,7 +118,6 @@ final class CaptchaServiceTest extends RepoTestCase
 			$this->assertSame($keys[$provider][1], CaptchaService::secretKey());
 		}
 
-		// And every other provider still has its own pair intact.
 		foreach ($keys as $provider => [$site, $secret]) {
 			$this->assertSame($site, CaptchaService::siteKey($provider));
 			$this->assertSame($secret, CaptchaService::secretKey($provider));
@@ -145,7 +132,6 @@ final class CaptchaServiceTest extends RepoTestCase
 		Database::setSecretSetting('recaptcha_secret_key', 'v2-secret');
 		Database::invalidateSettingsCache();
 
-		// v2 is fully configured, but Turnstile is the one selected and it is not.
 		$this->assertFalse(CaptchaService::isEnabled());
 
 		Database::setSetting('turnstile_site_key', 'turnstile-site');
@@ -157,11 +143,6 @@ final class CaptchaServiceTest extends RepoTestCase
 		$this->assertTrue(CaptchaService::isEnabled());
 	}
 
-	/**
-	 * An unconfigured provider must not wave a response through while the operator has the
-	 * captcha switched on; with the feature off, verification stays the historical no-op so a
-	 * fresh install is usable out of the box.
-	 */
 	public function testResponseIsRejectedWhenTheSelectedProviderHasNoSecret(): void
 	{
 		Database::setSetting('captcha_provider', CaptchaService::PROVIDER_HCAPTCHA);
@@ -201,10 +182,6 @@ final class CaptchaServiceTest extends RepoTestCase
 		);
 	}
 
-	/**
-	 * hCaptcha's enterprise answer also carries a `score`, but higher means MORE risk there.
-	 * Running v3's rule over it would reject the humans, so the threshold must stay v3-only.
-	 */
 	public function testScoreThresholdIsNotAppliedToTheOtherProviders(): void
 	{
 		Database::setSetting('recaptcha_min_score', '0.90');
@@ -299,12 +276,6 @@ final class CaptchaServiceTest extends RepoTestCase
 		$this->assertContains('https://www.gstatic.com', $v3);
 	}
 
-	/**
-	 * The policy string the browser actually receives, not just the origin list.
-	 *
-	 * `emitContentSecurityPolicy()` calls `header()`, which does nothing under the CLI SAPI,
-	 * so the string is built by `buildContentSecurityPolicy()` and asserted here.
-	 */
 	public function testThePolicyStringCarriesOnlyTheSelectedProvidersOrigins(): void
 	{
 		$off = buildContentSecurityPolicy(['recaptcha_enabled' => '0']);
@@ -319,7 +290,6 @@ final class CaptchaServiceTest extends RepoTestCase
 		]);
 		$this->assertStringContainsString('https://challenges.cloudflare.com', $turnstile);
 		$this->assertStringNotContainsString('google.com', $turnstile);
-		// The origin has to reach script-src AND frame-src: the widget is an iframe.
 		$this->assertMatchesRegularExpression(
 			'/script-src[^;]*https:\/\/challenges\.cloudflare\.com/',
 			$turnstile
@@ -368,12 +338,7 @@ final class CaptchaServiceTest extends RepoTestCase
 		$config = $reflection->getConstant('PROVIDERS');
 		foreach ($endpoints as $provider => $verify) {
 			$this->assertSame($verify, $config[$provider]['verify']);
-			$this->assertStringStartsWith('https://', CaptchaService::scriptUrl($provider));
 		}
 
-		$this->assertTrue(CaptchaService::isInvisible(CaptchaService::PROVIDER_RECAPTCHA_V3));
-		$this->assertFalse(CaptchaService::isInvisible(CaptchaService::PROVIDER_RECAPTCHA_V2));
-		$this->assertFalse(CaptchaService::isInvisible(CaptchaService::PROVIDER_TURNSTILE));
-		$this->assertFalse(CaptchaService::isInvisible(CaptchaService::PROVIDER_HCAPTCHA));
 	}
 }

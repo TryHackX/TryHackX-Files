@@ -41,8 +41,6 @@
         label.style.fontSize = '0.9em';
         const countdown = authTextElement('span', formatDuration(remaining), 'mono');
         countdown.id = 'resendCountdown';
-        // The message box is a live region; a clock ticking inside it must not be read out
-        // every second.
         countdown.setAttribute('aria-live', 'off');
         label.appendChild(countdown);
         container.appendChild(label);
@@ -86,15 +84,35 @@
         if (currentUser) {
             fetchUserStats();
         }
-        // Ensure config is loaded (if not already)
-        if (!appConfig.account_loaded) {
-            fetchConfig();
-        }
+        fetchConfig();
     }
 
     function hideAuthModal() {
         document.getElementById('authModal').classList.remove('show');
         clearAuthMessage();
+        if (guestView) {
+            guestView = false;
+            updateAuthUI();
+        }
+    }
+
+    let guestView = false;
+
+    function showGuestForm(id) {
+        guestView = true;
+        showAuthModal();
+        showForm(id);
+    }
+
+    function showForm(id) {
+        document.querySelectorAll('.auth-form').forEach(form => form.classList.toggle('active', form.id === id));
+        const tabs = Array.from(document.querySelectorAll('.auth-tab'));
+        const chosen = tabs.find(tab => tab.dataset.authTab + 'Form' === id);
+        tabs.forEach(tab => {
+            tab.classList.toggle('active', tab === chosen);
+            tab.setAttribute('aria-selected', String(tab === chosen));
+            tab.tabIndex = tab === (chosen || tabs[0]) ? 0 : -1;
+        });
     }
 
     function clearAuthMessage() {
@@ -107,86 +125,70 @@
     }
 
     function showAuthTab(tab) {
-        document.querySelectorAll('.auth-tab').forEach(t => t.classList.remove('active'));
-        document.querySelectorAll('.auth-form').forEach(f => f.classList.remove('active'));
-
         if (tab === 'login') {
-            document.querySelectorAll('.auth-tab')[0].classList.add('active');
-            document.getElementById('loginForm').classList.add('active');
-
-            // Check if login captcha needed based on config (initial check)
+            showForm('loginForm');
             if (appConfig.recaptcha_enabled && appConfig.recaptcha_on_login && appConfig.login_captcha_required) {
                 initLoginCaptcha();
             }
-        } else {
-            if (!appConfig.registration_enabled) {
-                showAuthMessage(t('js.reg_disabled'), 'error');
-                return;
-            }
-            const registerTab = document.querySelectorAll('.auth-tab')[1];
-            if (!registerTab) {
-                // The maintenance notice's dialog offers no sign-up.
-                showAuthTab('login');
-                return;
-            }
-            registerTab.classList.add('active');
-            document.getElementById('registerForm').classList.add('active');
-
-            // Check if registration captcha needed
-            if (appConfig.recaptcha_register_always && appConfig.recaptcha_enabled) {
-                initRegisterCaptcha();
-            }
+            return;
+        }
+        if (!appConfig.registration_enabled) {
+            refuseRegistration();
+            return;
+        }
+        if (!document.getElementById('registerForm')) {
+            showAuthTab('login');
+            return;
+        }
+        showForm('registerForm');
+        if (appConfig.recaptcha_register_always && appConfig.recaptcha_enabled) {
+            initRegisterCaptcha();
         }
     }
 
     function showRecoveryForm() {
-        document.querySelectorAll('.auth-tab').forEach(t => t.classList.remove('active'));
-        document.querySelectorAll('.auth-form').forEach(f => f.classList.remove('active'));
-        const form = document.getElementById('recoveryForm');
-        if (form) form.classList.add('active');
+        showForm('recoveryForm');
         clearAuthMessage();
     }
 
-    let configLoading = false;
-    async function fetchConfig() {
-        if (appConfig.account_loaded || configLoading) return;
-        configLoading = true;
-        try {
-            const conf = await FHApi.get('config');
-            appConfig = { ...appConfig, ...conf, account_loaded: true };
-			applyConfiguredInputLimits();
+    let configReady = null;
 
-            // Update UI based on config
-            const regTab = document.querySelectorAll('.auth-tab')[1];
-            if (regTab && !appConfig.registration_enabled) {
-                regTab.style.display = 'none';
-            }
+    function fetchConfig() {
+        configReady = configReady || loadConfig().catch(error => {
+            console.error('Failed to load config', error);
+            configReady = null;
+        });
+        return configReady;
+    }
 
-            // Re-eval captcha requirements after config load
-            if (appConfig.recaptcha_register_always && appConfig.recaptcha_enabled) {
-                // Only render the widget when the register form is the one on screen.
-                if (document.getElementById('registerForm').classList.contains('active')) {
-                    initRegisterCaptcha();
-                }
-            }
+    async function loadConfig() {
+        appConfig = { ...appConfig, ...await FHApi.get('config') };
+        applyConfiguredInputLimits();
 
-            if (appConfig.recaptcha_enabled && appConfig.recaptcha_on_login && appConfig.login_captcha_required) {
-                if (document.getElementById('loginForm').classList.contains('active')) {
-                    initLoginCaptcha();
-                }
-            }
-        } catch (e) {
-            console.error('Failed to load config', e);
-        } finally {
-            configLoading = false;
+        const onScreen = id => document.getElementById(id)?.classList.contains('active');
+        const regTab = document.querySelectorAll('.auth-tab')[1];
+        if (!appConfig.registration_enabled) {
+            if (regTab) regTab.style.display = 'none';
+            if (onScreen('registerForm')) refuseRegistration();
+        } else if (appConfig.recaptcha_register_always && appConfig.recaptcha_enabled && onScreen('registerForm')) {
+            initRegisterCaptcha();
         }
+        if (onScreen('loginForm')) initLoginCaptcha();
+    }
+
+    function refuseRegistration() {
+        showAuthTab('login');
+        showAuthMessage(t('js.reg_disabled'), 'error');
     }
 
     function updateAuthUI() {
         const guest = document.getElementById('authGuest');
         const user = document.getElementById('authUser');
 
-        if (currentUser) {
+        const tabs = document.querySelector('.auth-tabs');
+        if (tabs) tabs.style.display = currentUser && guestView ? 'none' : '';
+
+        if (currentUser && !guestView) {
             if (guest) guest.style.display = 'none';
             if (user) user.style.display = 'block';
 
@@ -206,10 +208,9 @@
             if (user) user.style.display = 'none';
 
             const loginPrompt = document.getElementById('loginPrompt');
-            if (loginPrompt) loginPrompt.style.display = 'block';
+            if (loginPrompt) loginPrompt.style.display = currentUser ? 'none' : 'block';
         }
 
-        // Update upload limits if function exists (index.php)
         if (typeof updateLimits === 'function') {
             updateLimits(currentUser);
         }
@@ -223,7 +224,7 @@
             const data = await FHApi.get('user_stats');
             if (data.success && data.stats) {
                 if (document.getElementById('statFiles')) document.getElementById('statFiles').textContent = data.stats.files_count;
-                if (document.getElementById('statSize')) document.getElementById('statSize').textContent = formatBytes(data.stats.total_size);
+                if (document.getElementById('statSize')) document.getElementById('statSize').textContent = window.FHUtil.formatSize(data.stats.total_size);
                 if (document.getElementById('statDownloads')) document.getElementById('statDownloads').textContent = data.stats.total_downloads;
                 statsRow.style.display = '';
             }
@@ -232,17 +233,8 @@
         }
     }
 
-    function formatBytes(bytes, decimals = 2) {
-        if (!+bytes) return '0 B';
-        const k = 1024;
-        const dm = decimals < 0 ? 0 : decimals;
-        const sizes = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
-        const i = Math.floor(Math.log(bytes) / Math.log(k));
-        return `${parseFloat((bytes / Math.pow(k, i)).toFixed(dm))} ${sizes[i]}`;
-    }
-
-    let loginCaptchaWidgetId = null;
-    let registerCaptchaWidgetId = null;
+    let loginCaptcha = null;
+    let registerCaptcha = null;
 
     async function handleLogin(e) {
         e.preventDefault();
@@ -252,18 +244,10 @@
         const password = form.password.value;
         const originalText = btn.textContent;
 
-        // Check if captcha is visible and get response
-        let captchaResponse = '';
-        if (loginCaptchaWidgetId !== null && document.getElementById('recaptchaContainer').style.display !== 'none') {
-            captchaResponse = FHCaptcha.getResponse(loginCaptchaWidgetId);
-        }
-
         btn.disabled = true;
         btn.textContent = t('js.logging_in');
 
         try {
-            // How long the sign-in should survive the browser closing. Absent (the setting is
-            // off) or unparsable means this browser session only, which is the old behaviour.
             const rememberField = document.getElementById('loginRemember');
             const remember = Number.parseInt(rememberField?.value ?? '0', 10);
 
@@ -271,34 +255,22 @@
                 username,
                 password,
                 remember: Number.isFinite(remember) ? remember : 0,
-                captcha_response: captchaResponse,
+                captcha_response: loginCaptcha ? await loginCaptcha.fresh() : '',
                 upload_token: window.FHUploadSession ? window.FHUploadSession.current() : ''
             });
 
-            // 2FA: the password checked out but the account needs a code — swap to step two.
-            // No session is granted until handle2faLogin() succeeds.
             if (data.require_2fa) {
                 show2faLoginForm();
                 return;
             }
 
             if (data.success) {
-                adoptUploadToken(data);
-                currentUser = data.user;
-                updateAuthUI();
-                showAuthMessage(t('auth.login_success'), 'success');
-
-                // The modal stays open (no reload); fill in the account view straight away.
-                fetchUserStats();
+                finishSignIn(data);
             } else {
                 showAuthMessage(data.error || t('auth.login_error'), 'error');
 
-                if (data.require_captcha) {
-                    appConfig.login_captcha_required = true;
-                    initLoginCaptcha();
-                }
+                if (data.require_captcha) initLoginCaptcha(true);
 
-                // If inactive, show Resend option (ID is in session)
                 if (data.inactive) {
                     const msgDiv = document.getElementById('authMessage');
                     const resendDiv = document.createElement('div');
@@ -320,25 +292,40 @@
                 }
             }
 
-            // Reset captcha if it was used and failed
-            if (loginCaptchaWidgetId !== null) {
-                FHCaptcha.reset(loginCaptchaWidgetId, {});
-            }
         } catch (err) {
             showAuthMessage(t('common.connection_error'), 'error');
             console.error(err);
         } finally {
+            if (loginCaptcha) loginCaptcha.reset();
             btn.disabled = false;
             btn.textContent = originalText;
         }
     }
 
-    /* ---- 2FA second login step (Faza 4.4) ---- */
+    let panelTarget = '';
+
+    function readPanelTarget(next) {
+        const wanted = new URLSearchParams();
+        new URLSearchParams(next || '').forEach((value, name) => {
+            if (['tab', 'stab', 'mstab', 'astab'].includes(name) && /^[a-z_]{1,32}$/.test(value)) wanted.set(name, value);
+        });
+        return wanted.toString() ? authApiUrl.replace(/\/api\.php$/, '') + '/panel.php?' + wanted : '';
+    }
+
+    function finishSignIn(data) {
+        adoptUploadToken(data);
+        adoptAccount(data);
+        updateAuthUI();
+        showAuthMessage(data.notice || t('auth.login_success'), 'success');
+        if (panelTarget) {
+            window.location.href = panelTarget;
+            return;
+        }
+        fetchUserStats();
+    }
 
     function show2faLoginForm() {
-        document.querySelectorAll('.auth-form').forEach(f => f.classList.remove('active'));
-        const form = document.getElementById('twofaForm');
-        if (form) form.classList.add('active');
+        showForm('twofaForm');
         const msg = document.getElementById('authMessage');
         if (msg) { msg.textContent = ''; msg.className = 'auth-message'; }
         const input = document.getElementById('twofaLoginCode');
@@ -346,9 +333,7 @@
     }
 
     function cancel2faLogin() {
-        document.querySelectorAll('.auth-form').forEach(f => f.classList.remove('active'));
-        const login = document.getElementById('loginForm');
-        if (login) login.classList.add('active');
+        showForm('loginForm');
         const msg = document.getElementById('authMessage');
         if (msg) { msg.textContent = ''; msg.className = 'auth-message'; }
     }
@@ -364,15 +349,9 @@
             const data = await FHApi.post('user_2fa_login', { code: document.getElementById('twofaLoginCode').value.trim() });
 
             if (data.success) {
-                adoptUploadToken(data);
-                currentUser = data.user;
-                updateAuthUI();
-                cancel2faLogin(); // put the login form back for next time
-                showAuthMessage(t('auth.login_success'), 'success');
-                fetchUserStats();
+                cancel2faLogin();
+                finishSignIn(data);
             } else {
-                // require_2fa still set = wrong code, stay here; otherwise the parked login
-                // expired, so fall back to the password form.
                 if (!data.require_2fa) cancel2faLogin();
                 showAuthMessage(data.error || t('auth.2fa_bad_code'), 'error');
                 const input = document.getElementById('twofaLoginCode');
@@ -428,8 +407,8 @@
 			const input = document.getElementById(id);
 			if (input && Number(value) > 0) input[property] = Number(value);
 		});
-		const requirement = document.getElementById('reqLen');
-		if (requirement) requirement.textContent = t('pwd.req_len_configured', { min: limits.password_min || 8 });
+		const requirement = document.getElementById('regReqLen');
+		if (requirement) requirement.firstChild.textContent = t('pwd.req_len_configured', { min: limits.password_min || 8 });
 	}
 
     function cancelResendVerification(btn) {
@@ -447,14 +426,12 @@
             const data = await FHApi.post('resend_verification', {});
             if (data.success) {
                 showAuthMessage(data.message, 'success');
-                // Start cooldown manually or just hide
                 clearAuthNode(container);
                 container.appendChild(
                     authTextElement('div', t('js.resend_sent'), 'resend-status success')
                 );
             } else {
                 showAuthMessage(data.error || t('js.generic_error'), 'error');
-                // Restore button after delay
                 setTimeout(() => {
                     renderResendButton(container);
                 }, 2000);
@@ -467,38 +444,14 @@
         }
     }
 
-    function initLoginCaptcha() {
-        if (!appConfig.recaptcha_enabled || !appConfig.recaptcha_on_login || !appConfig.login_captcha_required) {
+    function initLoginCaptcha(demanded = false) {
+        if (!demanded
+            && (!appConfig.recaptcha_enabled || !appConfig.recaptcha_on_login || !appConfig.login_captcha_required)) {
             return;
         }
 
-        const container = document.getElementById('recaptchaContainer');
-        if (!container) return;
-
-        container.style.display = 'flex';
-        renderLoginCaptcha();
-    }
-
-    function onLoginCaptchaReady() {
-        if (loginCaptchaWidgetId === null && document.getElementById('authCaptchaWidget')) {
-            loginCaptchaWidgetId = FHCaptcha.render('authCaptchaWidget', {});
-        }
-    }
-
-    /*
-     * Provider and site key come from the same public config endpoint the rest of the modal
-     * uses, and they have to be known before the SDK can be fetched — the loader URL differs
-     * per provider, and reCAPTCHA v3 needs the site key in the query string. So: ask,
-     * configure, then load, then render. configure() is idempotent, so a second visit costs
-     * nothing and picks up an operator's provider change mid-session.
-     */
-    function renderLoginCaptcha() {
-        FHApi.get('captcha_config')
-            .then(config => {
-                if (!config.recaptcha_enabled || !config.recaptcha_site_key) return;
-                FHCaptcha.configure(config);
-                FHCaptcha.load(onLoginCaptchaReady);
-            });
+        document.getElementById('recaptchaContainer').style.display = 'flex';
+        loginCaptcha = loginCaptcha || FHCaptcha.mount('authCaptchaWidget');
     }
 
     function initRegisterCaptcha() {
@@ -506,22 +459,7 @@
         if (!container) return;
 
         container.style.display = 'flex';
-        renderRegisterCaptcha();
-    }
-
-    function onRegisterCaptchaReady() {
-        if (registerCaptchaWidgetId === null && document.getElementById('authCaptchaRegisterWidget')) {
-            registerCaptchaWidgetId = FHCaptcha.render('authCaptchaRegisterWidget', {});
-        }
-    }
-
-    function renderRegisterCaptcha() {
-        FHApi.get('captcha_config')
-            .then(config => {
-                if (!config.recaptcha_enabled || !config.recaptcha_site_key) return;
-                FHCaptcha.configure(config);
-                FHCaptcha.load(onRegisterCaptchaReady);
-            });
+        registerCaptcha = registerCaptcha || FHCaptcha.mount('authCaptchaRegisterWidget');
     }
 
     async function handleRegister(e) {
@@ -533,6 +471,12 @@
         const password = form.password.value;
         const originalText = btn.textContent;
 
+        if (password !== form.password2.value) {
+            showAuthMessage(t('pwd.match_bad'), 'error');
+            form.password2.focus();
+            return;
+        }
+
         btn.disabled = true;
         btn.textContent = t('js.registering');
 
@@ -541,14 +485,21 @@
                 username,
                 email,
                 password,
-                captcha_response: FHCaptcha.getResponse(registerCaptchaWidgetId)
+                captcha_response: registerCaptcha ? await registerCaptcha.fresh() : ''
             });
 
             if (data.success) {
-                // Check if activation required
+                form.reset();
+                clearFieldStatuses(form);
                 if (data.activation_required) {
-                    // The backend words the activation instructions (mode-dependent), so show its message.
+                    form.classList.remove('active');
                     showAuthMessage(data.message, 'success');
+                    const place = authTextElement('div', '', 'resend-activation-container');
+                    const back = authTextElement('button', t('auth.back_to_login'), 'btn btn-sm');
+                    back.type = 'button';
+                    back.dataset.authTab = 'login';
+                    place.append(back);
+                    document.getElementById('authMessage').append(place);
                 } else {
                     showAuthMessage(t('js.account_created'), 'success');
                     setTimeout(() => showAuthTab('login'), 1500);
@@ -559,9 +510,19 @@
         } catch (err) {
             showAuthMessage(t('common.connection_error'), 'error');
         } finally {
+            if (registerCaptcha) registerCaptcha.reset();
             btn.disabled = false;
             btn.textContent = originalText;
         }
+    }
+
+    function clearFieldStatuses(form) {
+        form.querySelectorAll('.field-status').forEach(status => {
+            status.textContent = '';
+            status.className = 'field-status';
+        });
+        form.querySelectorAll('.auth-input').forEach(input => input.classList.remove('error', 'success'));
+        resetPasswordMeter();
     }
 
     async function handleRecovery(e) {
@@ -577,7 +538,6 @@
             const data = await FHApi.post('recover_password', { input });
 
             if (data.success) {
-                // Show attempts remaining if provided
                 let msg = data.message || t('js.recovery_sent');
                 if (data.remaining_attempts !== undefined) {
                     msg += ' — ' + t('js.attempts_left', { n: Number(data.remaining_attempts) || 0 });
@@ -595,56 +555,43 @@
             showAuthMessage(t('common.connection_error'), 'error');
         } finally {
             btn.disabled = false;
-            btn.textContent = t('auth.recovery_btn'); // Reset text
+            btn.textContent = t('auth.recovery_btn');
         }
     }
 
-    /**
-     * The server hands back a new upload token when the one this tab held belonged to another
-     * account (whoever was signed in here before). Use it from now on, so the next upload is
-     * this account's.
-     */
     function adoptUploadToken(data) {
         if (!window.FHUploadSession) return;
         if (data && data.upload_token) {
             window.FHUploadSession.replace(data.upload_token, (Number(data.upload_token_expires_at) || 0) * 1000);
         } else if (typeof window.FHUploadSession.refresh === 'function') {
-            // The tab kept its token, now the account's: the upload page asks for the account's
-            // numbers instead of showing the guest's cap ("5/5") until the next upload.
             window.FHUploadSession.refresh();
         }
     }
 
-    async function handleLogout() {
-        // Show immediate feedback
-        showAuthMessage(t('js.logging_out'), 'success');
-
-        try {
-            await FHApi.post('user_logout', {
-                upload_token: window.FHUploadSession ? window.FHUploadSession.current() : ''
-            });
-            if (window.FHUploadSession) window.FHUploadSession.clear();
-            currentUser = null;
-            updateAuthUI();
-
-            showAuthMessage(t('js.logged_out'), 'success');
-            leaveSignedOut(1000);
-        } catch (e) {
-            console.error('Logout error', e);
-            if (window.FHUploadSession) window.FHUploadSession.clear();
-            currentUser = null;
-            updateAuthUI();
-            leaveSignedOut(0);
-        }
+    function adoptAccount(data) {
+        currentUser = data.user;
+        if (window.FHSession) window.FHSession.setUser(data.user.id);
+        document.dispatchEvent(new CustomEvent('fh:signedin'));
     }
 
-    /**
-     * After signing out: the panel is a protected page, so it goes home; any other page is
-     * loaded again. Signing out ends the server session, and with it the CSRF token this page
-     * was rendered with and everything it rendered for the account (the notification bell).
-     * Staying put, the next sign-in, sign-up or recovery from this same dialog was refused as
-     * a CSRF failure, and the bell kept polling an account that was gone.
-     */
+    async function handleLogout() {
+        showAuthMessage(t('js.logging_out'), 'success');
+        let answer = { left: false, error: '' };
+        try {
+            answer = await FHApi.signOut();
+        } catch (e) {
+            console.error('Logout error', e);
+        }
+        if (!answer.left) {
+            showAuthMessage(answer.error || t('common.connection_error'), 'error');
+            return;
+        }
+        currentUser = null;
+        updateAuthUI();
+        showAuthMessage(t('js.logged_out'), 'success');
+        leaveSignedOut(1000);
+    }
+
     function leaveSignedOut(delay) {
         setTimeout(() => {
             if (window.location.pathname.includes('panel.php')) {
@@ -678,15 +625,21 @@
     function showAuthMessage(text, type) {
         const msg = document.getElementById('authMessage');
         if (!msg) return;
-        // Read out by screen readers: an error interrupts, anything else waits its turn.
         msg.setAttribute('role', type === 'error' ? 'alert' : 'status');
         msg.textContent = String(text);
         msg.className = 'auth-message show ' + type;
         msg.style.display = 'block';
+        msg.scrollIntoView({ block: 'nearest' });
     }
 
-    // The theme switch lives in ui.js (FHUi.toggleTheme): the `theme` cookie is the only state.
-    // Auth Validation Logic
+    function showAvailability(input, status, data, freeKey, takenKey) {
+        const known = typeof data.available === 'boolean';
+        status.textContent = data.available ? t(freeKey) : data.error || t(known ? takenKey : 'js.check_failed');
+        status.className = 'field-status show ' + (data.available ? 'status-ok' : known ? 'status-bad' : 'status-load');
+        input.classList.toggle('success', data.available === true);
+        input.classList.toggle('error', data.available === false);
+    }
+
     function initAuthValidation() {
         const regUsername = document.getElementById('regUsername');
         const regEmail = document.getElementById('regEmail');
@@ -712,24 +665,8 @@
             status.className = 'field-status status-load show';
 
             usernameTimer = setTimeout(async () => {
-                try {
-                    const data = await FHApi.get('check_username', { username: val });
-
-                    if (data.available) {
-                        status.textContent = t('js.name_free');
-                        status.className = 'field-status status-ok show';
-                        regUsername.classList.remove('error');
-                        regUsername.classList.add('success');
-                    } else {
-                        status.textContent = t('js.name_taken');
-                        status.className = 'field-status status-bad show';
-                        regUsername.classList.remove('success');
-                        regUsername.classList.add('error');
-                    }
-                } catch (e) {
-                    status.textContent = '';
-                    status.className = 'field-status';
-                }
+                const data = await FHApi.get('check_username', { username: val }).catch(() => ({}));
+                showAvailability(regUsername, status, data, 'js.name_free', 'js.name_taken');
             }, 500);
         });
 
@@ -758,127 +695,33 @@
             status.className = 'field-status status-load show';
 
             emailTimer = setTimeout(async () => {
-                try {
-                    const data = await FHApi.get('check_email', { email: val });
-
-                    if (data.available) {
-                        status.textContent = t('js.email_free');
-                        status.className = 'field-status status-ok show';
-                        regEmail.classList.remove('error');
-                        regEmail.classList.add('success');
-                    } else {
-                        status.textContent = t('js.email_taken');
-                        status.className = 'field-status status-bad show';
-                        regEmail.classList.remove('success');
-                        regEmail.classList.add('error');
-                    }
-                } catch (e) {
-                    // Network/parse error: we genuinely don't know if the email is
-                    // free. Show a neutral notice — never a green "available".
-                    status.textContent = t('js.check_failed');
-                    status.className = 'field-status status-load show';
-                    regEmail.classList.remove('error', 'success');
-                }
+                const data = await FHApi.get('check_email', { email: val }).catch(() => ({}));
+                showAvailability(regEmail, status, data, 'js.email_free', 'js.email_taken');
             }, 500);
         });
 
-        regPassword.addEventListener('input', function () {
-            const val = this.value;
-            const bar = document.getElementById('pwdBar');
-            let score = 0;
-            let max = 4;
-
-            const lenEl = document.getElementById('reqLen');
-            if (lenEl) {
-				if (val.length >= (Number(regPassword.minLength) || 8)) {
-                    score++;
-                    lenEl.classList.add('valid');
-                } else {
-                    lenEl.classList.remove('valid');
-                }
-            }
-
-            const upperEl = document.getElementById('reqUpper');
-            if (upperEl) {
-                if (/[A-Z]/.test(val)) {
-                    score++;
-                    upperEl.classList.add('valid');
-                } else {
-                    upperEl.classList.remove('valid');
-                }
-            }
-
-            const digitEl = document.getElementById('reqDigit');
-            if (digitEl) {
-                if (/\d/.test(val)) {
-                    score++;
-                    digitEl.classList.add('valid');
-                } else {
-                    digitEl.classList.remove('valid');
-                }
-            }
-
-            const specEl = document.getElementById('reqSpec');
-            if (specEl) {
-                if (/[^a-zA-Z0-9]/.test(val)) {
-                    score++;
-                    specEl.classList.add('valid');
-                } else {
-                    specEl.classList.remove('valid');
-                }
-            }
-
-            if (bar) {
-                bar.style.width = (score / max) * 100 + '%';
-                // Red, amber, green from the theme's own tokens (a fixed amber was brighter than
-                // the step before it in the light theme).
-                bar.style.backgroundColor = score <= 1 ? 'var(--danger)' : score === 2 ? 'var(--warning)' : 'var(--success)';
-            }
-
-            checkPasswordMatch();
-        });
-
-        regPassword2.addEventListener('input', checkPasswordMatch);
+        resetPasswordMeter = window.FHUi.passwordMeter('reg', 'regPassword', 'regPassword2');
     }
 
-    let passMatchTimer;
-    function checkPasswordMatch() {
-        clearTimeout(passMatchTimer);
-        const status = document.getElementById('passMatchStatus');
-        const regPassword = document.getElementById('regPassword');
-        const regPassword2 = document.getElementById('regPassword2');
+    let resetPasswordMeter = () => {};
 
-        if (!regPassword || !regPassword2) return;
-
-        const p1 = regPassword.value;
-        const p2 = regPassword2.value;
-
-        if (!p2) {
-            status.className = 'field-status';
-            regPassword2.classList.remove('error', 'success');
-            return;
-        }
-
-        passMatchTimer = setTimeout(() => {
-            if (p1 === p2) {
-                status.textContent = t('pwd.match_ok');
-                status.className = 'field-status status-ok show';
-                regPassword2.classList.remove('error');
-                regPassword2.classList.add('success');
-            } else {
-                status.textContent = t('pwd.match_bad');
-                status.className = 'field-status status-bad show';
-                regPassword2.classList.remove('success');
-                regPassword2.classList.add('error');
-            }
-        }, 300);
+    function initAuthTabs() {
+        document.querySelector('.auth-tabs')?.addEventListener('keydown', event => {
+            const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
+            const tabs = Array.from(document.querySelectorAll('.auth-tab')).filter(tab => tab.style.display !== 'none');
+            const at = tabs.indexOf(event.target);
+            if (!step || at < 0 || tabs.length < 2) return;
+            event.preventDefault();
+            const next = tabs[(at + step + tabs.length) % tabs.length];
+            showAuthTab(next.dataset.authTab);
+            next.focus();
+        });
     }
 
     function initAuthScripts() {
         initAuthValidation();
-        fetchConfig(); // Load config immediately
+        initAuthTabs();
 
-        // Modal closing listeners
         const modal = document.getElementById('authModal');
         if (modal) {
             let downTarget = null;
@@ -891,7 +734,6 @@
                 }
                 downTarget = null;
             });
-            // Close on Escape (matches click-outside behaviour).
             document.addEventListener('keydown', function (e) {
                 if (e.key === 'Escape' && modal.classList.contains('show')) {
                     hideAuthModal();
@@ -899,62 +741,29 @@
             });
         }
 
-        // Check for URL params to auto-open modal
-        const urlParams = new URLSearchParams(window.location.search);
-        const action = urlParams.get('action');
+        openFromAddress();
+    }
 
-
-
+    function openFromAddress() {
+        const url = new URL(window.location.href);
+        const { action, token, next } = Object.fromEntries(url.searchParams);
         if (action === 'login') {
+            panelTarget = readPanelTarget(next);
             showAuthModal();
             showAuthTab('login');
-            // Clean URL
-            const url = new URL(window.location);
-            url.searchParams.delete('action');
-            window.history.replaceState({}, '', url);
         } else if (action === 'register') {
             showAuthModal();
-            showAuthTab('register');
-            // Clean URL
-            const url = new URL(window.location);
-            url.searchParams.delete('action');
-            window.history.replaceState({}, '', url);
-        } else if (action === 'reset') {
-            const token = urlParams.get('token');
-
-            if (token) {
-                // Ensure auth scripts are ready
-                if (typeof showAuthModal === 'function') {
-                    showAuthModal();
-
-                    // Delay slightly to ensure modal is rendered and scripts are ready
-                    setTimeout(() => {
-                        document.querySelectorAll('.auth-tab').forEach(t => t.classList.remove('active'));
-                        document.querySelectorAll('.auth-form').forEach(f => f.classList.remove('active'));
-
-                        // Activate reset form
-                        const form = document.getElementById('resetForm');
-                        if (form) {
-                            form.classList.add('active');
-
-                        } else {
-                            console.error('Reset form not found');
-                        }
-
-                        const tokenInput = document.getElementById('resetToken');
-                        if (tokenInput) tokenInput.value = token;
-
-                        // Drop the token from the address bar right away so the link cannot be shared by accident.
-                        const url = new URL(window.location);
-                        url.searchParams.delete('action');
-                        url.searchParams.delete('token');
-                        window.history.replaceState({}, '', url);
-                    }, 100);
-                } else {
-                    console.error('showAuthModal not defined');
-                }
-            }
+            fetchConfig().then(() => showAuthTab('register'));
+        } else if (action === 'recovery') {
+            showGuestForm('recoveryForm');
+        } else if (action === 'reset' && token) {
+            showGuestForm('resetForm');
+            document.getElementById('resetToken').value = token;
+        } else {
+            return;
         }
+        ['action', 'token', 'next'].forEach(name => url.searchParams.delete(name));
+        window.history.replaceState({}, '', url);
     }
 
     if (document.readyState === 'loading') {
@@ -984,6 +793,9 @@
             const data = await FHApi.post('reset_password_submit', { token, password });
 
             if (data.success) {
+                currentUser = null;
+                guestView = false;
+                updateAuthUI();
                 showAuthMessage(t('js.password_changed_login'), 'success');
                 setTimeout(() => showAuthTab('login'), 2000);
                 form.reset();
@@ -998,14 +810,6 @@
         }
     }
 
-    /* ------------------------------------------------------------------ *
-     * A11y (U3): focus-trap + ARIA for every overlay on the public pages
-     * (account modal, captcha, QR, per-file password; download password
-     * gate, captcha, report). They all share the `.show` convention, so a
-     * MutationObserver traps/releases generically — no need to touch each
-     * open/close path. Loaded only on index.php / download.php (the panel
-     * has its own trap in panel.js), so there is no double-trapping.
-     * ------------------------------------------------------------------ */
     (function () {
         var OVERLAY_SEL = '.auth-modal, .captcha-overlay, .captcha-modal';
         var trap = { el: null, prev: null, handler: null };
@@ -1044,18 +848,13 @@
         function scan() {
             var open = null;
             document.querySelectorAll(OVERLAY_SEL).forEach(function (el) {
-                if (el.classList.contains('show')) open = el; // last (topmost in DOM) wins
+                if (el.classList.contains('show')) open = el;
             });
             if (open) engage(open);
             else if (trap.el) release(true);
         }
 
-        /**
-         * The heading names the dialog. Its id comes from the dialog's own id, never at random,
-         * and is marked as added here: the live language switch (ui.js) lines the page up with
-         * the server's copy, which has no such id, and a random one made every dialog title
-         * look like a different element, so it stayed in the old language.
-         */
+        // The id is never random: the live language switch compares the page with a fresh copy.
         function labelDialog(modal, index) {
             var h = modal.querySelector('h1, h2, h3, .captcha-title');
             if (!h) return;
@@ -1078,7 +877,6 @@
             document.querySelectorAll('button[title], a[title]').forEach(function (el) {
                 if (!el.getAttribute('aria-label') && !el.textContent.trim()) {
                     el.setAttribute('aria-label', el.getAttribute('title'));
-                    // Re-derived from the translated title after a live language switch (ui.js).
                     el.setAttribute('data-fh-aria-from-title', '');
                 }
             });
@@ -1099,7 +897,7 @@
                 });
                 overlays.forEach(function (el) { obs.observe(el, { attributes: true, attributeFilter: ['class'] }); });
             }
-            scan(); // catch overlays server-rendered open (e.g. download password gate)
+            scan();
         }
 
         if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start);

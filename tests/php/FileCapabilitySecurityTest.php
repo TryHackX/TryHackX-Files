@@ -1,12 +1,7 @@
 <?php
 
-if (!defined('APP_ROOT')) {
-	define('APP_ROOT', PROJECT_ROOT . '/src');
-}
-if (!defined('APP_VERSION')) {
-	define('APP_VERSION', 'test');
-}
 require_once PROJECT_ROOT . '/src/includes/Lang.php';
+require_once PROJECT_ROOT . '/src/includes/api/ApiSupport.php';
 require_once PROJECT_ROOT . '/src/includes/api/FileController.php';
 
 final class FileCapabilitySecurityTest extends RepoTestCase
@@ -19,7 +14,6 @@ final class FileCapabilitySecurityTest extends RepoTestCase
 		$_SESSION['delete_link_nonces'] = [];
 	}
 
-	/** A real account row — `files.user_id` carries a foreign key onto it. */
 	private function user(string $name): int
 	{
 		$pdo = Database::getInstance();
@@ -71,56 +65,14 @@ final class FileCapabilitySecurityTest extends RepoTestCase
 		return $reflection->invoke(null, ...$args);
 	}
 
-	public function testFreshFileCannotBeRevertedWithoutItsDeleteCapability(): void
-	{
-		$id = $this->id('fresh');
-		$artifact = $this->artifact($id);
-		$this->insertFile($id, null, [
-			'delete_token' => password_hash('right-secret', PASSWORD_DEFAULT),
-			'uploaded_at' => time(),
-		]);
-
-		$this->callPrivate('revertPayload', $id . ':wrong-secret');
-
-		$stmt = Database::getInstance()->prepare(
-			'SELECT COUNT(*) FROM `' . Database::table('files') . '` WHERE `id` = ?'
-		);
-		$stmt->execute([$id]);
-		$this->assertSame(1, (int) $stmt->fetchColumn());
-		$this->assertFileExists($artifact);
-	}
-
-	public function testRevertWithCorrectCapabilityDeletesExactFile(): void
-	{
-		$id = $this->id('owned');
-		$artifact = $this->artifact($id);
-		$this->insertFile($id, null, [
-			'delete_token' => password_hash('right-secret', PASSWORD_DEFAULT),
-			'uploaded_at' => time(),
-		]);
-
-		$this->callPrivate('revertPayload', $id . ':right-secret');
-
-		$stmt = Database::getInstance()->prepare(
-			'SELECT COUNT(*) FROM `' . Database::table('files') . '` WHERE `id` = ?'
-		);
-		$stmt->execute([$id]);
-		$this->assertSame(0, (int) $stmt->fetchColumn());
-		$this->assertFileDoesNotExist($artifact);
-	}
-
-	public function testRevertKeepsARetryJobWhenTheBytesCannotBeRemovedYet(): void
+	public function testADeletionKeepsARetryJobWhenTheBytesCannotBeRemovedYet(): void
 	{
 		$id = $this->id('stuck');
 		$artifact = $this->artifact($id);
-		// An unexpected sub-directory makes the first removal attempt fail, like a file
-		// another process still holds open would.
 		mkdir(dirname($artifact) . '/nested', 0777, true);
-		$this->insertFile($id, null, [
-			'delete_token' => password_hash('right-secret', PASSWORD_DEFAULT),
-		]);
+		$this->insertFile($id);
 
-		$this->callPrivate('revertPayload', $id . ':right-secret');
+		$this->assertTrue(FileDeletion::deleteFileAdmin($id));
 
 		$job = Database::getInstance()->prepare(
 			'SELECT COUNT(*) FROM `' . Database::table('file_deletion_queue') . '` WHERE `file_id` = ?'
@@ -128,7 +80,7 @@ final class FileCapabilitySecurityTest extends RepoTestCase
 		$job->execute([$id]);
 		$this->assertSame(1, (int) $job->fetchColumn(), 'the bytes stay queued for a retry instead of being orphaned');
 		rmdir(dirname($artifact) . '/nested');
-		FileManager::processDeletionQueue(10);
+		FileDeletion::processDeletionQueue(10);
 	}
 
 	public function testPublicInfoDtoIsAnExplicitAllowlistWithoutIpOrSecrets(): void
@@ -156,17 +108,24 @@ final class FileCapabilitySecurityTest extends RepoTestCase
 		$this->assertArrayNotHasKey('path', $dto);
 	}
 
-	public function testDeleteLinkNonceIsBoundExpiresAndCanBeConsumedOnlyOnce(): void
+	public function testLinkNonceIsBoundExpiresAndCanBeConsumedOnlyOnce(): void
 	{
-		$nonce = $this->callPrivate('issueDeleteLinkNonce', 'file_a', 'capability-a');
-		$this->assertFalse($this->callPrivate('consumeDeleteLinkNonce', $nonce, 'file_b', 'capability-a'));
-		$this->assertFalse($this->callPrivate('consumeDeleteLinkNonce', $nonce, 'file_a', 'capability-b'));
-		$this->assertTrue($this->callPrivate('consumeDeleteLinkNonce', $nonce, 'file_a', 'capability-a'));
-		$this->assertFalse($this->callPrivate('consumeDeleteLinkNonce', $nonce, 'file_a', 'capability-a'));
+		$nonce = issueLinkNonce('delete:file_a:capability-a');
+		$this->assertFalse(consumeLinkNonce($nonce, 'delete:file_b:capability-a'));
+		$this->assertFalse(consumeLinkNonce($nonce, 'delete:file_a:capability-b'));
+		$this->assertTrue(consumeLinkNonce($nonce, 'delete:file_a:capability-a'));
+		$this->assertFalse(consumeLinkNonce($nonce, 'delete:file_a:capability-a'));
 
-		$expired = $this->callPrivate('issueDeleteLinkNonce', 'file_a', 'capability-a');
-		$_SESSION['delete_link_nonces'][$expired]['expires'] = time() - 1;
-		$this->assertFalse($this->callPrivate('consumeDeleteLinkNonce', $expired, 'file_a', 'capability-a'));
+		$expired = issueLinkNonce('delete:file_a:capability-a');
+		$_SESSION['link_nonces'][$expired]['expires'] = time() - 1;
+		$this->assertFalse(consumeLinkNonce($expired, 'delete:file_a:capability-a'));
+
+		$first = issueLinkNonce('first');
+		for ($i = 0; $i < LINK_NONCE_LIMIT; $i++) {
+			issueLinkNonce('more-' . $i);
+		}
+		$this->assertCount(LINK_NONCE_LIMIT, $_SESSION['link_nonces']);
+		$this->assertFalse(consumeLinkNonce($first, 'first'), 'the oldest one makes room');
 	}
 
 	public function testDeleteLinkTemplateUsesPostFormAndNeverAConfirmGetLink(): void
@@ -176,11 +135,10 @@ final class FileCapabilitySecurityTest extends RepoTestCase
 		$message = 'Confirm deletion';
 		$icon = 'fa-trash';
 		$state = 'ask';
-		$deleteForm = [
+		$linkForm = [
 			'action' => 'https://files.example/api.php?action=delete_link',
-			'id' => 'abc123',
-			'token' => 'secret-token',
-			'nonce' => str_repeat('a', 64),
+			'fields' => ['id' => 'abc123', 'token' => '"><b>', 'nonce' => str_repeat('a', 64)],
+			'buttons' => [['value' => 'yes', 'class' => 'btn-danger', 'icon' => 'fa-trash', 'label' => 'Delete']],
 		];
 
 		ob_start();
@@ -189,11 +147,10 @@ final class FileCapabilitySecurityTest extends RepoTestCase
 
 		$this->assertStringContainsString('<form method="post"', $html);
 		$this->assertStringContainsString('name="nonce"', $html);
+		$this->assertStringNotContainsString('"><b>', $html);
 		$this->assertStringNotContainsString('confirm=1', $html);
 		$this->assertStringNotContainsString('<a class="btn btn-danger"', $html);
 	}
-
-	/* ---- action=delete: who may delete, and on what proof ---- */
 
 	private function rowCount(string $id): int
 	{
@@ -204,7 +161,6 @@ final class FileCapabilitySecurityTest extends RepoTestCase
 		return (int) $stmt->fetchColumn();
 	}
 
-	/** Drive handleDelete() as a POST from `$sessionUser` (null = signed out); decoded reply. */
 	private function callDelete(array $post, ?int $sessionUser = null): array
 	{
 		$method = $_SERVER['REQUEST_METHOD'] ?? null;
@@ -234,10 +190,6 @@ final class FileCapabilitySecurityTest extends RepoTestCase
 		return is_array($decoded = json_decode($body, true)) ? $decoded : [];
 	}
 
-	/**
-	 * The "My files" regression: the panel has no delete token to send, because the stored one
-	 * is a bcrypt hash. Owning the row is the proof.
-	 */
 	public function testOwnerDeletesOwnFileWithoutPresentingADeleteToken(): void
 	{
 		$owner = $this->user('owner');
@@ -252,7 +204,26 @@ final class FileCapabilitySecurityTest extends RepoTestCase
 		$this->assertFileDoesNotExist($artifact);
 	}
 
-	/** Being signed in is not the proof — being signed in *as the owner* is. */
+	public function testAnIdInCapitalLettersDeletesTheBytesOfTheStoredOne(): void
+	{
+		$owner = $this->user('owner');
+		$id = $this->id('case');
+		$this->artifact($id);
+		$this->insertFile($id, $owner, ['delete_token' => password_hash('never-sent', PASSWORD_DEFAULT)]);
+		$pdo = Database::getInstance();
+		$otherWorker = new PDO('mysql:host=' . DB_HOST . ';dbname=' . DB_NAME, DB_USER, DB_PASS);
+		$lock = 'fh:delete:' . sha1(DB_NAME . ':' . Database::table('file_deletion_queue'));
+		$otherWorker->prepare('SELECT GET_LOCK(?, 5)')->execute([$lock]);
+
+		$this->assertTrue($this->callDelete(['id' => strtoupper($id)], $owner)['success'] ?? false);
+		$queued = $pdo->query('SELECT `file_id` FROM `' . Database::table('file_deletion_queue') . '`')->fetchAll(PDO::FETCH_COLUMN);
+		$otherWorker->prepare('SELECT RELEASE_LOCK(?)')->execute([$lock]);
+
+		$this->assertSame([$id], $queued, 'the folder is found by the id as it is stored');
+		FileDeletion::processDeletionQueue(10);
+		$this->assertDirectoryDoesNotExist(UPLOADS_DIR . '/' . $id);
+	}
+
 	public function testOtherAccountCannotDeleteSomeoneElsesFileWithoutTheToken(): void
 	{
 		$owner = $this->user('owner');
@@ -267,7 +238,6 @@ final class FileCapabilitySecurityTest extends RepoTestCase
 		$this->assertFileExists($artifact);
 	}
 
-	/** A guest upload has no owner to fall back on, so the capability is still required. */
 	public function testGuestUploadStillRequiresTheCapabilityToken(): void
 	{
 		$id = $this->id('guest');
@@ -283,10 +253,6 @@ final class FileCapabilitySecurityTest extends RepoTestCase
 		$this->assertFileDoesNotExist($artifact);
 	}
 
-	/**
-	 * A signed-in account must not inherit the guest path's reach over rows it does not own,
-	 * and `user_id = NULL` must never be read as "owned by nobody, so owned by me".
-	 */
 	public function testSignedInAccountDoesNotInheritGuestUploads(): void
 	{
 		$member = $this->user('member');
@@ -297,12 +263,6 @@ final class FileCapabilitySecurityTest extends RepoTestCase
 		$this->assertSame(1, $this->rowCount($id));
 	}
 
-	/**
-	 * `action=delete` used to issue its own DELETE against `files` and clean up only reports,
-	 * so a deleted file left its collection memberships behind — there is no foreign key on
-	 * `collection_files.file_id` to catch that — and the bytes were purged on a best-effort
-	 * basis with the result discarded. It now runs the same durable path as the delete link.
-	 */
 	public function testDeleteClearsEveryReferenceToTheFile(): void
 	{
 		$owner = $this->user('owner');
@@ -343,7 +303,6 @@ final class FileCapabilitySecurityTest extends RepoTestCase
 		$this->assertSame(0, $countIn('reports'));
 		$this->assertFileDoesNotExist($artifact);
 
-		// The collection row itself is not the file's to remove.
 		$stmt = $pdo->prepare('SELECT COUNT(*) FROM `' . Database::table('collections') . '` WHERE `id` = ?');
 		$stmt->execute([$collection]);
 		$this->assertSame(1, (int) $stmt->fetchColumn());
@@ -352,17 +311,13 @@ final class FileCapabilitySecurityTest extends RepoTestCase
 			->execute([$collection]);
 	}
 
-	/**
-	 * The "My files" JSON must not carry the row's `delete_token` column. It is a bcrypt hash,
-	 * so it is useless to the client, and on a pre-bcrypt row it would be the live capability.
-	 */
 	public function testOwnedRowShapeNeverCarriesTheDeleteToken(): void
 	{
 		$owner = $this->user('owner');
 		$id = $this->id('shape');
 		$this->insertFile($id, $owner, ['delete_token' => password_hash('never-sent', PASSWORD_DEFAULT)]);
 
-		$res = FileManager::browse(['owner_id' => $owner, 'owner_fields' => true, 'unpaged' => true]);
+		$res = FileBrowser::browse(['owner_id' => $owner, 'owner_fields' => true, 'unpaged' => true]);
 
 		$this->assertCount(1, $res['files']);
 		$this->assertSame($id, $res['files'][0]['id']);

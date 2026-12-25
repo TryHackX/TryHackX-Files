@@ -1,13 +1,5 @@
 <?php
 
-/**
- * Changing the address on an account, confirmed from both ends.
- *
- * The old flow asked only the new address, which meant a session someone else was holding
- * could move an account away and the real owner would never hear about it. Now the address on
- * file has to agree first — that message is also the warning — and only then does the new one
- * get its own link. When it lands, both mailboxes are told what happened.
- */
 final class EmailChangeTest extends RepoTestCase
 {
 	private int $userId = 0;
@@ -41,13 +33,11 @@ final class EmailChangeTest extends RepoTestCase
 		)->fetchAll(PDO::FETCH_ASSOC);
 	}
 
-	/** The confirmation link the application put in the most recent message. */
 	private function tokenFromLastMail(): string
 	{
 		$rows = $this->queued();
 		$this->assertNotSame([], $rows, 'nothing was queued');
 		$body = (string) end($rows)['html_body'];
-		// The outbox escapes the rendered body, so the query separator arrives as `&amp;`.
 		$this->assertSame(
 			1,
 			preg_match('/user_verify_email_change&(?:amp;)?token=([a-f0-9]{64})/', $body, $match),
@@ -77,8 +67,6 @@ final class EmailChangeTest extends RepoTestCase
 			$queued[0]['to_email'],
 			'the warning has to reach the mailbox that still owns the account'
 		);
-		// The translator is stubbed in this harness, so the copy is not assertable — but the
-		// link is, and it has to arrive as a real anchor rather than escaped markup.
 		$this->assertStringContainsString(
 			"<a href='http://localhost/api.php?action=user_verify_email_change&amp;token=",
 			(string) $queued[0]['html_body'],
@@ -112,7 +100,6 @@ final class EmailChangeTest extends RepoTestCase
 		$this->assertCount(2, $queued);
 		$this->assertSame($this->newEmail, $queued[1]['to_email'], 'stage two goes to the new mailbox');
 
-		// The first link is spent: replaying it must not walk the flow backwards or forwards.
 		$replayed = Database::confirmEmailChange($firstToken);
 		$this->assertFalse($replayed['success']);
 		$this->assertSame('new', $this->stage(), 'a replay leaves the flow where it was');
@@ -136,8 +123,6 @@ final class EmailChangeTest extends RepoTestCase
 		$this->assertNull($user['pending_email']);
 		$this->assertNull($user['email_change_token']);
 
-		// Two more messages after the two links, one to each address. This harness stubs the
-		// translator, so the copy itself is not assertable here — who receives it is.
 		$queued = $this->queued();
 		$this->assertCount(4, $queued);
 		$announced = array_slice($queued, 2);
@@ -172,7 +157,8 @@ final class EmailChangeTest extends RepoTestCase
 			(int) Database::getUserById($this->userId)['session_version'],
 			'moving the address must not leave old sessions valid'
 		);
-		$this->assertSame([], RememberTokenRepository::devices($this->userId));
+		$this->assertSame(0, RememberTokenRepository::forgetUser($this->userId), 'no device is remembered any more');
+		$this->assertSame([], SignInRepository::active($this->userId, 0));
 	}
 
 	public function testAnExpiredFirstLinkLeavesTheAccountAlone(): void
@@ -188,6 +174,34 @@ final class EmailChangeTest extends RepoTestCase
 
 		$this->assertFalse($result['success']);
 		$this->assertSame($this->oldEmail, Database::getUserById($this->userId)['email']);
+	}
+
+	public function testMarkupInAnAddressNeverReachesAMessage(): void
+	{
+		$this->assertFalse(InputLimits::validEmail('"<b>hey</b>"@example.net'));
+		$this->assertTrue(InputLimits::validEmail('first.last+tag@example.net'));
+		$this->assertFalse(Database::requestEmailChange($this->userId, '"<b>hey</b>"@example.net')['success']);
+		$this->assertSame([], $this->queued());
+	}
+
+	public function testANewPasswordOrAResetDropsTheChange(): void
+	{
+		foreach (['password', 'reset'] as $way) {
+			$this->truncate('mail_outbox');
+			$this->assertTrue(Database::requestEmailChange($this->userId, $this->newEmail)['success']);
+			$this->assertTrue(Database::confirmEmailChange($this->tokenFromLastMail())['success']);
+			$second = $this->tokenFromLastMail();
+			if ($way === 'password') {
+				$this->assertTrue(Database::updateUserPassword($this->userId, 'After1Pass!'));
+			} else {
+				$token = (string) Database::createRecoveryToken($this->userId);
+				$this->assertSame($this->userId, Database::consumeRecoveryTokenAndResetPassword($token, 'Later1Pass!'));
+			}
+			$late = Database::confirmEmailChange($second);
+			$this->assertFalse($late['success'], $way);
+			$this->assertSame('expired', $late['reason'], $way);
+			$this->assertSame($this->oldEmail, Database::getUserById($this->userId)['email'], $way);
+		}
 	}
 
 	public function testRequestingTheAddressAlreadyInUseOnThisAccountIsRejected(): void

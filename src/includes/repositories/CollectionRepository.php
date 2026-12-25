@@ -1,18 +1,10 @@
 <?php
-/**
- * CollectionRepository (Faza 5 · #2).
- *
- * Collections group files under one shareable link (ZIP on the fly). Extracted from
- * the Database god-object; the matching Database::* methods delegate here. Ownership
- * is enforced by scoping writes to $ownerId (null = admin/no scope).
- */
+
 final class CollectionRepository
 {
-	/**
-	 * Create a collection, validate its members and persist all sharing options in one commit.
-	 *
-	 * @return array{success: bool, added: int}
-	 */
+	public const SHARING_COLUMNS = ['password_hash', 'expires_at', 'max_downloads', 'one_time', 'consumed_at', 'on_limit_action'];
+
+	/** @return array{success: bool, added: int} */
 	public static function createWithFiles(
 		string $id,
 		string $name,
@@ -25,7 +17,7 @@ final class CollectionRepository
 	): array {
 		$pdo = Database::getInstance();
 		$fileIds = array_values(array_unique(array_map('strval', $fileIds)));
-		if (!$pdo || $userId < 1 || count($fileIds) < $minimumFiles || count($fileIds) > 200) {
+		if (!$pdo || $userId < 1 || count($fileIds) < $minimumFiles || count($fileIds) > self::MAX_MEMBERS) {
 			return ['success' => false, 'added' => 0];
 		}
 
@@ -60,23 +52,23 @@ final class CollectionRepository
 				$params[] = $fileOwnerId;
 			}
 			$owned = $pdo->prepare(
-				"SELECT `id` FROM `{$files}` WHERE `id` IN ({$in}){$ownerSql} FOR UPDATE"
+				"SELECT `id`, `password_hash` FROM `{$files}` WHERE `id` IN ({$in}){$ownerSql} FOR UPDATE"
 			);
 			$owned->execute($params);
-			$eligible = array_fill_keys($owned->fetchAll(PDO::FETCH_COLUMN), true);
+			$eligible = $owned->fetchAll(PDO::FETCH_KEY_PAIR);
 			$ordered = array_values(array_filter(
 				$fileIds,
-				static fn(string $fileId): bool => isset($eligible[$fileId])
+				static fn(string $fileId): bool => array_key_exists($fileId, $eligible)
 			));
 			if (count($ordered) < $minimumFiles) {
 				throw new RuntimeException('Too few eligible collection members.');
 			}
 
 			$insertLink = $pdo->prepare(
-				"INSERT INTO `{$links}` (`collection_id`, `file_id`, `position`) VALUES (?, ?, ?)"
+				"INSERT INTO `{$links}` (`collection_id`, `file_id`, `position`, `password_checked`) VALUES (?, ?, ?, ?)"
 			);
 			foreach ($ordered as $position => $fileId) {
-				$insertLink->execute([$id, $fileId, $position]);
+				$insertLink->execute([$id, $fileId, $position, self::passwordMark($eligible[$fileId])]);
 			}
 			$pdo->commit();
 			return ['success' => true, 'added' => count($ordered)];
@@ -88,29 +80,24 @@ final class CollectionRepository
 		}
 	}
 
-	/**
-	 * The most files one collection holds. Creation always enforced it; adding one file at a
-	 * time did not, and a collection past it could no longer be reordered (that request is
-	 * bounded by the same number) and made every page view load all of its members.
-	 */
+	private static function passwordMark(?string $hash): ?string
+	{
+		return (string) $hash !== '' ? hash('sha256', (string) $hash) : null;
+	}
+
 	public const MAX_MEMBERS = 200;
 
-	/** addFiles() result when the collection is already full. */
 	public const FULL = -1;
+	public const FAILED = -2;
 
-	/**
-	 * Attach files to a collection. When $ownerId is given, only that user's files are
-	 * added (so users can't collect files they don't own). Returns the number added, or
-	 * FULL when nothing could be added because the collection holds MAX_MEMBERS files.
-	 */
 	public static function addFiles(string $collectionId, array $fileIds, ?int $ownerId): int
 	{
 		$pdo = Database::getInstance();
 		$fileIds = array_values(array_unique(array_filter(
 			array_map('strval', $fileIds),
-			static fn(string $id): bool => FileManager::isValidFileId($id)
+			static fn(string $id): bool => FileAccess::isValidFileId($id)
 		)));
-		if (!$pdo || !$fileIds || count($fileIds) > 200) {
+		if (!$pdo || !$fileIds || count($fileIds) > self::MAX_MEMBERS) {
 			return 0;
 		}
 		$filesTable = Database::table('files');
@@ -127,8 +114,6 @@ final class CollectionRepository
 				$pdo->rollBack();
 				return 0;
 			}
-			// Current highest position, so appends keep a stable order; and the member count,
-			// read under the collection lock so concurrent adds cannot overfill it.
 			$stmt = $pdo->prepare("SELECT COALESCE(MAX(`position`), -1), COUNT(*) FROM `{$linkTable}` WHERE `collection_id` = ?");
 			$stmt->execute([$collectionId]);
 			[$pos, $members] = array_map('intval', $stmt->fetch(PDO::FETCH_NUM) ?: [-1, 0]);
@@ -142,15 +127,15 @@ final class CollectionRepository
 				$params[] = $ownerId;
 			}
 			$own = $pdo->prepare(
-				"SELECT `id` FROM `{$filesTable}` WHERE `id` IN ({$in}){$ownerSql} FOR UPDATE"
+				"SELECT `id`, `password_hash` FROM `{$filesTable}` WHERE `id` IN ({$in}){$ownerSql} FOR UPDATE"
 			);
 			$own->execute($params);
-			$eligible = array_fill_keys($own->fetchAll(PDO::FETCH_COLUMN), true);
-			$ins = $pdo->prepare("INSERT IGNORE INTO `{$linkTable}` (`collection_id`, `file_id`, `position`) VALUES (?, ?, ?)");
+			$eligible = $own->fetchAll(PDO::FETCH_KEY_PAIR);
+			$ins = $pdo->prepare("INSERT IGNORE INTO `{$linkTable}` (`collection_id`, `file_id`, `position`, `password_checked`) VALUES (?, ?, ?, ?)");
 
 			foreach ($fileIds as $fid) {
-				if (!isset($eligible[$fid])) {
-					continue; // not found / not owned
+				if (!array_key_exists($fid, $eligible)) {
+					continue;
 				}
 				if ($members >= self::MAX_MEMBERS) {
 					$isMember = $pdo->prepare(
@@ -160,7 +145,7 @@ final class CollectionRepository
 					$full = $full || !$isMember->fetchColumn();
 					continue;
 				}
-				$ins->execute([$collectionId, $fid, ++$pos]);
+				$ins->execute([$collectionId, $fid, ++$pos, self::passwordMark($eligible[$fid])]);
 				if ($ins->rowCount() > 0) {
 					$added++;
 					$members++;
@@ -172,14 +157,11 @@ final class CollectionRepository
 			if ($pdo->inTransaction()) {
 				$pdo->rollBack();
 			}
-			return 0;
+			error_log("Files could not be added to collection {$collectionId}: " . $e->getMessage());
+			return self::FAILED;
 		}
 	}
 
-	/**
-	 * Set per-collection sharing controls (C2). Only keys present in $opts are written;
-	 * scoped to $ownerId unless null (admin). `password_hash` null clears the password.
-	 */
 	public static function setOptions(string $id, ?int $ownerId, array $opts): bool
 	{
 		$pdo = Database::getInstance();
@@ -189,7 +171,7 @@ final class CollectionRepository
 		$cTable = Database::table('collections');
 		$sets = [];
 		$params = [];
-		foreach (['password_hash', 'expires_at', 'max_downloads', 'one_time', 'consumed_at', 'on_limit_action'] as $col) {
+		foreach (self::SHARING_COLUMNS as $col) {
 			if (array_key_exists($col, $opts)) {
 				$sets[] = "`{$col}` = ?";
 				$params[] = $opts[$col];
@@ -214,7 +196,6 @@ final class CollectionRepository
 		}
 	}
 
-	/** Collection meta + its existing member files (missing files are skipped). */
 	public static function get(string $id): ?array
 	{
 		$pdo = Database::getInstance();
@@ -232,8 +213,10 @@ final class CollectionRepository
 				return null;
 			}
 
-			$stmt = $pdo->prepare("SELECT f.`id`, f.`original_name`, f.`mime_type`, f.`size`,
-					(f.`password_hash` IS NOT NULL AND f.`password_hash` <> '') AS `is_protected`
+			$stmt = $pdo->prepare("SELECT f.`id`, f.`original_name`, f.`mime_type`, f.`size`, f.`user_id`,
+					f.`expires_at`, f.`max_downloads`, f.`downloads`, f.`one_time`, f.`consumed_at`,
+					(f.`password_hash` IS NOT NULL AND f.`password_hash` <> '') AS `is_protected`,
+					(cf.`password_checked` = SHA2(f.`password_hash`, 256)) AS `password_known`
 				FROM `{$linkTable}` cf
 				JOIN `{$filesTable}` f ON f.`id` = cf.`file_id`
 				WHERE cf.`collection_id` = ?
@@ -250,7 +233,6 @@ final class CollectionRepository
 		}
 	}
 
-	/** A user's collections with a live count/size of their still-existing member files. */
 	public static function forUser(int $userId): array
 	{
 		$pdo = Database::getInstance();
@@ -295,11 +277,10 @@ final class CollectionRepository
 			unset($collection);
 			return $collections;
 		} catch (PDOException $e) {
-			return [];
+			throw Database::unavailable("The collections of account {$userId}", $e);
 		}
 	}
 
-	/** Columns the collection browser may sort by → the SQL they map to. */
 	private const SORT_COLUMNS = [
 		'created_at' => 'c.`created_at`',
 		'name'       => 'c.`name`',
@@ -309,21 +290,7 @@ final class CollectionRepository
 		'owner'      => 'owner_name',
 	];
 
-	/**
-	 * Searchable, filterable, paginated collection listing for the admin Files tab (pt 4).
-	 *
-	 * Replaces a flat "newest 200" listing, which was no help once an install had more than
-	 * that — and no help at all for the question this was built to answer: which collections are
-	 * empty and can be cleared out. Filters mirror the file browser's where the concept carries
-	 * over (date, owner, downloads, sharing state) and add the collection-only ones: how many
-	 * files it holds and how much they weigh.
-	 *
-	 * Counts and sizes are aggregates over the *still-existing* member files, so a collection
-	 * whose files were all deleted correctly reads as empty — which is exactly the case worth
-	 * finding. That is why the count/size predicates are HAVING clauses, not WHERE ones.
-	 *
-	 * @return array{collections: array, total: int}
-	 */
+	/** @return array{collections: array, total: int} */
 	public static function browse(array $opts): array
 	{
 		$pdo = Database::getInstance();
@@ -345,32 +312,23 @@ final class CollectionRepository
 		$where = [];
 		$params = [];
 
-		/**
-		 * Free-text search, matching what the file browser looks at — a collection has no IP or
-		 * filename of its own, so those terms reach through to its members. Which terms are in
-		 * play is the caller's decision (AdminController), because a session that may not see
-		 * owners or IPs must not be able to confirm one by searching for it and watching rows
-		 * appear.
-		 */
 		$search = trim((string) ($opts['search'] ?? ''));
 		if ($search !== '') {
-			$like = '%' . $search . '%';
-			$terms = ['c.`name` LIKE ?', 'c.`id` LIKE ?'];
+			$like = Database::likeContains($search);
+			$terms = ["c.`name` LIKE ? ESCAPE '!'", "c.`id` LIKE ? ESCAPE '!'"];
 			array_push($params, $like, $like);
 
 			if (!empty($opts['search_owner'])) {
-				$terms[] = 'u.`username` LIKE ?';
+				$terms[] = "u.`username` LIKE ? ESCAPE '!'";
 				$params[] = $like;
 			}
-			// A collection is what its files are: "the ZIP with invoice.pdf in it" is how anyone
-			// actually looks for one.
 			$terms[] = "EXISTS (SELECT 1 FROM `{$linkTable}` sl JOIN `{$filesTable}` sf ON sf.`id` = sl.`file_id`
-				WHERE sl.`collection_id` = c.`id` AND (sf.`original_name` LIKE ? OR sf.`id` LIKE ?))";
+				WHERE sl.`collection_id` = c.`id` AND (sf.`original_name` LIKE ? ESCAPE '!' OR sf.`id` LIKE ? ESCAPE '!'))";
 			array_push($params, $like, $like);
 
 			if (!empty($opts['search_ip'])) {
 				$terms[] = "EXISTS (SELECT 1 FROM `{$linkTable}` il JOIN `{$filesTable}` if_ ON if_.`id` = il.`file_id`
-					WHERE il.`collection_id` = c.`id` AND if_.`uploaded_ip` LIKE ?)";
+					WHERE il.`collection_id` = c.`id` AND if_.`uploaded_ip` LIKE ? ESCAPE '!')";
 				$params[] = $like;
 			}
 
@@ -389,7 +347,6 @@ final class CollectionRepository
 			}
 		}
 
-		// Owner set, where 0 stands for "no account" (guest / deleted owner).
 		if (!empty($f['users']) && is_array($f['users'])) {
 			$ids = array_values(array_unique(array_map('intval', $f['users'])));
 			$parts = [];
@@ -406,27 +363,12 @@ final class CollectionRepository
 			}
 		}
 
-		// Sharing state, the collection-side mirror of FileManager::browse's.
-		$shareClauses = [];
-		$now = time();
-		foreach ((array) ($f['sharing'] ?? []) as $state) {
-			switch ($state) {
-				case 'password':  $shareClauses[] = 'c.`password_hash` IS NOT NULL'; break;
-				case 'onetime':   $shareClauses[] = 'c.`one_time` = 1'; break;
-				case 'burned':    $shareClauses[] = '(c.`one_time` = 1 AND c.`consumed_at` IS NOT NULL)'; break;
-				case 'expiring':  $shareClauses[] = '(c.`expires_at` IS NOT NULL AND c.`expires_at` > ?)'; $params[] = $now; break;
-				case 'expired':   $shareClauses[] = '(c.`expires_at` IS NOT NULL AND c.`expires_at` <= ?)'; $params[] = $now; break;
-				case 'capped':    $shareClauses[] = 'c.`max_downloads` IS NOT NULL'; break;
-				case 'public':
-					$shareClauses[] = '(c.`password_hash` IS NULL AND c.`one_time` = 0 AND c.`expires_at` IS NULL AND c.`max_downloads` IS NULL)';
-					break;
-			}
-		}
-		if ($shareClauses) {
-			$where[] = '(' . implode(' OR ', $shareClauses) . ')';
+		[$sharing, $sharingValues] = FileSharing::stateFilter('c', (array) ($f['sharing'] ?? []));
+		if ($sharing !== '') {
+			$where[] = $sharing;
+			$params = array_merge($params, $sharingValues);
 		}
 
-		// Aggregate predicates. `empty` is the shorthand the cleanup use case is built around.
 		$having = [];
 		$havingParams = [];
 		if (!empty($f['empty'])) {
@@ -456,23 +398,27 @@ final class CollectionRepository
 			{$havingSql}";
 
 		try {
-			// COUNT over the grouped set — a plain COUNT(*) would count member rows, not
-			// collections, and HAVING has to be applied before the total is known.
 			$countStmt = $pdo->prepare("SELECT COUNT(*) FROM (SELECT c.`id`,
 					COUNT(fl.`id`) AS file_count, COALESCE(SUM(fl.`size`), 0) AS total_size
 				{$from}) t");
 			$countStmt->execute(array_merge($params, $havingParams));
 			$total = (int) $countStmt->fetchColumn();
 
-			// `delete_token` is the key the ZIP link's viewer tag is signed with (see
-			// FileController::collectionViewerTag) — never sent to the browser itself.
+			if (!empty($opts['ids_only'])) {
+				$stmt = $pdo->prepare("SELECT c.`id`, c.`name`,
+						COUNT(fl.`id`) AS file_count, COALESCE(SUM(fl.`size`), 0) AS total_size
+					{$from} ORDER BY c.`created_at` DESC, c.`id` ASC LIMIT " . FileBrowser::LIST_CAP);
+				$stmt->execute(array_merge($params, $havingParams));
+				return ['collections' => $stmt->fetchAll(PDO::FETCH_ASSOC), 'total' => $total];
+			}
+
 			$sql = "SELECT c.`id`, c.`name`, c.`delete_token`, c.`downloads`, c.`created_at`, c.`user_id`,
 					u.`username` AS owner_name,
 					c.`password_hash`, c.`expires_at`, c.`max_downloads`, c.`one_time`, c.`consumed_at`, c.`on_limit_action`,
 					COUNT(fl.`id`) AS file_count,
 					COALESCE(SUM(fl.`size`), 0) AS total_size
 				{$from}
-				ORDER BY {$sort} {$order}
+				ORDER BY {$sort} {$order}, c.`id` ASC
 				LIMIT ? OFFSET ?";
 			$stmt = $pdo->prepare($sql);
 			$bound = array_merge($params, $havingParams, [$perPage, ($page - 1) * $perPage]);
@@ -484,23 +430,11 @@ final class CollectionRepository
 
 			return ['collections' => self::attachMatches($rows, $search, $opts), 'total' => $total];
 		} catch (PDOException $e) {
-			return ['collections' => [], 'total' => 0];
+			throw Database::unavailable('The list of collections', $e);
 		}
 	}
 
-	/**
-	 * Say *why* a collection is in the results.
-	 *
-	 * A search for "faktura" can match a collection whose own name says nothing about invoices —
-	 * the hit was a file inside it. Without naming that file the row looks like a false positive,
-	 * so this attaches the member names that matched, exactly as the "My files" list has always
-	 * done for its own collections.
-	 *
-	 * One query for the whole page rather than one per row, and only when something was actually
-	 * searched for.
-	 *
-	 * @param list<array> $rows collections already fetched for this page
-	 */
+	/** @param list<array> $rows */
 	private static function attachMatches(array $rows, string $search, array $opts): array
 	{
 		if ($search === '' || !$rows) {
@@ -513,14 +447,12 @@ final class CollectionRepository
 
 		$ids = array_column($rows, 'id');
 		$in = implode(',', array_fill(0, count($ids), '?'));
-		$like = '%' . $search . '%';
+		$like = Database::likeContains($search);
 
-		// The same fields the WHERE above was allowed to look at — a name that may not be
-		// searched must not come back as the reason a row matched either.
-		$terms = ['f.`original_name` LIKE ?', 'f.`id` LIKE ?'];
+		$terms = ["f.`original_name` LIKE ? ESCAPE '!'", "f.`id` LIKE ? ESCAPE '!'"];
 		$params = array_merge($ids, [$like, $like]);
 		if (!empty($opts['search_ip'])) {
-			$terms[] = 'f.`uploaded_ip` LIKE ?';
+			$terms[] = "f.`uploaded_ip` LIKE ? ESCAPE '!'";
 			$params[] = $like;
 		}
 
@@ -545,7 +477,6 @@ final class CollectionRepository
 		return $rows;
 	}
 
-	/** Owners that actually have collections — the choice list for the owner filter. */
 	public static function ownerFacets(): array
 	{
 		$pdo = Database::getInstance();
@@ -570,66 +501,6 @@ final class CollectionRepository
 		}
 	}
 
-	/**
-	 * Delete several collections at once (pt 4) — the point of being able to find the empty
-	 * ones. Scoped to $ownerId unless null. Returns how many rows actually went.
-	 */
-	public static function deleteMany(array $ids, ?int $ownerId): int
-	{
-		$pdo = Database::getInstance();
-		$ids = array_values(array_unique(array_filter(
-			array_map('strval', $ids),
-			static fn(string $id): bool => FileManager::isValidFileId($id)
-		)));
-		if (!$pdo || !$ids || count($ids) > 200) {
-			return 0;
-		}
-
-		$collections = Database::table('collections');
-		$links = Database::table('collection_files');
-		$in = implode(',', array_fill(0, count($ids), '?'));
-		$params = $ids;
-		$ownerSql = '';
-		if ($ownerId !== null) {
-			$ownerSql = ' AND `user_id` = ?';
-			$params[] = $ownerId;
-		}
-
-		try {
-			$pdo->beginTransaction();
-			$lock = $pdo->prepare(
-				"SELECT `id` FROM `{$collections}` WHERE `id` IN ({$in}){$ownerSql} FOR UPDATE"
-			);
-			$lock->execute($params);
-			$lockedIds = array_values(array_map('strval', $lock->fetchAll(PDO::FETCH_COLUMN)));
-			if (!$lockedIds) {
-				$pdo->commit();
-				return 0;
-			}
-
-			$lockedIn = implode(',', array_fill(0, count($lockedIds), '?'));
-			$pdo->prepare(
-				"DELETE FROM `{$links}` WHERE `collection_id` IN ({$lockedIn})"
-			)->execute($lockedIds);
-			$delete = $pdo->prepare(
-				"DELETE FROM `{$collections}` WHERE `id` IN ({$lockedIn})"
-			);
-			$delete->execute($lockedIds);
-			$deleted = $delete->rowCount();
-			if ($deleted !== count($lockedIds)) {
-				throw new RuntimeException('Collection batch changed during deletion.');
-			}
-			$pdo->commit();
-			return $deleted;
-		} catch (Throwable $e) {
-			if ($pdo->inTransaction()) {
-				$pdo->rollBack();
-			}
-			return 0;
-		}
-	}
-
-	/** Delete a collection (and its links). Scoped to $ownerId unless it is null (admin). */
 	public static function delete(string $id, ?int $ownerId): bool
 	{
 		$pdo = Database::getInstance();
@@ -668,10 +539,6 @@ final class CollectionRepository
 		}
 	}
 
-	/**
-	 * Take ONE file out of a collection (runda 9) — the file itself stays untouched.
-	 * Ownership is checked on the collection row, like every other mutation here.
-	 */
 	public static function removeFile(string $collectionId, string $fileId, ?int $ownerId): bool
 	{
 		$pdo = Database::getInstance();
@@ -698,16 +565,11 @@ final class CollectionRepository
 		}
 	}
 
-	/**
-	 * Persist a new member order (runda 9): the given file ids get positions 0..n in the
-	 * order supplied; ids that are not members are simply ignored, members not mentioned
-	 * keep their old positions (they sort after, having larger values).
-	 */
 	public static function reorder(string $collectionId, array $fileIds, ?int $ownerId): bool
 	{
 		$pdo = Database::getInstance();
 		$fileIds = array_values(array_unique(array_map('strval', $fileIds)));
-		if (!$pdo || !$fileIds || count($fileIds) > 200) {
+		if (!$pdo || !$fileIds || count($fileIds) > self::MAX_MEMBERS) {
 			return false;
 		}
 		try {
@@ -730,8 +592,6 @@ final class CollectionRepository
 				$pdo->rollBack();
 				return false;
 			}
-			// Move out of the final range first, so this remains compatible with a unique
-			// (collection_id, position) constraint and never creates a transient collision.
 			$pdo->prepare(
 				"UPDATE `" . Database::table('collection_files') . "`
 				 SET `position` = `position` + 1000000 WHERE `collection_id` = ?"
@@ -767,7 +627,6 @@ final class CollectionRepository
 		return (bool) $stmt->fetchColumn();
 	}
 
-	/** Rename a collection. Scoped to $ownerId unless null (admin). */
 	public static function rename(string $id, string $name, ?int $ownerId): bool
 	{
 		$pdo = Database::getInstance();

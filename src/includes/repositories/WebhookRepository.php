@@ -1,12 +1,5 @@
 <?php
-/**
- * WebhookRepository (Faza 5 · #2).
- *
- * User-registered endpoints (Faza 4.1) notified on their own file events. Firing just
- * enqueues a delivery row per matching webhook (cheap, non-blocking); the upload
- * server's worker POSTs them with an HMAC-SHA256 signature and retries. Extracted from
- * the Database god-object; the matching Database::* methods delegate here.
- */
+
 final class WebhookRepository
 {
 	private const EVENTS = ['upload', 'download', 'delete'];
@@ -80,12 +73,7 @@ final class WebhookRepository
 		}
 	}
 
-	/**
-	 * Remove every webhook of an account with its pending deliveries, inside the caller's
-	 * transaction. A password change does this: a webhook is standing access to the account's
-	 * upload events, and one planted from a hijacked session must not outlive the new password
-	 * (API keys are revoked for the same reason).
-	 */
+	// A webhook is standing access to the account, so a new password removes it.
 	public static function removeAllForUserInTransaction(PDO $pdo, int $userId): void
 	{
 		$table = Database::table('webhooks');
@@ -95,15 +83,7 @@ final class WebhookRepository
 		$pdo->prepare("DELETE FROM `{$table}` WHERE `user_id` = ?")->execute([$userId]);
 	}
 
-	/**
-	 * enqueueEvent() for a batch: one event per payload, grouped by owner. Owners without an
-	 * active webhook cost one shared lookup, not one per file, so a retention sweep or an
-	 * administrator's clean-up of thousands of files stays cheap. Runs on the caller's
-	 * connection, so inside its transaction the deliveries exist only if that commits.
-	 *
-	 * @param array<int, list<array<string, mixed>>> $payloadsByOwner owner id => payloads
-	 * @return int deliveries queued
-	 */
+	/** @param array<int, list<array<string, mixed>>> $payloadsByOwner */
 	public static function enqueueForOwners(string $event, array $payloadsByOwner): int
 	{
 		$owners = array_values(array_filter(array_map('intval', array_keys($payloadsByOwner)), fn($id) => $id > 0));
@@ -129,11 +109,6 @@ final class WebhookRepository
 		return $queued;
 	}
 
-	/**
-	 * Enqueue a delivery for every active webhook of $userId subscribed to $event.
-	 * Cheap and non-blocking (one indexed lookup + inserts); the worker does the POSTs.
-	 * Returns the number of deliveries queued.
-	 */
 	public static function enqueueEvent(int $userId, string $event, array $payload): int
 	{
 		if (!in_array($event, self::EVENTS, true)) {

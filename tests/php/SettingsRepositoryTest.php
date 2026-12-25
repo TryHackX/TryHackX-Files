@@ -1,16 +1,11 @@
 <?php
 
-/**
- * SettingsRepository: key/value settings with request+file cache and encrypted secrets (S12).
- * Exercised through the public Database::* accessors (the delegators callers actually use).
- */
 final class SettingsRepositoryTest extends RepoTestCase
 {
 	public function testFallbackCacheDirectoryIsThePrivateProjectDataDirectory(): void
 	{
 		$repository = PROJECT_ROOT . '/src/includes/repositories/SettingsRepository.php';
-		// No setAccessible(): a no-op since PHP 8.1 and deprecated in 8.5, and this subprocess
-		// writes its diagnostics into the output this test compares.
+		// No setAccessible(): it does nothing since PHP 8.1 and is deprecated in 8.5.
 		$code = 'require ' . var_export($repository, true) . ';'
 			. '$method = new ReflectionMethod(SettingsRepository::class, "dataDirectory");'
 			. 'echo $method->invoke(null);';
@@ -78,10 +73,8 @@ final class SettingsRepositoryTest extends RepoTestCase
 		Database::setSecretSetting('unit_secret', 'super-secret-value');
 		Database::invalidateSettingsCache();
 
-		// Public accessor decrypts back to the original.
 		$this->assertSame('super-secret-value', Database::getSecretSetting('unit_secret'));
 
-		// The stored column must NOT be the plaintext (S12: encrypted at rest).
 		$pdo = Database::getInstance();
 		$stmt = $pdo->prepare("SELECT `setting_value` FROM `" . Database::table('settings') . "` WHERE `setting_key` = ?");
 		$stmt->execute(['unit_secret']);
@@ -157,6 +150,37 @@ final class SettingsRepositoryTest extends RepoTestCase
 		$this->assertSame('database-value', Database::getSetting('unit_legacy_probe'));
 		$this->assertFileDoesNotExist($legacy);
 		$this->assertFileDoesNotExist($marker);
+	}
+
+	public function testAFolderThatCannotBeWrittenOnlyMakesTheDatabaseAnswerEveryTime(): void
+	{
+		Database::setSetting('unit_no_folder_probe', 'stored');
+		Database::invalidateSettingsCache();
+		$lock = DATA_DIR . DIRECTORY_SEPARATOR . 'settings.cache.lock';
+		$this->assertTrue(unlink($lock));
+		$this->assertTrue(mkdir($lock));
+		try {
+			$this->assertSame('stored', Database::getSetting('unit_no_folder_probe'));
+			$this->assertTrue(Database::setSetting('unit_no_folder_probe', 'changed'));
+			$this->assertSame('changed', Database::getSetting('unit_no_folder_probe'));
+			$this->assertFileDoesNotExist($this->cachePath());
+			Database::setSetting('schema_contract_checked_at', '0');
+			Database::migrate();
+			$this->assertGreaterThan(0, (int) Database::getSetting('schema_contract_checked_at'));
+		} finally {
+			rmdir($lock);
+		}
+	}
+
+	public function testAnOldCopyThatCannotBeRemovedFailsTheSaveButNotTheReading(): void
+	{
+		Database::setSetting('unit_stuck_probe', 'stored');
+		Database::invalidateSettingsCache();
+		$this->assertTrue(mkdir($this->cachePath()));
+
+		$this->assertSame('stored', Database::getSetting('unit_stuck_probe'));
+		$this->expectException(RuntimeException::class);
+		Database::setSetting('unit_stuck_probe', 'changed');
 	}
 
 	public function testInvalidationReportsAnUnexpectedCachePathInsteadOfIgnoringIt(): void

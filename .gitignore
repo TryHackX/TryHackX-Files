@@ -1,9 +1,8 @@
 # --- TryHackX Files .gitignore ---
 
 # Private local configuration (contains database credentials)
-/config/config.local.php
+/config/*
 /config.local.php
-/config/.config.local.*.staged
 
 # Local environment and Docker Compose secrets
 /.env

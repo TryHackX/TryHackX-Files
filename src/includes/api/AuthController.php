@@ -1,45 +1,21 @@
 <?php
-/**
- * AuthController (Faza 5 · #1).
- *
- * Account + session endpoints: login (incl. 2FA second step), registration, activation,
- * logout, the public app config, availability checks, password / email changes, account
- * deletion, own-account stats, and password recovery. Handler bodies are the former
- * api.php handleXxx functions, moved verbatim; the router dispatches here.
- */
+
 final class AuthController
 {
-	/** A recovery link is re-sent for the same account at most this often. */
 	private const RECOVERY_RESEND_SECONDS = 300;
 
-	/** A string field of the JSON request body; anything that is not a string reads as ''. */
 	private static function inputString(string $key): string
 	{
 		$input = json_decode((string) file_get_contents('php://input'), true);
 		return is_array($input) && is_string($input[$key] ?? null) ? $input[$key] : '';
 	}
 
-	/**
-	 * Rate-limiter bucket for wrong sign-in passwords: the whole account, or the account as
-	 * seen from one network (filehostThrottleKey(): an IPv6 /64 counts as one).
-	 */
 	public static function loginAccountBucket(int $accountId, ?string $networkKey = null): string
 	{
 		return 'acct:' . $accountId . ($networkKey !== null ? '|net:' . $networkKey : '');
 	}
 
-	/**
-	 * What a sign-in attempt has to pass before its password is checked.
-	 *
-	 * The answer is never "refuse" for something a stranger elsewhere can cause: with a captcha
-	 * configured every limit asks for the captcha instead, and without one only the network
-	 * that ran out of guesses for this account is turned away.
-	 *
-	 * @param bool $accountLimitReached wrong passwords for the account, from anywhere
-	 * @param bool $networkLimitReached wrong passwords for the account from this network
-	 * @param bool $addressCaptchaDue   the operator's per-address captcha rule applies
-	 * @return 'open'|'captcha'|'refuse'
-	 */
+	/** @return 'open'|'captcha'|'refuse' */
 	public static function loginGate(
 		bool $captchaAvailable,
 		bool $accountLimitReached,
@@ -54,8 +30,6 @@ final class AuthController
 
 	public static function handleUserLogin()
 	{
-		header('Content-Type: application/json');
-
 		$input = json_decode(file_get_contents('php://input'), true);
 		$input = is_array($input) ? $input : [];
 		$username = is_string($input['username'] ?? null) ? $input['username'] : '';
@@ -74,15 +48,6 @@ final class AuthController
 			return;
 		}
 
-		// Three counters, and none of them lets a stranger shut an account out:
-		// - per network (an IPv6 /64 is one network): when the operator's captcha is shown;
-		// - per account and network: ten wrong passwords for one account from one network in
-		//   15 minutes, and that network waits out the window for that account (or solves the
-		//   captcha, when one is configured). Every other network, the owner's included, is
-		//   untouched;
-		// - per account, whatever the address: the brake on a spray from many networks. It only
-		//   ever asks for the captcha, so without one it does nothing. Refusing the right
-		//   password there would give anyone the power to lock any account.
 		$failCount = Database::getSecurityEvent($ipKey, 'login_fail');
 		$threshold = (int) Database::getSetting('recaptcha_login_attempt_threshold', 1);
 		$loginProtectionEnabled = (Database::getSetting('recaptcha_on_admin', '0') === '1');
@@ -115,7 +80,7 @@ final class AuthController
 			}
 			if (!Database::verifyRecaptcha($captchaResponse, $ip)) {
 				http_response_code(400);
-				echo json_encode(['success' => false, 'error' => __('api.captcha_bad'), 'require_captcha' => true]);
+				echo json_encode(['success' => false, 'error' => __('api.captcha_failed'), 'require_captcha' => true]);
 				return;
 			}
 		}
@@ -123,21 +88,15 @@ final class AuthController
 		$result = Database::loginUser($username, $password);
 
 		if ($result['success']) {
-			// Reset attempts on success
 			Database::clearSecurityEvent($ipKey, 'login_fail');
+			RateLimiter::clear($networkBucket, 'login_account');
 
 			$uploadToken = is_string($input['upload_token'] ?? null) ? $input['upload_token'] : '';
-			// Only durations the form actually offers; anything else is treated as
-			// "this browser session only", which is the safe reading of a bad request.
 			$remember = (int) ($input['remember'] ?? 0);
 			if (!in_array($remember, RememberTokenRepository::DURATIONS, true)) {
 				$remember = 0;
 			}
 
-			// 2FA: the password alone doesn't grant a session — park the login and ask for a
-			// TOTP code (handleUser2faLogin finishes it). Nothing privileged is set yet. An
-			// account whose secret cannot be read right now (see getTotpState) still counts as
-			// protected: it is parked too, and only a recovery code can finish the sign-in.
 			$totp = Database::getTotpState((int) $result['user']['id']);
 			if ($totp['enabled']) {
 				$_SESSION['pending_2fa'] = [
@@ -153,22 +112,27 @@ final class AuthController
 
 			$handedOver = completeLogin($result['user'], $uploadToken, $remember);
 			if ($handedOver !== null) {
-				// The page held another account's upload token; this is its own from now on.
 				$result['upload_token'] = $handedOver['token'];
 				$result['upload_token_expires_at'] = $handedOver['expires_at'];
 			}
+			$notice = signInNotice((int) $result['user']['id']);
+			if ($notice !== '') {
+				$result['notice'] = $notice;
+			}
 		} else {
-			// Increment attempts
 			Database::incrementSecurityEvent($ipKey, 'login_fail');
-			// Only a wrong password counts against the account — not an unactivated or banned
-			// one answering correctly.
 			if ($accountId > 0 && ($result['reason'] ?? '') === 'credentials') {
 				RateLimiter::hit($accountBucket, 'login_account');
 				RateLimiter::hit($networkBucket, 'login_account');
 			}
 			unset($result['reason']);
-			$failCount++; // Update local for response check
-			if ($threshold >= 0 && $failCount >= $threshold) {
+			$nextGate = self::loginGate(
+				Database::isRecaptchaEnabled(),
+				$accountId > 0 && RateLimiter::exceeded($accountBucket, 'login_account'),
+				$accountId > 0 && RateLimiter::exceeded($networkBucket, 'login_account'),
+				$loginProtectionEnabled && $threshold >= 0 && $failCount + 1 >= $threshold
+			);
+			if ($nextGate === 'captcha') {
 				$result['require_captcha'] = true;
 			}
 		}
@@ -176,34 +140,19 @@ final class AuthController
 		echo json_encode($result);
 	}
 
-	/* ---- 2FA / TOTP (Faza 4.4) ---- */
-
 	public static function handleUser2faStatus()
 	{
-		header('Content-Type: application/json');
-		if (!isset($_SESSION['user_id'])) {
-			echo json_encode(['success' => false, 'error' => __('api.not_logged_in')]);
-			return;
-		}
 		$userId = (int) $_SESSION['user_id'];
 		$state = Database::getTotpState($userId);
 		echo json_encode([
 			'success' => true,
 			'enabled' => $state['enabled'],
-			// So the account tab can warn when the user is running low on fallbacks.
 			'recovery_remaining' => $state['enabled'] ? Database::countRecoveryCodes($userId) : 0,
 		]);
 	}
 
-	/** Start setup: mint a secret (stored but inactive) and hand back the otpauth URI for a QR. */
 	public static function handleUser2faSetup()
 	{
-		header('Content-Type: application/json');
-		if (!isset($_SESSION['user_id'])) {
-			http_response_code(403);
-			echo json_encode(['success' => false, 'error' => __('api.not_logged_in')]);
-			return;
-		}
 		$userId = (int) $_SESSION['user_id'];
 		if (!requireAccountPasswordBudget($userId)) {
 			return;
@@ -235,23 +184,24 @@ final class AuthController
 		];
 
 		$account = $_SESSION['user_name'] ?? ('user' . $userId);
-		$issuer = defined('APP_NAME') ? APP_NAME : (defined('PRODUCT_NAME') ? PRODUCT_NAME : 'TryHackX Files');
+		$issuer = filehostAppName();
 		echo json_encode([
 			'success' => true,
-			'secret' => $secret, // shown for manual entry; the QR carries the same value
+			'secret' => $secret,
 			'uri' => Totp::uri($secret, $account, $issuer),
 		]);
 	}
 
-	/** Finish setup: a correct code proves the app holds the same secret, so activate it. */
+	private static function announceTwoFactorChange(int $userId, string $change): void
+	{
+		Notifications::send($userId, 'security.2fa', [
+			'data' => ['ip' => getClientIP(), 'variant' => $change],
+			'link' => APP_URL . '/panel.php?tab=user',
+		]);
+	}
+
 	public static function handleUser2faConfirm()
 	{
-		header('Content-Type: application/json');
-		if (!isset($_SESSION['user_id'])) {
-			http_response_code(403);
-			echo json_encode(['success' => false, 'error' => __('api.not_logged_in')]);
-			return;
-		}
 		$userId = (int) $_SESSION['user_id'];
 		$code = self::inputString('code');
 		$pending = $_SESSION['pending_2fa_setup'] ?? null;
@@ -276,6 +226,7 @@ final class AuthController
 			return;
 		}
 		$keepDevice = RememberTokenRepository::remainingLifetime(RememberTokenRepository::presentedCookie(), $userId);
+		$keys = Database::countUserApiKeys($userId);
 		$codes = Database::enableTotpWithRecoveryCodes($userId);
 		if (!$codes) {
 			echo json_encode(['success' => false, 'error' => __('api.2fa_enable_failed')]);
@@ -283,20 +234,14 @@ final class AuthController
 		}
 		unset($_SESSION['pending_2fa_setup']);
 		self::refreshSessionAfterReauthentication($userId, $keepDevice);
+		self::announceTwoFactorChange($userId, 'on');
 		Database::logAudit('2fa_enabled', 'user: ' . ($_SESSION['user_name'] ?? ''), $userId, $_SESSION['user_name'] ?? null);
 
-		echo json_encode(['success' => true, 'recovery_codes' => $codes]);
+		echo json_encode(['success' => true, 'recovery_codes' => $codes, 'revoked_keys' => $keys]);
 	}
 
-	/** Turning 2FA off requires the account password, so a hijacked session can't strip it. */
 	public static function handleUser2faDisable()
 	{
-		header('Content-Type: application/json');
-		if (!isset($_SESSION['user_id'])) {
-			http_response_code(403);
-			echo json_encode(['success' => false, 'error' => __('api.not_logged_in')]);
-			return;
-		}
 		$userId = (int) $_SESSION['user_id'];
 		if (!requireAccountPasswordBudget($userId)) {
 			return;
@@ -314,36 +259,21 @@ final class AuthController
 			return;
 		}
 		$keepDevice = RememberTokenRepository::remainingLifetime(RememberTokenRepository::presentedCookie(), $userId);
+		$keys = Database::countUserApiKeys($userId);
 		if (!Database::setTotpEnabled($userId, false)) {
 			echo json_encode(['success' => false, 'error' => __('api.system_error')]);
 			return;
 		}
 		self::refreshSessionAfterReauthentication($userId, $keepDevice);
+		self::announceTwoFactorChange($userId, 'off');
 		Database::logAudit('2fa_disabled', 'user: ' . ($user['username'] ?? ''), $userId, $user['username'] ?? null);
-		echo json_encode(['success' => true]);
+		echo json_encode(['success' => true, 'revoked_keys' => $keys]);
 	}
 
-	/**
-	 * Store the user's preferred interface language.
-	 *
-	 * Kept in the account row as well as the cookie so the choice follows them to a new
-	 * browser, and so anything the app writes *to* the user later can use it. Only languages
-	 * the admin has enabled are accepted.
-	 */
 	public static function handleUserSetLanguage()
 	{
-		header('Content-Type: application/json');
-		if (!isset($_SESSION['user_id'])) {
-			http_response_code(403);
-			echo json_encode(['success' => false, 'error' => __('api.not_logged_in')]);
-			return;
-		}
-
 		$lang = strtolower(trim(self::inputString('language')));
 
-		// An empty value clears the preference and returns the user to automatic resolution.
-		// pt 6: the check is against forUsers(), the set the admin offers here, not merely what
-		// is installed — otherwise a hand-written request could pin a hidden language.
 		if ($lang !== '' && !isset(Lang::forUsers()[$lang])) {
 			echo json_encode(['success' => false, 'error' => __('api.lang_unknown')]);
 			return;
@@ -362,7 +292,7 @@ final class AuthController
 			return;
 		}
 
-		// Keep the cookie in step so the very next page render already uses it.
+		unset($_SESSION[Lang::PICKED]);
 		if ($lang !== '') {
 			$_SESSION['user_language'] = $lang;
 			$_COOKIE['lang'] = $lang;
@@ -382,20 +312,8 @@ final class AuthController
 		echo json_encode(['success' => true, 'language' => $lang]);
 	}
 
-	/**
-	 * Issue a fresh set of recovery codes, invalidating the previous ones.
-	 *
-	 * Guarded by the account password for the same reason disabling 2FA is: a hijacked
-	 * session must not be able to mint itself a permanent way back in.
-	 */
 	public static function handleUser2faRecoveryCodes()
 	{
-		header('Content-Type: application/json');
-		if (!isset($_SESSION['user_id'])) {
-			http_response_code(403);
-			echo json_encode(['success' => false, 'error' => __('api.not_logged_in')]);
-			return;
-		}
 		$userId = (int) $_SESSION['user_id'];
 
 		if (!Database::getTotpState($userId)['enabled']) {
@@ -419,21 +337,20 @@ final class AuthController
 		}
 
 		$keepDevice = RememberTokenRepository::remainingLifetime(RememberTokenRepository::presentedCookie(), $userId);
+		$keys = Database::countUserApiKeys($userId);
 		$codes = Database::regenerateRecoveryCodesAndInvalidateAccess($userId);
 		if (!$codes) {
 			echo json_encode(['success' => false, 'error' => __('api.2fa_codes_failed')]);
 			return;
 		}
 		self::refreshSessionAfterReauthentication($userId, $keepDevice);
+		self::announceTwoFactorChange($userId, 'codes');
 		Database::logAudit('2fa_recovery_regenerated', 'user: ' . ($user['username'] ?? ''), $userId, $user['username'] ?? null);
-		echo json_encode(['success' => true, 'recovery_codes' => $codes]);
+		echo json_encode(['success' => true, 'recovery_codes' => $codes, 'revoked_keys' => $keys]);
 	}
 
-	/** Second login step: verify the TOTP code for the parked (password-verified) login. */
 	public static function handleUser2faLogin()
 	{
-		header('Content-Type: application/json');
-
 		$pending = $_SESSION['pending_2fa'] ?? null;
 		if (!is_array($pending) || (time() - (int) ($pending['at'] ?? 0)) > 300) {
 			unset($_SESSION['pending_2fa']);
@@ -444,9 +361,6 @@ final class AuthController
 		$ipKey = filehostThrottleKey(getClientIP());
 		$userId = (int) $pending['user_id'];
 		$accountBucket = 'acct:' . $userId;
-		// Three limits, because addresses are cheap: per network, per account (whatever the
-		// address), and per parked sign-in — five wrong codes and the password has to be typed
-		// again, so one password check can no longer feed an unbounded run of code guesses.
 		if (Database::getSecurityEvent($ipKey, 'totp_fail') >= 10
 			|| RateLimiter::exceeded($accountBucket, 'totp_account')) {
 			echo json_encode(['success' => false, 'error' => __('api.too_many_attempts')]);
@@ -457,15 +371,11 @@ final class AuthController
 		$code = is_array($input) && is_string($input['code'] ?? null) ? $input['code'] : '';
 		$state = Database::getTotpState($userId);
 
-		// A 6-digit authenticator code is the normal path; an 8-character code is tried as a
-		// single-use recovery code, so a lost phone doesn't lock the account out. (Trying every
-		// wrong 6-digit code against the bcrypt-hashed recovery codes too cost ten hash checks
-		// per typo.) A code accepted once is refused for the rest of its time step.
 		$usedRecoveryCode = false;
 		$totpOk = false;
 		if ($state['enabled'] && $state['secret']) {
 			$counter = Totp::match($state['secret'], $code);
-			$totpOk = $counter !== null && UserRepository::claimTotpCounter($userId, $counter);
+			$totpOk = $counter !== null && TotpRepository::claimTotpCounter($userId, $counter);
 		}
 		if (!$totpOk && $state['enabled'] && RecoveryCodeRepository::looksLikeCode($code)) {
 			$usedRecoveryCode = Database::consumeRecoveryCode($userId, $code);
@@ -483,9 +393,6 @@ final class AuthController
 			$_SESSION['pending_2fa']['fails'] = $fails;
 			echo json_encode([
 				'success' => false,
-				// The secret could not be read (key missing or changed): say so, because no
-				// authenticator code can work until an administrator fixes it — only a
-				// recovery code can.
 				'error' => !empty($state['unavailable']) ? __('api.2fa_unavailable') : __('api.2fa_bad_code'),
 				'require_2fa' => true,
 			]);
@@ -517,13 +424,15 @@ final class AuthController
 			$response['upload_token'] = $handedOver['token'];
 			$response['upload_token_expires_at'] = $handedOver['expires_at'];
 		}
+		$notice = signInNotice($userId);
+		if ($notice !== '') {
+			$response['notice'] = $notice;
+		}
 		echo json_encode($response);
 	}
 
 	public static function handleUserRegister()
 	{
-		header('Content-Type: application/json');
-
 		if (Database::getSetting('registration_enabled', '1') !== '1') {
 			echo json_encode(['success' => false, 'error' => __('api.reg_disabled')]);
 			return;
@@ -536,7 +445,11 @@ final class AuthController
 		$password = is_string($input['password'] ?? null) ? $input['password'] : '';
 		$captchaResponse = is_string($input['captcha_response'] ?? null) ? $input['captcha_response'] : '';
 
-		// Registration always requires CAPTCHA if enabled and configured
+		if ($username === '' || $email === '' || $password === '') {
+			echo json_encode(['success' => false, 'error' => __('api.fill_all_fields')]);
+			return;
+		}
+
 		$alwaysRequire = (Database::getSetting('recaptcha_register_always', '1') === '1');
 
 		if ($alwaysRequire && Database::isRecaptchaEnabled()) {
@@ -547,33 +460,13 @@ final class AuthController
 			}
 		}
 
-		if ($username === '' || $email === '' || $password === '') {
-			echo json_encode(['success' => false, 'error' => __('api.fill_all_fields')]);
-			return;
-		}
-
-		$result = Database::registerUser($username, $email, $password);
+		$result = Database::registerUser($username, $email, $password, SitePages::consent('legal.register') !== '');
 		echo json_encode($result);
 	}
 
-	/**
-	 * Re-enter the password from inside the panel.
-	 *
-	 * Actions that grant privileges or rewire payments answer `recent_auth_required` when the
-	 * last password check is more than a few minutes old (bootstrap.php). The panel then asks
-	 * for the password, sends it here, and retries the action. Attempts are capped per account
-	 * and network, the same budget the panel's own gate uses, and wrong passwords also count
-	 * against the account's in-session password budget (accountPasswordGuessesExhausted()).
-	 */
 	public static function handleUserReauth()
 	{
-		header('Content-Type: application/json');
-		$userId = (int) ($_SESSION['user_id'] ?? 0);
-		if ($userId < 1) {
-			http_response_code(401);
-			echo json_encode(['success' => false, 'error' => __('api.not_logged_in')]);
-			return;
-		}
+		$userId = (int) $_SESSION['user_id'];
 		$quota = RateLimiter::hit(
 			'reauth:' . $userId . ':' . filehostThrottleKey(getClientIP()),
 			'auth'
@@ -611,91 +504,110 @@ final class AuthController
 		echo json_encode(['success' => true]);
 	}
 
-	/**
-	 * The devices that can currently sign this account back in without a password.
-	 *
-	 * A persistent sign-in is a credential the user cannot see, so it has to be listed
-	 * somewhere they can. The series and secret are never exposed — only when the device was
-	 * first trusted, when it last used its token, when it stops working, and the address and
-	 * browser string it was last seen from.
-	 */
 	public static function handleUserRememberDevices()
 	{
-		header('Content-Type: application/json');
-		$userId = (int) ($_SESSION['user_id'] ?? 0);
-		if ($userId < 1) {
-			http_response_code(403);
-			echo json_encode(['success' => false, 'error' => __('api.not_logged_in')]);
-			return;
-		}
-		$devices = array_map(static function (array $row): array {
-			return [
-				'created_at' => (int) $row['created_at'],
-				'last_used_at' => (int) ($row['last_used_at'] ?? 0),
-				'expires_at' => (int) $row['expires_at'],
-				'last_ip' => (string) ($row['last_ip'] ?? ''),
-				'user_agent' => (string) ($row['user_agent'] ?? ''),
-				'current' => (bool) ($row['current'] ?? false),
-			];
-		}, RememberTokenRepository::devices(
-			$userId,
-			RememberTokenRepository::presentedCookie()
-		));
-
 		echo json_encode([
 			'success' => true,
-			'enabled' => RememberTokenRepository::enabled(),
-			'devices' => $devices,
+			'devices' => SignInRepository::active((int) $_SESSION['user_id'], SessionAuth::signIn()),
 		]);
 	}
 
-	/**
-	 * Revoke every persistent sign-in for this account except the browser asking.
-	 *
-	 * The button exists for someone who has lost a device and cannot tell which row it is, and
-	 * they are clicking it from a device that is definitely not the problem. Signing that one
-	 * out too would only cost them a password prompt. A session-only sign-in has no current
-	 * token, so there is nothing to spare and everything goes.
-	 */
-	public static function handleUserRememberRevoke()
+	private static function passwordTypedHere(int $userId): bool
 	{
-		header('Content-Type: application/json');
-		$userId = (int) ($_SESSION['user_id'] ?? 0);
-		if ($userId < 1) {
-			http_response_code(403);
-			echo json_encode(['success' => false, 'error' => __('api.not_logged_in')]);
-			return;
-		}
-		// The password, here and now — the same rule the rest of the account tab follows. A
-		// hijacked session must not be able to quietly cut the owner's other devices loose.
 		if (!requireAccountPasswordBudget($userId)) {
-			return;
+			return false;
 		}
 		$password = self::inputString('password');
-		if (strlen($password) > InputLimits::HARD_PASSWORD_MAX
-			|| !Database::verifyUserPassword($userId, $password)) {
+		if (strlen($password) > InputLimits::HARD_PASSWORD_MAX || !Database::verifyUserPassword($userId, $password)) {
 			recordWrongAccountPassword($userId);
 			echo json_encode(['success' => false, 'error' => __('api.bad_password')]);
-			return;
+			return false;
 		}
 		$_SESSION['recent_auth_at'] = time();
+		return true;
+	}
 
+	public static function handleUserDeviceSignOut()
+	{
+		$userId = (int) $_SESSION['user_id'];
+		if (!self::passwordTypedHere($userId)) {
+			return;
+		}
+		$device = (int) self::inputString('id');
+		if ($device === SessionAuth::signIn() || !SignInRepository::end($userId, $device)) {
+			echo json_encode(['success' => false, 'error' => __('panel.acct.device_gone')]);
+			return;
+		}
+		Database::logAudit('device_signed_out', 'sign-in #' . $device, $userId, (string) ($_SESSION['user_name'] ?? ''));
+		echo json_encode(['success' => true]);
+	}
+
+	public static function handleUserNotMe(): void
+	{
+		$post = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'POST';
+		$token = is_string(($post ? $_POST : $_GET)['token'] ?? null) ? ($post ? $_POST : $_GET)['token'] : '';
+		$subject = 'not-me:' . $token;
+		$refuse = static function (int $status, string $message): void {
+			http_response_code($status);
+			renderLinkPage(__('notme.title'), __('notme.bad_title'), $message, 'bad');
+		};
+		$reported = SignInRepository::reported($token);
+		if ($reported === null) {
+			$refuse(410, __('notme.expired'));
+			return;
+		}
+		if (!$post) {
+			renderLinkPage(__('notme.title'), __('notme.ask_title'), __('notme.ask_body', [
+				'device' => $reported['name'], 'when' => Clock::moment($reported['at']),
+			]), 'ask', [
+				'action' => APP_URL . '/api.php?action=user_not_me',
+				'fields' => ['token' => $token, 'nonce' => issueLinkNonce($subject)],
+				'buttons' => [['value' => 'yes', 'class' => 'btn-danger', 'icon' => 'fa-user-shield', 'label' => __('notme.yes')]],
+			]);
+			return;
+		}
+		if (!consumeLinkNonce((string) ($_POST['nonce'] ?? ''), $subject)) {
+			$refuse(403, __('emailchg.open_again'));
+			return;
+		}
+		$userId = SignInRepository::shutOut($token);
+		$reset = $userId > 0 ? Database::createRecoveryToken($userId) : null;
+		if ($reset === null) {
+			$refuse(503, __('api.db_error'));
+			return;
+		}
+		$user = Database::getUserById($userId);
+		Database::logAudit('sign_in_reported', $reported['name'] . '; every session, key and the password were withdrawn', $userId, (string) ($user['username'] ?? ''));
+		if ((int) ($_SESSION['user_id'] ?? 0) === $userId) {
+			SessionAuth::invalidate();
+		}
+		header('Location: ' . APP_URL . '/?action=reset&token=' . $reset, true, 303);
+	}
+
+	public static function handleUserRememberRevoke()
+	{
+		$userId = (int) $_SESSION['user_id'];
+		if (!self::passwordTypedHere($userId)) {
+			return;
+		}
+
+		$revoked = count(array_filter(
+			SignInRepository::active($userId, SessionAuth::signIn()),
+			static fn(array $device): bool => !$device['current']
+		));
 		$current = RememberTokenRepository::presentedCookie();
-		$revoked = RememberTokenRepository::forgetOthers($userId, $current);
+		RememberTokenRepository::forgetOthers($userId, $current);
 		if ($current === '') {
 			RememberTokenRepository::sendCookie('', 0);
 		}
-		// Deleting the device tokens only stops future sign-ins. A browser that is signed in
-		// right now — the lost laptop this button exists for — is ended by advancing the
-		// session generation; this browser is then re-established on the new one.
 		$pdo = Database::getInstance();
 		if ($pdo) {
-			UserRepository::advanceSessionVersion($pdo, $userId);
+			AccountCredentials::advanceSessionVersion($pdo, $userId);
 		}
 		self::refreshSessionAfterReauthentication($userId);
 		Database::logAudit(
 			'remember_tokens_revoked',
-			"user revoked {$revoked} persistent sign-in(s) from other devices",
+			"user signed {$revoked} other device(s) out",
 			$userId,
 			(string) ($_SESSION['user_name'] ?? '')
 		);
@@ -708,21 +620,16 @@ final class AuthController
 
 	public static function handleUserLogout()
 	{
-		header('Content-Type: application/json');
-		// Session already started at the top of api.php
 
-		// Signing out has to take the device credential with it. Destroying the session alone
-		// would leave a cookie that silently signs the browser straight back in.
 		$cookie = RememberTokenRepository::presentedCookie();
 		if ($cookie !== '') {
 			RememberTokenRepository::forget($cookie);
 			RememberTokenRepository::sendCookie('', 0);
 		}
-		// The same goes for the upload session this tab held for the account: uploads after
-		// signing out (or after the next person signs in here) must not land in it.
 		$userId = (int) ($_SESSION['user_id'] ?? 0);
 		if ($userId > 0) {
 			TokenRepository::forgetForUser(self::inputString('upload_token'), $userId);
+			SignInRepository::end($userId, SessionAuth::signIn());
 		}
 
 		$_SESSION = [];
@@ -742,22 +649,30 @@ final class AuthController
 		echo json_encode(['success' => true]);
 	}
 
+	public static function handleSession(): void
+	{
+		header('Cache-Control: no-store, private');
+		if (($_SERVER['HTTP_SEC_FETCH_SITE'] ?? 'same-origin') !== 'same-origin') {
+			http_response_code(403);
+			echo json_encode(['success' => false, 'error' => __('api.invalid_request')]);
+			return;
+		}
+		echo json_encode([
+			'success' => true,
+			'csrf' => csrfToken(),
+			'user_id' => (int) ($_SESSION['user_id'] ?? 0),
+		]);
+	}
+
 	public static function handleConfig()
 	{
-		header('Content-Type: application/json');
-
-		// Check login threshold for current address (the same key handleUserLogin counts under).
-		// -1 means "never ask", exactly as the login handler reads it.
 		$failCount = Database::getSecurityEvent(filehostThrottleKey(getClientIP()), 'login_fail');
 		$threshold = (int) Database::getSetting('recaptcha_login_attempt_threshold', 1);
 		$loginCaptchaRequired = $threshold >= 0 && $failCount >= $threshold;
 
-		// Expose only safe public settings
 		$config = [
 			'registration_enabled' => Database::getSetting('registration_enabled', '1') === '1',
 			'recaptcha_enabled' => Database::isRecaptchaEnabled(),
-			// Site key of the ACTIVE provider — the front end renders whatever this pair
-			// says, so a v2 key must never leak out while Turnstile is the selected one.
 			'captcha_provider' => CaptchaService::provider(),
 			'recaptcha_site_key' => CaptchaService::siteKey(),
 			'recaptcha_on_login' => Database::getSetting('recaptcha_on_admin', '0') === '1',
@@ -771,7 +686,6 @@ final class AuthController
 				'password_min' => InputLimits::accountPasswordMin(),
 				'password_max' => InputLimits::accountPasswordMax(),
 			],
-			// ... potentially other limits for UI hints
 		];
 
 		echo json_encode($config);
@@ -779,8 +693,10 @@ final class AuthController
 
 	public static function handleCheckUsername()
 	{
-		header('Content-Type: application/json');
-
+		if (Database::getSetting('registration_enabled', '1') !== '1') {
+			echo json_encode(['error' => __('api.reg_disabled')]);
+			return;
+		}
 		$username = trim(is_string($_GET['username'] ?? null) ? $_GET['username'] : '');
 
 		if (strlen($username) < InputLimits::usernameMin()) {
@@ -788,7 +704,7 @@ final class AuthController
 			return;
 		}
 		if (!InputLimits::validUsername($username)) {
-			echo json_encode(['available' => false, 'error' => __('api.username_format')]);
+			echo json_encode(['available' => false, 'error' => InputLimits::usernameRule()]);
 			return;
 		}
 
@@ -798,12 +714,14 @@ final class AuthController
 
 	public static function handleCheckEmail()
 	{
-		header('Content-Type: application/json');
-
+		if (Database::getSetting('registration_enabled', '1') !== '1') {
+			echo json_encode(['error' => __('api.reg_disabled')]);
+			return;
+		}
 		$email = trim(is_string($_GET['email'] ?? null) ? $_GET['email'] : '');
 
 		if (!InputLimits::validEmail($email)) {
-			echo json_encode(['available' => false, 'error' => __('api.bad_email2')]);
+			echo json_encode(['available' => false, 'error' => __('api.bad_email')]);
 			return;
 		}
 
@@ -813,8 +731,6 @@ final class AuthController
 
 	public static function handleVerifyEmail()
 	{
-		// The home page shows the outcome from a fixed code (see index.php); it used to receive
-		// a translated sentence in `?msg=` that nothing ever displayed.
 		$token = $_GET['token'] ?? '';
 		if (!is_string($token) || $token === '') {
 			header('Location: ' . APP_URL . '/index.php?msg=verify_missing');
@@ -828,8 +744,6 @@ final class AuthController
 
 	public static function handleResendVerification()
 	{
-		header('Content-Type: application/json');
-
 		if (session_status() === PHP_SESSION_NONE)
 			session_start();
 		$userId = $_SESSION['pending_activation_user_id'] ?? 0;
@@ -846,29 +760,12 @@ final class AuthController
 
 	public static function handleUserStats()
 	{
-		header('Content-Type: application/json');
-		if (!isset($_SESSION['user_id'])) {
-			echo json_encode(['success' => false, 'error' => __('api.not_logged_in2')]);
-			return;
-		}
-
 		$stats = Database::getUserStats($_SESSION['user_id']);
 		echo json_encode(['success' => true, 'stats' => $stats]);
 	}
 
 	public static function handleUserChangePassword()
 	{
-		header('Content-Type: application/json');
-		if (!isset($_SESSION['user_id'])) {
-			http_response_code(403);
-			echo json_encode(['success' => false, 'error' => __('api.not_logged_in2')]);
-			return;
-		}
-
-		if (!checkRateLimit('change_password')) {
-			echo json_encode(['success' => false, 'error' => __('api.too_many_attempts_4h')]);
-			return;
-		}
 		if (!requireAccountPasswordBudget((int) $_SESSION['user_id'])) {
 			return;
 		}
@@ -877,12 +774,10 @@ final class AuthController
 		$newPass = self::inputString('new_password');
 
 		if (strlen($currentPass) > InputLimits::PASSWORD_MAX) {
-			incrementRateLimit('change_password');
 			echo json_encode(['success' => false, 'error' => __('api.bad_current_password')]);
 			return;
 		}
 		if (!Database::verifyUserPassword($_SESSION['user_id'], $currentPass)) {
-			incrementRateLimit('change_password');
 			recordWrongAccountPassword((int) $_SESSION['user_id']);
 			echo json_encode(['success' => false, 'error' => __('api.bad_current_password')]);
 			return;
@@ -901,136 +796,132 @@ final class AuthController
 		$userId = (int) $_SESSION['user_id'];
 		$keepDevice = RememberTokenRepository::remainingLifetime(RememberTokenRepository::presentedCookie(), $userId);
 		if (Database::updateUserPassword($userId, $newPass)) {
-			// Clear rate limit on success
-			unset($_SESSION['rate_limits']['change_password_' . $userId]);
-			// The change ended every session and revoked every device token and API key. This
-			// browser is the one that just proved the old password, so — exactly like the 2FA
-			// flows — it is the one kept signed in (and still remembered, if it was); everything
-			// else has to sign in again.
 			self::refreshSessionAfterReauthentication($userId, $keepDevice);
-			// A password change the account holder did not make is the thing they most need to
-			// hear about, so this one is announced on both channels by default.
-			Notifications::send($userId, 'security.password', [
-				'data' => ['ip' => getClientIP()],
-				'link' => APP_URL . '/panel.php?tab=user',
-			]);
+			self::announcePasswordChange($userId, 'password_changed');
 			echo json_encode(['success' => true, 'message' => __('panel.acct.pw_updated')]);
 		} else {
 			echo json_encode(['success' => false, 'error' => __('api.pass_update_failed')]);
 		}
 	}
 
+	private static function announcePasswordChange(int $userId, string $auditAction): void
+	{
+		Notifications::send($userId, 'security.password', [
+			'data' => ['ip' => getClientIP()],
+			'link' => APP_URL . '/panel.php?tab=user',
+		]);
+		$user = Database::getUserById($userId);
+		Database::logAudit($auditAction, '', $userId, (string) ($user['username'] ?? ''));
+	}
+
 	public static function handleUserRequestEmailChange()
 	{
-		header('Content-Type: application/json');
-		if (!isset($_SESSION['user_id'])) {
-			http_response_code(403);
-			echo json_encode(['success' => false, 'error' => __('api.not_logged_in2')]);
-			return;
-		}
-
-		if (!checkRateLimit('change_email')) {
-			echo json_encode(['success' => false, 'error' => __('api.too_many_attempts_4h')]);
-			return;
-		}
 		if (!requireAccountPasswordBudget((int) $_SESSION['user_id'])) {
 			return;
 		}
 
-		$currentPass = self::inputString('password'); // Note: frontend sends 'password'
+		$currentPass = self::inputString('password');
 		$newEmail = self::inputString('new_email');
 
 		if (strlen($currentPass) > InputLimits::PASSWORD_MAX) {
-			incrementRateLimit('change_email');
-			echo json_encode(['success' => false, 'error' => __('api.bad_password2')]);
+			echo json_encode(['success' => false, 'error' => __('api.bad_password')]);
 			return;
 		}
 		if (!Database::verifyUserPassword($_SESSION['user_id'], $currentPass)) {
-			incrementRateLimit('change_email');
 			recordWrongAccountPassword((int) $_SESSION['user_id']);
-			echo json_encode(['success' => false, 'error' => __('api.bad_password2')]);
+			echo json_encode(['success' => false, 'error' => __('api.bad_password')]);
 			return;
 		}
 
 		if (!InputLimits::validEmail($newEmail)) {
-			echo json_encode(['success' => false, 'error' => __('api.bad_email3')]);
+			echo json_encode(['success' => false, 'error' => __('api.bad_email')]);
 			return;
 		}
 
 		$result = Database::requestEmailChange($_SESSION['user_id'], $newEmail);
 
-		if (!$result['success']) {
-			// Maybe increment limit on specific logic errors too? For now only auth errors.
-		} else {
-			unset($_SESSION['rate_limits']['change_email_' . $_SESSION['user_id']]);
-		}
-
 		echo json_encode($result);
 	}
 
-	public static function handleUserVerifyEmailChange()
+	public static function handleUserVerifyEmailChange(): void
 	{
-		$token = $_GET['token'] ?? '';
-		$result = Database::confirmEmailChange(is_string($token) ? $token : '');
+		$post = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET')) === 'POST';
+		$input = $post ? $_POST : $_GET;
+		$token = is_string($input['token'] ?? null) ? $input['token'] : '';
+		$page = static function (string $state, string $heading, string $message, ?array $form = null): void {
+			renderLinkPage(__('emailchg.title'), $heading, $message, $state, $form);
+		};
+		$failed = static function (string $reason) use ($page): void {
+			http_response_code($reason === 'db_error' ? 503 : 410);
+			$page('bad', __('emailchg.bad_title'), match ($reason) {
+				'blocked' => __('api.email_blocked'),
+				'send_failed' => __('mail.change_send_failed'),
+				'db_error' => __('api.db_error'),
+				default => __('emailchg.expired'),
+			});
+		};
 
-		if (!$result['success']) {
-			// A code, never the message itself: the panel only ever prints texts it owns, so a
-			// crafted link cannot put words of its choosing into the account tab.
-			$code = match ($result['error'] ?? '') {
-				__('mail.change_send_failed') => 'email_change_send_failed',
-				__('api.email_blocked') => 'email_blocked',
-				default => 'email_link_expired',
-			};
-			header('Location: panel.php?tab=user&err=' . $code);
-			exit;
+		$pending = EmailChange::pendingEmailChange($token);
+		if ($pending === null) {
+			$failed('expired');
+			return;
 		}
-
-		// Halfway: the address on file agreed, and a link is now waiting in the new mailbox.
-		// Nothing has moved yet, so nothing is announced yet either.
-		if (($result['stage'] ?? 'done') === 'new') {
-			header('Location: panel.php?tab=user&msg=email_change_stage_two');
-			exit;
-		}
-
-		// Confirmed from the new address, so the account holder should see it in the app
-		// too — the old address is no longer where anything arrives. Addressed to the account
-		// that changed, not to whoever happens to be signed in in the browser that opened it.
-		$ownerId = (int) ($result['user_id'] ?? 0);
-		if ($ownerId > 0) {
-			Notifications::send($ownerId, 'security.email', [
-				'subject' => (string) ($result['email'] ?? ''),
-				'link' => APP_URL . '/panel.php?tab=user',
+		$subject = 'email-change:' . $token;
+		if (!$post) {
+			$page('ask', __('emailchg.ask_' . $pending['stage'] . '_title'), __('emailchg.ask_' . $pending['stage'] . '_body', [
+				'email' => $pending['email'],
+			]), [
+				'action' => APP_URL . '/api.php?action=user_verify_email_change',
+				'fields' => ['token' => $token, 'nonce' => issueLinkNonce($subject)],
+				'buttons' => [
+					['value' => 'yes', 'class' => 'btn-primary', 'icon' => 'fa-check', 'label' => __('emailchg.yes')],
+					['value' => 'no', 'class' => '', 'icon' => 'fa-ban', 'label' => __('emailchg.no')],
+				],
 			]);
+			return;
 		}
-		// The change ended every session of the account. If this browser is signed in to that
-		// same account it stays signed in, so the confirmation lands on the account tab rather
-		// than on a sign-in form with no explanation. It is not a fresh password check, so no
-		// recent-authentication window is opened by it.
-		if ($ownerId > 0 && (int) ($_SESSION['user_id'] ?? 0) === $ownerId) {
-			$user = Database::getUserById($ownerId);
-			if ($user && (int) ($user['is_active'] ?? 0) === 1) {
-				if (session_status() === PHP_SESSION_ACTIVE && !headers_sent()) {
-					session_regenerate_id(true);
-				}
-				SessionAuth::establish($user);
-			}
+		if (!consumeLinkNonce((string) ($_POST['nonce'] ?? ''), $subject)) {
+			http_response_code(403);
+			$page('bad', __('emailchg.bad_title'), __('emailchg.open_again'));
+			return;
 		}
-		header('Location: panel.php?tab=user&msg=email_changed');
-		exit;
+		if (($_POST['answer'] ?? '') !== 'yes') {
+			EmailChange::cancelEmailChange($pending['user_id']);
+			Database::logAudit('email_change_refused', 'stage: ' . $pending['stage'], $pending['user_id']);
+			$page('ok', __('emailchg.cancelled_title'), __('emailchg.cancelled_' . $pending['stage'] . '_body'));
+			return;
+		}
+
+		$result = Database::confirmEmailChange($token);
+		if (!$result['success']) {
+			$failed((string) ($result['reason'] ?? 'expired'));
+			return;
+		}
+		if ($result['stage'] === 'new') {
+			$page('ok', __('emailchg.next_title'), __('emailchg.next_body', [
+				'email' => (string) $result['email'],
+				'minutes' => EmailChange::emailChangeMinutes(),
+			]));
+			return;
+		}
+
+		$ownerId = (int) $result['user_id'];
+		Notifications::send($ownerId, 'security.email', [
+			'subject' => (string) $result['email'],
+			'link' => APP_URL . '/panel.php?tab=user',
+			'channels' => ['app'],
+		]);
+		$user = Database::getUserById($ownerId);
+		Database::logAudit('email_changed', '', $ownerId, (string) ($user['username'] ?? ''));
+		if ((int) ($_SESSION['user_id'] ?? 0) === $ownerId && $user && (int) ($user['is_active'] ?? 0) === 1) {
+			SessionAuth::rotateId();
+			SessionAuth::establish($user);
+		}
+		$page('ok', __('emailchg.done_title'), __('emailchg.done_body', ['email' => (string) $result['email']]));
 	}
 
 	public static function handleUserDeleteAccount()
 	{
-		header('Content-Type: application/json');
-		if (!isset($_SESSION['user_id'])) {
-			http_response_code(403);
-			echo json_encode(['success' => false, 'error' => __('api.not_logged_in2')]);
-			return;
-		}
-
-		// pt 4: the owner account is not deletable, so say so before the password is even
-		// checked — and long before the files are removed (which used to happen anyway, with
-		// the deletion then failing in the repository).
 		if (Database::isRootAdmin((int) $_SESSION['user_id'])) {
 			echo json_encode(['success' => false, 'error' => __('api.root_admin_protected')]);
 			return;
@@ -1044,15 +935,16 @@ final class AuthController
 
 		if ($password === '' || !Database::verifyUserPassword((int) $_SESSION['user_id'], $password)) {
 			recordWrongAccountPassword((int) $_SESSION['user_id']);
-			echo json_encode(['success' => false, 'error' => __('api.bad_password2')]);
+			echo json_encode(['success' => false, 'error' => __('api.bad_password')]);
 			return;
 		}
 
-		// User metadata and every owned file row are removed in one transaction. Physical
-		// artifacts are queued durably and retried by the cleanup worker.
-		if (Database::deleteUser($_SESSION['user_id'])) {
-			FileManager::processDeletionQueue(100);
-			// Logout
+		$deletedId = (int) $_SESSION['user_id'];
+		$deletedName = (string) ($_SESSION['user_name'] ?? '');
+		if (Database::deleteUser($deletedId)) {
+			unset($_SESSION['user_id']);
+			Database::logAudit('account_deleted', 'user #' . $deletedId . ' deleted their own account', null, $deletedName);
+			FileDeletion::processDeletionQueue(100);
 			session_destroy();
 			echo json_encode(['success' => true]);
 		} else {
@@ -1062,7 +954,6 @@ final class AuthController
 
 	public static function handleRecoverPassword()
 	{
-		header('Content-Type: application/json');
 		$input = json_decode(file_get_contents('php://input'), true);
 		$userParam = is_array($input) && is_string($input['input'] ?? null) ? trim($input['input']) : '';
 
@@ -1079,51 +970,52 @@ final class AuthController
 		$limit = (int) Database::getSetting('recovery_attempts_limit', 5);
 		$window = (int) Database::getSetting('recovery_window_hours', 48);
 
-		// Check rate limit
 		$attempts = Database::getRecoveryAttemptsCount($ip, $window);
+		$answer = static fn(int $used): string => (string) json_encode([
+			'success' => true,
+			'message' => __('api.recovery_sent', ['minutes' => intdiv(self::RECOVERY_RESEND_SECONDS, 60)]),
+			'remaining_attempts' => max(0, $limit - $used),
+		]);
+		$same = 'recovery:' . $ip . ':' . sha1(mb_strtolower($userParam));
+		if (RateLimiter::exceeded($same, 'recovery_same')) {
+			echo $answer($attempts);
+			return;
+		}
 		if ($attempts >= $limit) {
-			echo json_encode(['success' => false, 'error' => __('api.recovery_limit'), 'remaining_attempts' => 0]);
+			echo json_encode([
+				'success' => false,
+				'error' => __('api.recovery_limit', ['hours' => RecoveryRepository::hoursUntilFree($ip, $window)]),
+				'remaining_attempts' => 0,
+			]);
 			return;
 		}
 
-		// Always log attempt
+		RateLimiter::hit($same, 'recovery_same');
 		Database::logRecoveryAttempt($ip);
-		$remaining = $limit - ($attempts + 1);
-		$sent = ['success' => true, 'message' => __('api.recovery_sent'), 'remaining_attempts' => $remaining];
+		$sent = $answer($attempts + 1);
 
-		// Find user. An unknown name gets the same answer, straight away: the one-second sleep
-		// that used to sit here made unknown accounts the SLOW ones, which is exactly the
-		// difference an enumerator times.
 		$user = Database::getUserByEmailOrUsername($userParam);
 		if (!$user) {
-			echo json_encode($sent);
+			echo $sent;
 			return;
 		}
 
-		// One live link per account, re-sent at most every few minutes. Every request used to
-		// mint a new token — invalidating the link the owner had just received — and queue
-		// another mail, so anyone could keep a victim's genuine reset link dead and their inbox
-		// full from a handful of addresses.
 		if (RecoveryRepository::issuedWithin((int) $user['id'], self::RECOVERY_RESEND_SECONDS)) {
-			echo json_encode($sent);
+			echo $sent;
 			return;
 		}
 
-		// Create token
 		$token = Database::createRecoveryToken($user['id']);
 		if (!$token) {
-			echo json_encode(['success' => false, 'error' => __('api.system_error'), 'remaining_attempts' => $remaining]);
+			error_log('No recovery link could be made for account #' . (int) $user['id']);
+			echo $sent;
 			return;
 		}
 
-		// Send email
 		$appUrl = APP_URL;
 		$resetLink = "$appUrl/?action=reset&token=$token";
-		$appName = defined('APP_NAME') ? APP_NAME : (defined('PRODUCT_NAME') ? PRODUCT_NAME : 'TryHackX Files');
-		$language = trim((string) ($user['language'] ?? ''));
-		if ($language === '') {
-			$language = (string) Database::getSetting('default_language', 'pl');
-		}
+		$appName = filehostAppName();
+		$language = trim((string) ($user['language'] ?? '')) ?: Lang::current();
 		$translate = static fn(string $key, array $params = []): string =>
 			Lang::translateFor($language, $key, $params);
 		$safeUsername = htmlspecialchars((string) $user['username'], ENT_QUOTES, 'UTF-8');
@@ -1133,8 +1025,7 @@ final class AuthController
 		$body = '<p>' . $translate('mail.hello', ['name' => $safeUsername]) . '</p>';
 		$body .= '<p>' . $translate('mail.recovery_intro') . '</p>';
 		$body .= '<p>' . $translate('mail.recovery_click') . '</p>';
-		$body .= "<p><a href='$safeResetLink' style='background:#3182ce;color:white;padding:10px 20px;text-decoration:none;border-radius:5px;'>"
-			. $translate('mail.reset_button') . '</a></p>';
+		$body .= MailService::button($resetLink, $translate('mail.reset_button'));
 		$body .= "<p style='margin-top:20px;font-size:12px;color:#888;'>"
 			. $translate('mail.button_fallback')
 			. "<br><a href='$safeResetLink' style='word-break:break-all;overflow-wrap:break-word;color:#3182ce;'>"
@@ -1142,21 +1033,14 @@ final class AuthController
 		$body .= '<p>' . $translate('mail.link_valid_minutes', ['minutes' => 15]) . '</p>';
 		$body .= '<p><small>' . $translate('mail.change_ignore') . '</small></p>';
 
-		if (Database::sendHtmlEmail(
-			$user['email'],
-			$subject,
-			$body,
-			'recovery:' . hash('sha256', $token)
-		)) {
-			echo json_encode($sent);
-		} else {
-			echo json_encode(['success' => false, 'error' => __('api.email_send_error'), 'remaining_attempts' => $remaining]);
+		if (!MailService::sendTemplate($user['email'], $subject, $body, 'recovery:' . hash('sha256', $token), $language, time() + 15 * 60)) {
+			error_log('The recovery link of account #' . (int) $user['id'] . ' could not be queued.');
 		}
+		echo $sent;
 	}
 
 	public static function handleResetPasswordSubmit()
 	{
-		header('Content-Type: application/json');
 		$input = json_decode(file_get_contents('php://input'), true);
 		$input = is_array($input) ? $input : [];
 		$token = is_string($input['token'] ?? null) ? $input['token'] : '';
@@ -1172,16 +1056,17 @@ final class AuthController
 			return;
 		}
 
-		if (Database::consumeRecoveryTokenAndResetPassword($token, $password)) {
+		$userId = Database::consumeRecoveryTokenAndResetPassword($token, $password);
+		if ($userId > 0) {
+			self::announcePasswordChange($userId, 'password_reset');
+			RateLimiter::clear(self::loginAccountBucket($userId), 'login_account');
+			RateLimiter::clear(self::loginAccountBucket($userId, filehostThrottleKey(getClientIP())), 'login_account');
 			echo json_encode(['success' => true]);
 		} else {
 			echo json_encode(['success' => false, 'error' => __('api.link_expired')]);
 		}
 	}
 
-	/**
-	 * Keep only the browser that just supplied a fresh factor after a global credential revoke.
-	 */
 	private static function refreshSessionAfterReauthentication(int $userId, int $keepDeviceSeconds = 0): void
 	{
 		$user = Database::getUserById($userId);
@@ -1189,15 +1074,10 @@ final class AuthController
 			SessionAuth::invalidate();
 			return;
 		}
-		if (session_status() === PHP_SESSION_ACTIVE && !headers_sent()) {
-			session_regenerate_id(true);
-		}
+		SessionAuth::rotateId();
 		SessionAuth::establish($user);
 		$_SESSION['recent_auth_at'] = time();
 
-		// The change revoked every device token, this browser's included. If this browser was
-		// remembered, it gets a new token for the time its old one had left, so it is not
-		// signed out the moment the browser session ends.
 		if ($keepDeviceSeconds > 0) {
 			$cookie = RememberTokenRepository::issue(
 				$userId,
@@ -1206,6 +1086,7 @@ final class AuthController
 				(string) ($_SERVER['HTTP_USER_AGENT'] ?? '')
 			);
 			if ($cookie !== '') {
+				RememberTokenRepository::link($cookie, SessionAuth::signIn());
 				RememberTokenRepository::sendCookie($cookie, $keepDeviceSeconds);
 			}
 		}

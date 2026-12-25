@@ -49,7 +49,6 @@ final class CheckoutHtmlTest extends TestCase
 		$this->assertNull(CheckoutHtml::problem('<scripture>text</scripture><formal>x</formal><linkedin-card>y</linkedin-card>'));
 	}
 
-	/** The hand-off page passes on only a real payment URL, escaped, with no inline script. */
 	public function testTheHandOffPageCarriesOnlyAnEscapedHttpsLinkAndAScriptFile(): void
 	{
 		foreach ([
@@ -78,11 +77,8 @@ final class CheckoutHtmlTest extends TestCase
 
 	public function testTheBuiltInBankTransferPresetPassesItsOwnRule(): void
 	{
-		$catalog = PaymentPlugins::all();
-		foreach ($catalog as $name => $plugin) {
-			if (isset($plugin['html_template'])) {
-				$this->assertNull(CheckoutHtml::problem((string) $plugin['html_template']), $name);
-			}
-		}
+		$block = (string) (PaymentPlugins::checkoutFor('transfer')['checkout_html'] ?? '');
+		$this->assertNotSame('', $block);
+		$this->assertNull(CheckoutHtml::problem($block));
 	}
 }

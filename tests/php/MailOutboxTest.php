@@ -1,8 +1,5 @@
 <?php
 
-/**
- * Durable e-mail outbox: immutable rendering, idempotency, leases, retry and dead-letter.
- */
 final class MailOutboxTest extends RepoTestCase
 {
 	protected function setUp(): void
@@ -50,22 +47,34 @@ final class MailOutboxTest extends RepoTestCase
 		$this->assertSame('noreply@example.test', $storedFrom);
 	}
 
-	public function testCustomHtmlBroadcastIsSanitizedBeforeItIsQueued(): void
+	public function testTheSenderNeverComesFromTheHostHeader(): void
+	{
+		$host = $_SERVER['HTTP_HOST'] ?? null;
+		$sender = (string) Database::getSetting('email_from', '');
+		Database::getInstance()->exec('DELETE FROM `' . Database::table('settings') . "` WHERE `setting_key` = 'email_from'");
+		Database::invalidateSettingsCache();
+		$_SERVER['HTTP_HOST'] = 'evil.example';
+		try {
+			MailService::send('person@example.test', 'Subject', 'Body');
+			$rows = Database::getInstance()->query('SELECT * FROM `' . Database::table('mail_outbox') . '`')->fetchAll(PDO::FETCH_ASSOC);
+			$this->assertStringNotContainsString('evil.example', (string) json_encode($rows));
+		} finally {
+			if ($host === null) {
+				unset($_SERVER['HTTP_HOST']);
+			} else {
+				$_SERVER['HTTP_HOST'] = $host;
+			}
+			Database::setSetting('email_from', $sender);
+		}
+	}
+
+	public function testAnAnnouncementInHtmlKeepsOnlySafeMarkup(): void
 	{
 		$html = '<h2 onclick="alert(1)" style="color:red">Hello</h2>'
 			. '<script>alert(2)</script><img src="https://tracker.example/pixel">'
 			. '<a href="javascript:alert(3)">bad</a>'
 			. '<a href="https://example.test/path" title="Safe">good</a>';
-		$this->assertTrue(MailService::sendHtml(
-			'user@example.test',
-			'HTML subject',
-			$html,
-			'html-broadcast-key'
-		));
-
-		$body = (string) Database::getInstance()->query(
-			"SELECT `html_body` FROM `" . Database::table('mail_outbox') . "`"
-		)->fetchColumn();
+		$body = MailService::sanitizeHtmlFragment($html);
 		$this->assertStringContainsString('<h2>Hello</h2>', $body);
 		$this->assertStringContainsString('href="https://example.test/path"', $body);
 		$this->assertStringNotContainsStringIgnoringCase('<script', $body);
@@ -111,6 +120,29 @@ final class MailOutboxTest extends RepoTestCase
 		$this->assertGreaterThan(0, (int) $row['sent_at']);
 	}
 
+	public function testASentMessageKeepsNoBodyAndIsStillNotSentTwice(): void
+	{
+		$again = static fn(): bool => MailService::send('person@example.test', 'Reset', 'a link with a token', 'reset:1');
+		$this->assertTrue($again());
+		MailService::processBatch('worker-a', 10, 120, static fn(): bool => true);
+		$this->assertTrue($again());
+		$rows = Database::getInstance()->query('SELECT * FROM `' . Database::table('mail_outbox') . '`')->fetchAll(PDO::FETCH_ASSOC);
+		$this->assertCount(1, $rows);
+		$this->assertSame(['sent', '', ''], [$rows[0]['status'], $rows[0]['html_body'], $rows[0]['headers']]);
+	}
+
+	public function testTheJournalLineOfAFailureNamesNoAddress(): void
+	{
+		$this->assertTrue(MailService::send('jan.kowalski@example.test', 'Subject', 'Body'));
+		$id = (int) Database::getInstance()->query('SELECT `id` FROM `' . Database::table('mail_outbox') . '`')->fetchColumn();
+		$result = MailService::processBatch('worker-a', 1, 120, static function (): bool {
+			throw new RuntimeException('550 5.1.1 <jan.kowalski@example.test>: Recipient address rejected');
+		});
+		$this->assertStringStartsWith('#' . $id . ': ', $result['error']);
+		$this->assertStringContainsString('<***>: Recipient address rejected', $result['error']);
+		$this->assertStringNotContainsString('@', $result['error']);
+	}
+
 	public function testFailureBacksOffThenBecomesDeadLetter(): void
 	{
 		$this->assertTrue(MailService::send(
@@ -133,13 +165,166 @@ final class MailOutboxTest extends RepoTestCase
 		$this->assertGreaterThan(time(), (int) $row['next_attempt_at']);
 		$this->assertNotSame('', (string) $row['last_error']);
 
-		$pdo->exec("UPDATE `{$table}` SET `next_attempt_at` = 0");
+		$pdo->exec("UPDATE `{$table}` SET `next_attempt_at` = 0, `created_at` = `created_at` - 7200");
+		$this->assertEqualsWithDelta(7200, MailService::stats()['oldest_pending_age'], 5);
 		$second = MailService::processBatch('worker-b', 1, 120, static fn(): bool => false);
 		$this->assertSame(1, $second['dead']);
 		$row = $pdo->query("SELECT `status`,`attempts` FROM `{$table}`")->fetch(PDO::FETCH_ASSOC);
 		$this->assertSame('dead', $row['status']);
 		$this->assertSame(2, (int) $row['attempts']);
-		$this->assertSame(1, MailService::stats()['dead']);
+		$this->assertSame(['pending' => 0, 'sending' => 0, 'sent' => 0, 'dead' => 1, 'oldest_pending_age' => 0], MailService::stats());
+	}
+
+	private static function table(): string
+	{
+		return '`' . Database::table('mail_outbox') . '`';
+	}
+
+	/** @return list<array<string, mixed>> */
+	private static function rows(): array
+	{
+		return Database::getInstance()->query('SELECT * FROM ' . self::table() . ' ORDER BY `id`')->fetchAll(PDO::FETCH_ASSOC);
+	}
+
+	private static function queue(int $count, ?int $expiresAt = null): void
+	{
+		for ($i = 1; $i <= $count; $i++) {
+			self::assertTrue(MailService::send("u{$i}@example.test", 'Subject', 'Body', "queue-{$i}", null, $expiresAt));
+		}
+	}
+
+	public function testABrokenServerIsWaitedOutForTwoDays(): void
+	{
+		self::queue(1);
+		$pdo = Database::getInstance();
+		$waited = 0;
+		for ($attempt = 1; $attempt <= 100; $attempt++) {
+			$result = MailService::processBatch('worker-a', 1, 120, static fn(): bool => false);
+			$row = self::rows()[0];
+			if ($result['dead'] === 1) {
+				break;
+			}
+			$this->assertSame(['pending', $attempt], [$row['status'], (int) $row['attempts']]);
+			$delay = (int) $row['next_attempt_at'] - (int) $row['updated_at'];
+			$this->assertLessThanOrEqual(4 * 3600, $delay);
+			$waited += $delay;
+			$pdo->exec('UPDATE ' . self::table() . ' SET `next_attempt_at` = 0');
+		}
+		$this->assertGreaterThan(8, $attempt);
+		$this->assertGreaterThanOrEqual(48 * 3600, $waited);
+		$this->assertLessThan(53 * 3600, $waited);
+		$this->assertSame([8, 21], [MailService::attemptsWithin(1), MailService::attemptsWithin(48)]);
+	}
+
+	public function testALinkThatHasExpiredIsNotSent(): void
+	{
+		self::queue(1, time() - 1);
+		$this->assertTrue(MailService::send('later@example.test', 'Subject', 'Body', 'later', null, time() + 600));
+		$seen = [];
+		MailService::processBatch('worker-a', 10, 120, static function (array $row) use (&$seen): bool {
+			$seen[] = $row['to_email'];
+			return true;
+		});
+		$this->assertSame(['later@example.test'], $seen);
+		$this->assertSame(['expired', '', 0], [self::rows()[0]['status'], self::rows()[0]['html_body'], (int) self::rows()[0]['attempts']]);
+	}
+
+	public function testWhatWasGivenUpOnGoesOutOnceAfterItIsSentAgain(): void
+	{
+		self::queue(2);
+		$this->assertTrue(MailService::send('reset@example.test', 'Subject', 'a link', 'reset', null, time() + 600));
+		$pdo = Database::getInstance();
+		$pdo->exec('UPDATE ' . self::table() . " SET `max_attempts` = 1");
+		$this->assertSame(3, MailService::processBatch('worker-a', 10, 120, static fn(): bool => false)['dead']);
+		$this->assertSame(3, MailService::overview()['dead']);
+		$pdo->exec('UPDATE ' . self::table() . " SET `expires_at` = 1 WHERE `expires_at` IS NOT NULL");
+
+		$this->assertSame(2, MailService::requeueDead());
+		$this->assertSame(0, MailService::requeueDead());
+		$seen = [];
+		for ($i = 0; $i < 2; $i++) {
+			MailService::processBatch('worker-b', 10, 120, static function (array $row) use (&$seen): bool {
+				$seen[] = $row['to_email'];
+				return true;
+			});
+		}
+		$this->assertSame(['u1@example.test', 'u2@example.test'], $seen);
+		$this->assertSame(['sent', 'sent', 'expired'], array_column(self::rows(), 'status'));
+		$this->assertSame(0, MailService::overview()['dead']);
+	}
+
+	public function testAnotherWorkerTakesOverTheRestAndNobodyGetsItTwice(): void
+	{
+		self::queue(3);
+		$seen = [];
+		$note = static function (string $worker) use (&$seen): callable {
+			return static function (array $row) use ($worker, &$seen): bool {
+				$seen[] = $worker . ':' . $row['to_email'];
+				return true;
+			};
+		};
+		MailService::processBatch('worker-a', 10, 120, static function (array $row) use ($note): bool {
+			$note('a')($row);
+			Database::getInstance()->prepare('UPDATE ' . self::table() . ' SET `lease_until` = 1 WHERE `id` <> ?')->execute([$row['id']]);
+			MailService::processBatch('worker-b', 10, 120, $note('b'));
+			return true;
+		});
+		$this->assertSame(['a:u1@example.test', 'b:u2@example.test', 'b:u3@example.test'], $seen);
+		$this->assertSame(['sent', 'sent', 'sent'], array_column(self::rows(), 'status'));
+		$this->assertSame(['1', '1', '1'], array_map('strval', array_column(self::rows(), 'attempts')));
+	}
+
+	public function testAMessageThatKillsTheWorkerIsGivenUpOnAndTheNextOneGoes(): void
+	{
+		self::queue(2);
+		Database::getInstance()->exec(
+			'UPDATE ' . self::table() . " SET `status` = 'sending', `lease_owner` = 'gone', `lease_until` = 1, `attempts` = `max_attempts` WHERE `to_email` = 'u1@example.test'"
+		);
+		$result = MailService::processBatch('worker-a', 1, 120, static fn(): bool => true);
+		$this->assertSame([1, 1], [$result['dead'], $result['sent']]);
+		$this->assertSame(['dead', 'sent'], array_column(self::rows(), 'status'));
+		$this->assertStringContainsString('died', self::rows()[0]['last_error']);
+	}
+
+	public function testAStopLetsTheMessageOnItsWayFinishAndGivesTheRestBack(): void
+	{
+		self::queue(3);
+		$result = MailService::processBatch('worker-a', 10, 120, static fn(): bool => true, static fn(): bool => false);
+		$this->assertSame(1, $result['sent']);
+		foreach ([['sent', 1], ['pending', 0], ['pending', 0]] as $i => $expected) {
+			$row = self::rows()[$i];
+			$this->assertSame([...$expected, null], [$row['status'], (int) $row['attempts'], $row['lease_owner']]);
+		}
+		$this->assertSame(2, MailService::processBatch('worker-b', 10, 120, static fn(): bool => true)['sent']);
+	}
+
+	public function testALongSubjectIsCutIntoWordsEveryProgramReads(): void
+	{
+		$subjects = [str_repeat('漢', 180), 'Zażółć gęślą jaźń, ' . str_repeat('ósemka ', 20) . 'koniec', 'Short'];
+		foreach ($subjects as $i => $subject) {
+			$this->assertTrue(MailService::send('reader@example.test', $subject, 'Body', 'subject-' . $i));
+			$header = (string) self::rows()[$i]['subject_header'];
+			foreach (explode("\r\n ", $header) as $word) {
+				$this->assertMatchesRegularExpression('/\A=\?UTF-8\?B\?[A-Za-z0-9+\/=]+\?=\z/', $word);
+				$this->assertLessThanOrEqual(75, strlen($word));
+			}
+			$this->assertSame($subject, iconv_mime_decode($header, 0, 'UTF-8'));
+		}
+	}
+
+	public function testOldMessagesGoAndWaitingOnesStay(): void
+	{
+		self::queue(6);
+		$old = time() - 31 * 86400;
+		foreach (['sent', 'dead', 'expired', 'pending', 'sent', 'dead'] as $i => $status) {
+			$at = $i < 4 ? $old : time();
+			Database::getInstance()->prepare('UPDATE ' . self::table() . ' SET `status` = ?, `sent_at` = ?, `created_at` = ?, `updated_at` = ? WHERE `to_email` = ?')
+				->execute([$status, $status === 'sent' ? $at : null, $at, $at, 'u' . ($i + 1) . '@example.test']);
+		}
+		$this->assertSame(3, MailService::prune());
+		$this->assertSame(['u4@example.test', 'u5@example.test', 'u6@example.test'], array_column(self::rows(), 'to_email'));
+		$overview = MailService::overview();
+		$this->assertSame([1, $old, 1, 1], [$overview['waiting'], $overview['oldest'], $overview['sent_today'], $overview['dead']]);
 	}
 
 	public function testOnlyExpiredLeaseCanBeRecovered(): void

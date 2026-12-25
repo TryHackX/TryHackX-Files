@@ -1,15 +1,8 @@
 (function () {
 	'use strict';
 
-	const bootstrap = document.getElementById('panelBootstrap');
-	let PANEL = {};
-	try {
-		PANEL = JSON.parse(bootstrap?.dataset.config || '{}');
-	} catch {
-		PANEL = {};
-	}
 	const t = (key, params) => window.t(key, params);
-	const formatSize = window.FHUtil.formatSize;
+	const { esc, jsArg, formatSize, formatDate } = window.FHUtil;
 	const showModal = (id) => window.showModal(id);
 	const closeModal = (id) => window.closeModal(id);
 	const showConfirm = (...args) => window.showConfirm(...args);
@@ -17,40 +10,16 @@
 	const reloadFiles = () => window.FHPanelCore.reloadFiles();
 
 	let pendingPasswordAction = null;
-	/* ------------------------------------------------------------------ *
-	 * Settings tab helpers
-	 * ------------------------------------------------------------------ */
 	function toggleEmailFields() {
 		const method = document.getElementById('emailMethod')?.value;
-		const smtpFields = document.getElementById('smtpFields');
-		const phpMailGuard = document.getElementById('phpMailGuardField');
-		const prefixGroup = document.getElementById('emailFromPrefixGroup');
-		const fullInput = document.getElementById('emailFromFull');
-		if (smtpFields) smtpFields.style.display = method === 'smtp' ? 'block' : 'none';
-		// The safeguard only decides what mail() does; it is meaningless for the other two.
-		if (phpMailGuard) phpMailGuard.style.display = method === 'php' ? 'block' : 'none';
-		if (prefixGroup && fullInput) {
-			// php and local both post through this host, so the sender is offered as a
-			// prefix on the site's own domain; only an external relay takes a full address.
-			if (method !== 'smtp') {
-				prefixGroup.style.display = 'flex';
-				fullInput.style.display = 'none';
-				syncEmailFromPrefix();
-			} else {
-				prefixGroup.style.display = 'none';
-				fullInput.style.display = 'block';
-				syncEmailFromFull();
-			}
-		}
-	}
-
-	function syncEmailFromPrefix() {
-		const prefix = document.getElementById('emailFromPrefix').value.trim();
-		document.getElementById('emailFromReal').value = prefix ? (prefix + '@' + PANEL.host) : '';
-	}
-
-	function syncEmailFromFull() {
-		document.getElementById('emailFromReal').value = document.getElementById('emailFromFull').value.trim();
+		const show = (id, on) => {
+			const block = document.getElementById(id);
+			if (block) block.style.display = on ? 'block' : 'none';
+		};
+		show('smtpFields', method === 'smtp');
+		show('phpMailGuardField', method === 'php');
+		const plain = document.getElementById('smtpPlainNote');
+		if (plain) plain.hidden = document.getElementById('smtpEncryption').value !== '' || document.getElementById('smtpUser').value.trim() === '';
 	}
 
 	function toggleRecaptchaFields() {
@@ -59,13 +28,7 @@
 		if (fields) fields.style.display = enabled ? 'block' : 'none';
 	}
 
-	/*
-	 * Show the key pair of the selected captcha provider and hide the rest.
-	 *
-	 * Every provider's inputs stay in the DOM — hidden fields still post, which is exactly
-	 * what keeps the other providers' site keys from being wiped on save. The secret inputs
-	 * are always blank, and a blank secret means "keep the stored one".
-	 */
+	// Hidden fields are sent as well: they keep the keys of the other providers.
 	function toggleCaptchaProviderFields() {
 		const selected = document.getElementById('captchaProvider')?.value;
 		if (!selected) return;
@@ -73,6 +36,87 @@
 			block.style.display = block.dataset.captchaProvider === selected ? 'block' : 'none';
 		});
 	}
+
+	const unsaved = new Set();
+
+	function mark(section, changed) {
+		if (changed) unsaved.add(section); else unsaved.delete(section);
+		section.querySelectorAll('[data-unsaved]').forEach(note => { note.hidden = !changed; });
+	}
+
+	function markSaved(id) {
+		const section = document.getElementById(id);
+		if (section) mark(section, false);
+	}
+
+	const field = (form, name) => form.querySelector(`[name="${name}"]`);
+
+	function watchForms() {
+		const sections = [...document.querySelectorAll('[data-settings-form]')];
+		['premiumSettings', 'adsSettings'].forEach(id => {
+			const section = document.getElementById(id);
+			if (section) sections.push(section);
+		});
+		sections.forEach(section => {
+			['input', 'change'].forEach(type => section.addEventListener(type, () => mark(section, true)));
+		});
+		document.querySelectorAll('[data-settings-form]').forEach(form => {
+			form.noValidate = true;
+			form.addEventListener('submit', sendForm);
+		});
+		window.addEventListener('beforeunload', event => {
+			if (!unsaved.size) return;
+			event.preventDefault();
+			event.returnValue = '';
+		});
+	}
+
+	const ask = question => new Promise(resolve => {
+		showConfirm(question.title, question.text, () => resolve(true), { confirmLabel: question.button });
+	});
+
+	function zeroQuestion(form) {
+		const risky = { panel_reauth_minutes: 'panel.set.zero_gate', storage_grace_days: 'panel.set.zero_grace' };
+		const name = Object.keys(risky).find(key => {
+			const input = field(form, key);
+			return input && input.value.trim() !== '' && Number(input.value) === 0 && Number(input.defaultValue) !== 0;
+		});
+		return name ? { title: t('panel.set.zero_title'), text: t(risky[name]), button: t('panel.set.save') } : null;
+	}
+
+	async function removalQuestion(form) {
+		if (field(form, 'setting_group')?.value !== 'storage') return null;
+		try {
+			return (await FHApi.post('admin_storage_impact', Object.fromEntries(new FormData(form)))).confirm || null;
+		} catch {
+			return null;
+		}
+	}
+
+	async function sendForm(event) {
+		event.preventDefault();
+		const form = event.target;
+		const wrong = [...form.elements].find(input => input.offsetParent !== null && !input.checkValidity());
+		if (wrong) {
+			wrong.reportValidity();
+			return;
+		}
+		if (!await window.FHReauth.ensure(field(form, 'action')?.value !== 'save_notification_timing')) return;
+		const removal = await removalQuestion(form);
+		const question = removal || zeroQuestion(form);
+		if (question && !await ask(question)) return;
+		if (removal) {
+			const confirmed = document.createElement('input');
+			confirmed.type = 'hidden';
+			confirmed.name = 'impact_confirmed';
+			confirmed.value = '1';
+			form.append(confirmed);
+		}
+		mark(form, false);
+		form.submit();
+	}
+
+	watchForms();
 
 	function confirmCleanup() {
 		showModal('cleanupModal');
@@ -120,32 +164,8 @@
 		}
 	}
 
-	/* ------------------------------------------------------------------ *
-	 * User tab (self-service: password / email / danger zone)
-	 * ------------------------------------------------------------------ */
 	function initPanelValidation() {
-		const passInput = document.getElementById('panelNewPass');
-		const confirmInput = document.getElementById('panelNewPassConfirm');
-
-		if (passInput) {
-			passInput.addEventListener('input', function () {
-				const val = this.value;
-				const bar = document.getElementById('panelPwdBar');
-				let score = 0;
-				const checks = [['panelReqLen', val.length >= (Number(passInput.minLength) || 8)], ['panelReqUpper', /[A-Z]/.test(val)], ['panelReqDigit', /\d/.test(val)], ['panelReqSpec', /[^a-zA-Z0-9]/.test(val)]];
-				checks.forEach(([id, ok]) => {
-					const el = document.getElementById(id);
-					if (el) el.classList.toggle('valid', ok);
-					if (ok) score++;
-				});
-				if (bar) {
-					bar.style.width = (score / 4) * 100 + '%';
-					bar.style.backgroundColor = score <= 1 ? 'var(--danger)' : score === 2 ? 'var(--warning)' : 'var(--success)';
-				}
-				checkPanelPassMatch();
-			});
-		}
-		if (confirmInput) confirmInput.addEventListener('input', checkPanelPassMatch);
+		window.FHUi.passwordMeter('panel', 'panelNewPass', 'panelNewPassConfirm');
 
 		const emailInput = document.getElementById('panelNewEmail');
 		const confirmEmailInput = document.getElementById('panelConfirmEmail');
@@ -165,65 +185,32 @@
 		}
 	}
 
-	function checkPanelPassMatch() {
-		const p1 = document.getElementById('panelNewPass').value;
-		const p2 = document.getElementById('panelNewPassConfirm').value;
-		const status = document.getElementById('panelPassMatchStatus');
-		const confirmInput = document.getElementById('panelNewPassConfirm');
-		if (!p2) { if (status) status.className = 'field-status'; confirmInput.classList.remove('error', 'success'); return; }
-		const ok = p1 === p2;
-		if (status) {
-			status.textContent = ok ? t('pwd.match_ok') : t('pwd.match_bad');
-			status.className = 'field-status show ' + (ok ? 'status-ok' : 'status-bad');
-		}
-		confirmInput.classList.toggle('success', ok);
-		confirmInput.classList.toggle('error', !ok);
-	}
-
-	/**
-	 * List the devices that can sign this account back in without a password.
-	 *
-	 * A persistent sign-in is a credential the owner never sees, so the only way it can be
-	 * managed is if it is shown. Nothing secret is rendered here — the series and the secret
-	 * stay on the server and in the cookie.
-	 */
 	function loadRememberDevices() {
 		const host = document.getElementById('rememberDevices');
 		if (!host) return;
 		FHApi.get('user_remember_devices').then(data => {
-			if (!data.success) {
-				host.innerHTML = '';
-				return;
-			}
-			if (!data.devices.length) {
-				host.innerHTML = '<p style="color: var(--text-secondary);">'
-					+ escapeText(host.dataset.empty || '') + '</p>';
-				return;
-			}
-			host.innerHTML = data.devices.map(device => {
-				const used = device.last_used_at
-					? new Date(device.last_used_at * 1000).toLocaleString()
-					: new Date(device.created_at * 1000).toLocaleString();
-				const until = new Date(device.expires_at * 1000).toLocaleString();
-				// The browser reading this page is labelled, never hidden: a list that omits
-				// the device in your hand reads as "nothing is remembered".
-				const badge = device.current
-					? ' <span class="remember-current">' + escapeText(t('panel.acct.devices_this')) + '</span>'
-					: '';
-				return '<div class="remember-device' + (device.current ? ' is-current' : '') + '">'
-					+ '<strong>' + escapeText(device.user_agent || '?') + badge + '</strong>'
-					+ '<small>' + escapeText(device.last_ip || '?') + ' · '
-					+ escapeText(used) + ' → ' + escapeText(until) + '</small>'
-					+ '</div>';
-			}).join('');
-		}).catch(() => { host.innerHTML = ''; });
+			if (!data.success) throw new Error(data.error);
+			host.innerHTML = data.devices.map(device => `<div class="remember-device${device.current ? ' is-current' : ''}">
+				<div>
+					<strong title="${esc(device.agent)}">${esc(device.name)}${device.current ? ` <span class="remember-current">${esc(t('panel.acct.devices_this'))}</span>` : ''}</strong>
+					<small>${esc(device.ip || '?')} · ${esc(t('panel.acct.device_seen', { when: formatDate(device.seen) }))}${device.until
+						? ` · ${esc(t('panel.acct.device_until', { when: formatDate(device.until) }))}` : ''}</small>
+				</div>
+				${device.current ? '' : `<button type="button" class="btn btn-sm" data-fh-click="signDeviceOut(${device.id}, ${jsArg(device.name)}, this)"><i class="fa-solid fa-right-from-bracket"></i> ${esc(t('panel.acct.device_out'))}</button>`}
+			</div>`).join('');
+		}).catch(() => {
+			host.textContent = t('common.connection_error');
+		});
 	}
 
-	/** Escape before injecting a browser-supplied string into markup. */
-	function escapeText(value) {
-		const node = document.createElement('span');
-		node.textContent = String(value ?? '');
-		return node.innerHTML;
+	function signDeviceOut(id, name, btn) {
+		promptForPassword(t('panel.acct.device_out'), t('panel.acct.device_out_msg', { name }), (pass) => {
+			FHApi.post('user_device_sign_out', { id: String(id), password: pass }).then(data => {
+				if (data.success) showNotification(t('panel.acct.device_outed', { name }), 'success');
+				else showNotification(data.error || t('api.invalid_request'), 'error', btn);
+				loadRememberDevices();
+			}).catch(error => showNotification(error.message, 'error', btn));
+		});
 	}
 
 	function revokeRememberDevices(btn) {
@@ -232,8 +219,6 @@
 				if (data.success) {
 					showNotification(t('panel.acct.devices_revoked', { n: data.revoked }), 'success', btn);
 					loadRememberDevices();
-					// Signing the other devices out does not sign this one out, so nothing
-					// here needs to reload the page.
 				} else {
 					showNotification(data.error || t('api.invalid_request'), 'error', btn);
 				}
@@ -250,7 +235,7 @@
 				document.getElementById('uStatStorage').textContent = formatSize(data.stats.total_size);
 				document.getElementById('uStatDownloads').textContent = data.stats.total_downloads;
 			}
-		}).catch(() => { /* offline: the counters keep their placeholders */ });
+		}).catch(() => { });
 	}
 
 	function promptForPassword(title, message, callback) {
@@ -296,7 +281,7 @@
 		promptForPassword(t('panel.acct.email_confirm_title'), t('panel.acct.email_confirm_msg'), (currentPass) => {
 			FHApi.post('user_request_email_change', { new_email: newEmail, password: currentPass }).then(data => {
 				if (data.success) {
-					showNotification(t('panel.acct.email_link_sent'), 'success', submitBtn);
+					showNotification(data.message, 'success', submitBtn);
 					form.reset();
 					setTimeout(() => location.reload(), 2200);
 				} else {
@@ -307,17 +292,16 @@
 	}
 
 	function confirmDeleteAllFiles(btn) {
-		promptForPassword(t('panel.acct.del_files_title'), t('panel.acct.del_files_msg'), (pass) => {
+		promptForPassword(t('panel.acct.del_files_title'), t('panel.acct.del_files_msg', { fate: window.FHPanelLists.fate() }), (pass) => {
 			FHApi.post('user_delete_files', { password: pass })
 				.then(data => {
 					if (data.success) {
-						showNotification(t('panel.acct.del_files_ok', { n: data.deleted }), 'success', btn);
-						setTimeout(() => location.reload(), 1800);
+						showNotification(data.deleted ? t('panel.acct.del_files_ok', { n: data.deleted }) : t('panel.acct.del_files_none'), data.deleted ? 'success' : 'info', btn);
+						if (data.deleted) setTimeout(() => location.reload(), 1800);
 					} else {
 						showNotification(data.error || t('panel.acct.del_files_failed'), 'error', btn);
 					}
 				})
-				// A dropped connection used to end here without a word.
 				.catch(() => showNotification(t('common.connection_error'), 'error', btn));
 		});
 	}
@@ -337,9 +321,8 @@
 		});
 	}
 
-
 	window.FHPanelSettings = Object.freeze({
-		toggleEmailFields, syncEmailFromPrefix, syncEmailFromFull, revokeRememberDevices,
+		toggleEmailFields, markSaved, revokeRememberDevices, signDeviceOut,
 		toggleRecaptchaFields, toggleCaptchaProviderFields, confirmCleanup, previewCleanup,
 		initPanelValidation, loadUserStats, submitPasswordConfirm,
 		changeUserPassword, changeUserEmail,

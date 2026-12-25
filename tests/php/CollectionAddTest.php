@@ -1,12 +1,5 @@
 <?php
 
-/**
- * Filing a file into an existing collection (pt 5) and the permissions around it (pt 4).
- *
- * The interesting cases are all about what must *not* happen: no duplicate members, no
- * collecting a file into a collection that is not yours, and no permission surviving without
- * the one it depends on.
- */
 final class CollectionAddTest extends RepoTestCase
 {
     private int $userId = 0;
@@ -24,15 +17,6 @@ final class CollectionAddTest extends RepoTestCase
         $this->insertCollection($this->collectionId, 'Test', $this->userId);
     }
 
-    private function makeUser(): int
-    {
-        $name = 'colluser' . bin2hex(random_bytes(4));
-        Database::registerUser($name, $name . '@example.com', 'Str0ng!pass');
-        return (int) Database::loginUser($name, 'Str0ng!pass')['user']['id'];
-    }
-
-    /* ---------------- membership ---------------- */
-
     public function testAddingTheSameFileTwiceLeavesOneMember(): void
     {
         $this->insertFile('addf1', $this->userId);
@@ -41,6 +25,37 @@ final class CollectionAddTest extends RepoTestCase
         $this->assertSame(0, Database::addFilesToCollection($this->collectionId, ['addf1'], $this->userId),
             'a second add reports nothing added');
         $this->assertSame(1, $this->memberCount(), 'and really does not add a second row');
+    }
+
+    public function testANewOrderNamesExactlyTheMembers(): void
+    {
+        foreach (['ordera', 'orderb', 'orderc'] as $id) {
+            $this->insertFile($id, $this->userId);
+        }
+        Database::addFilesToCollection($this->collectionId, ['ordera', 'orderb', 'orderc'], $this->userId);
+        $order = fn(): array => array_column(Database::getCollection($this->collectionId)['files'], 'id');
+        $reorder = fn(array $ids, ?int $owner): bool => CollectionRepository::reorder($this->collectionId, $ids, $owner);
+
+        $this->assertTrue($reorder(['orderc', 'ordera', 'orderb'], $this->userId));
+        $this->assertSame(['orderc', 'ordera', 'orderb'], $order());
+        foreach ([['ordera', 'orderb'], ['ordera', 'orderb', 'orderc', 'stranger'], ['ordera', 'orderb', 'stranger'], []] as $ids) {
+            $this->assertFalse($reorder($ids, $this->userId), implode(',', $ids));
+        }
+        $this->assertFalse($reorder(['ordera', 'orderb', 'orderc'], $this->userId + 1), 'somebody else');
+        $this->assertSame(['orderc', 'ordera', 'orderb'], $order());
+    }
+
+    public function testARefusalOfTheDatabaseIsNotAMember(): void
+    {
+        $this->insertFile('addf9', $this->userId);
+        $links = Database::table('collection_files');
+        Database::getInstance()->exec("ALTER TABLE `{$links}` RENAME COLUMN `position` TO `position_away`");
+        try {
+            $this->assertSame(CollectionRepository::FAILED, Database::addFilesToCollection($this->collectionId, ['addf9'], $this->userId));
+        } finally {
+            Database::getInstance()->exec("ALTER TABLE `{$links}` RENAME COLUMN `position_away` TO `position`");
+        }
+        $this->assertSame(0, $this->memberCount());
     }
 
     public function testAFullCollectionTakesNoMoreMembers(): void
@@ -70,7 +85,6 @@ final class CollectionAddTest extends RepoTestCase
             'scoped to the owner, so another account\'s file is not collected');
         $this->assertSame(0, $this->memberCount());
 
-        // ownerId null is the "may collect what I do not own" path, which `files.coll_add` gates.
         $this->assertSame(1, Database::addFilesToCollection($this->collectionId, ['addf2'], null));
         $this->assertSame(1, $this->memberCount());
     }
@@ -143,8 +157,6 @@ final class CollectionAddTest extends RepoTestCase
         $this->assertSame(['atomic-b', 'atomic-a'], array_column($collection['files'], 'id'));
     }
 
-    /* ---------------- permissions ---------------- */
-
     public function testOwnCollectionPermissionsNeedTheirMaster(): void
     {
         $this->assertSame([], Permissions::normalize(['myfiles.coll_add']),
@@ -170,7 +182,6 @@ final class CollectionAddTest extends RepoTestCase
             Permissions::normalize(['files.view_all', 'files.coll_add']));
     }
 
-    /** The two "add to collection" permissions are genuinely independent of one another. */
     public function testOwnAndForeignAddAreSeparate(): void
     {
         $own = Permissions::normalize(['myfiles.collections', 'myfiles.coll_add']);

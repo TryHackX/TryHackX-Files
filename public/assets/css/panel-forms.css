@@ -1,4 +1,3 @@
-/* Settings */
 .settings-section {
     background: var(--bg-card);
     border: 1px solid var(--border);
@@ -7,7 +6,7 @@
     margin-bottom: 20px;
 }
 
-.settings-section h3 {
+.settings-section h2 {
     font-size: 1rem;
     margin-bottom: 20px;
     padding-bottom: 12px;
@@ -17,25 +16,6 @@
     gap: 10px;
 }
 
-/* Overview cards on Settings → System reuse .stat inside a .settings-section. The section's
-   own `h3` rule has the same specificity but comes later, so it was winning and rendering the
-   figures small, underlined and left-aligned. Restore the stat look inside sections. */
-.settings-section .stat h3 {
-    font-size: 1.8rem;
-    color: var(--accent);
-    display: block;
-    text-align: center;
-    border-bottom: 0;
-    padding-bottom: 0;
-    margin-bottom: 0;
-}
-
-.settings-section .stat p {
-    text-align: center;
-}
-
-/* Settings → System facts. A long uploads path cannot break at a space, so it widened the
-   page on a phone (492px at 360); here it breaks anywhere instead. */
 .sysinfo-box {
     background: var(--bg-secondary);
     padding: 16px;
@@ -55,10 +35,6 @@
     gap: 16px;
 }
 
-/* `.form-check` wraps a checkbox + its text. It is `display:flex` so the two align on one
-   row — but when the label also sits inside a `.form-group`, the lower-specificity `.form-check`
-   (0,1,0) lost to `.form-group label { display:block }` (0,1,1), stacking the checkbox above
-   the text. The second selector below (0,2,1) wins so the row aligns everywhere. */
 .form-check,
 .form-group label.form-check {
     display: flex;
@@ -67,8 +43,13 @@
     cursor: pointer;
 }
 
-.form-check input[type="checkbox"] {
-    /* Theme the native control instead of the browser's white default (A1.3 / #8). */
+.form-check span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.form-check input[type="checkbox"],
+.form-check input[type="radio"] {
     accent-color: var(--accent);
     width: 16px;
     height: 16px;
@@ -76,7 +57,6 @@
     cursor: pointer;
 }
 
-/* Filters */
 .filters {
     display: flex;
     gap: 12px;
@@ -102,9 +82,13 @@
     border-color: var(--accent);
 }
 
-/* Utility field class used by selects outside .form-group (e.g. the filter bars in
-   Tracking). Without it they fell back to the browser's default white control.
-   Selects inside .form-group keep their own rule, which is more specific. */
+@media (max-width: 600px) {
+    .filters {
+        gap: 8px;
+        justify-content: flex-start;
+    }
+}
+
 .input {
     padding: 10px 14px;
     border: 1px solid var(--border);
@@ -119,9 +103,6 @@
     border-color: var(--accent);
 }
 
-/* Moderation → Tracking: threshold, unit, hours and the button. The two number fields are
-   `.search` (200px minimum) and the row could not wrap: 608px on a 360px phone, which made
-   the whole page pan sideways. Now they share the row and wrap as a group. */
 .track-filter {
     display: flex;
     flex-wrap: wrap;
@@ -135,143 +116,38 @@
     max-width: 180px;
 }
 
-/* Modal */
-.modal-bg {
-    position: fixed;
-    inset: 0;
-    background: rgba(0, 0, 0, 0.72);
-    backdrop-filter: blur(12px) saturate(120%);
-    -webkit-backdrop-filter: blur(12px) saturate(120%);
-    display: none;
-    /* Raised toward the top on desktop (LinkedIn pattern); centered on mobile below. */
-    align-items: flex-start;
-    justify-content: center;
-    overflow-y: auto;
-    padding: 6vh 16px 24px;
-    z-index: 1000;
-    opacity: 0;
-    transition: opacity 0.22s ease;
+.track-filter label { color: var(--text-secondary); font-size: 0.9rem; }
+
+.field-help { margin: 10px 0 0; color: var(--text-muted); font-size: 0.85rem; }
+.text-muted { margin: 12px 0; color: var(--text-muted); font-size: 0.87rem; }
+.stats + .field-help,
+.filters + .field-help { margin: 0 0 14px; }
+.field-help + .table-wrap { margin-top: 14px; }
+.field-help + :is(.form-group, .form-row) { margin-top: 18px; }
+
+.settings-section p {
+	overflow-wrap: anywhere;
 }
 
-.modal-bg.show {
+.field-row {
     display: flex;
-    opacity: 1;
+    gap: 8px;
 }
 
-/* Keep panel modals vertically centered on phones (raised only on desktop). */
-@media (max-width: 600px) {
-    .modal-bg,
-    .auth-modal {
-        align-items: center;
-        padding: 16px;
-    }
+.field-row > input {
+    flex: 1;
+    min-width: 0;
 }
 
-.modal-bg.show .modal {
-    animation: modalPop 0.28s cubic-bezier(0.2, 0.7, 0.3, 1) both;
+.field-row > select {
+    width: auto;
+    flex: 0 0 auto;
 }
 
-@keyframes modalPop {
-    from { opacity: 0; transform: translateY(14px) scale(0.97); }
-    to { opacity: 1; transform: none; }
+.field-row > .mono {
+    font-family: ui-monospace, Consolas, monospace;
 }
 
-.modal {
-    background: var(--bg-card);
-    border: 1px solid var(--border);
-    border-radius: 16px;
-    padding: 0;
-    max-width: 480px;
-    width: 90%;
-    max-height: 90vh;
-    overflow-y: auto;
-    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.5);
-    animation: modalSlideIn 0.3s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-/* Wider modal for tables/forms with several fields (e.g. group management). */
-.modal.modal-lg {
-    max-width: 720px;
-}
-
-/* Compact modal for a single-question prompt (a password before a download). */
-.modal.modal-sm {
-    max-width: 420px;
-}
-
-/* Medium modal for forms with a dropzone or wide option rows (the ad forms): at 480px the
-   uploaded-banner thumbnail plus its "recrop"/"remove" buttons overflowed the dashed border. */
-.modal.modal-md {
-    max-width: 620px;
-}
-
-/* Documentation viewer: prose needs more room than a form — at 720px the shipped tables and
-   code blocks in STORAGE.md wrapped awkwardly. Capped by the viewport so it still fits. */
-.modal.modal-doc {
-    max-width: min(1000px, 92vw);
-}
-
-@keyframes modalSlideIn {
-    from {
-        opacity: 0;
-        transform: scale(0.95) translateY(10px);
-    }
-
-    to {
-        opacity: 1;
-        transform: scale(1) translateY(0);
-    }
-}
-
-.modal-header {
-    padding: 20px 24px;
-    border-bottom: 1px solid var(--border);
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-}
-
-.modal h3 {
-    margin: 0;
-    font-size: 1.1rem;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-}
-
-.modal-body {
-    padding: 24px;
-}
-
-.modal p {
-    color: var(--text-secondary);
-    margin-bottom: 20px;
-    font-size: 0.95rem;
-    line-height: 1.5;
-}
-
-.modal-btns {
-    display: flex;
-    gap: 12px;
-    justify-content: center;
-    margin-top: 24px;
-    flex-wrap: wrap;
-}
-
-/* The filter dialogs are a long scroll of sections, so their buttons get a little more air
-   and a rule of their own — the row is a different kind of thing from the criteria above it,
-   and at 24px it read as one more section (pt 4). */
-.modal-body > .flt-section + .modal-btns,
-#filtersModal .modal-btns,
-#myFiltersModal .modal-btns {
-    margin-top: 22px;
-    padding-top: 20px;
-    border-top: 1px solid var(--border);
-}
-
-/* Created-collection result (pkt 1). Class names, spacing and order are deliberately the same
-   as the upload page's dialog (index.css `.qr-*`) — it is the same screen for the same event,
-   and it used to look like two unrelated designs. */
 .qr-result {
     text-align: center;
     padding: 8px 0 4px;
@@ -287,44 +163,6 @@
     color: var(--text-secondary);
     font-size: 0.9rem;
     margin-bottom: 20px;
-}
-
-.qr-holder {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    background: #fff;
-    border-radius: 16px;
-    padding: 16px;
-    margin: 0 auto 12px;
-    width: fit-content;
-    box-shadow: 0 10px 30px -10px rgba(0, 0, 0, 0.5);
-}
-
-.qr-holder img {
-    display: block;
-    border-radius: 4px;
-}
-
-.qr-link {
-    font-size: 0.8rem;
-    color: var(--text-muted);
-    word-break: break-all;
-    max-width: 360px;
-    margin: 0 auto;
-}
-
-.qr-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 8px;
-    justify-content: center;
-    margin-top: 18px;
-}
-
-.qr-actions .btn {
-    padding: 9px 16px;
-    font-size: 0.85rem;
 }
 
 .cc-rejected {
@@ -354,7 +192,6 @@
     font-size: 0.8rem;
 }
 
-/* Status badges */
 .badge {
     display: inline-block;
     padding: 4px 8px;
@@ -395,18 +232,18 @@
 }
 
 .badge-success {
-    background: rgba(34, 197, 94, 0.15);
+    background: color-mix(in srgb, var(--success) 12%, transparent);
     color: var(--success);
 }
 
 .badge-danger {
-    background: rgba(239, 68, 68, 0.15);
+    background: color-mix(in srgb, var(--danger) 10%, transparent);
     color: var(--danger);
 }
 
 .badge-info {
-    background: rgba(99, 102, 241, 0.15);
-    color: var(--accent);
+    background: color-mix(in srgb, var(--accent-text) 14%, transparent);
+    color: var(--accent-text);
 }
 
 .badge-muted {
@@ -414,7 +251,6 @@
     color: var(--text-muted);
 }
 
-/* Inline per-file share badges next to the filename (one-time / password / expiry). */
 .file-badge {
     display: inline-block;
     padding: 1px 6px;
@@ -433,8 +269,6 @@
     color: var(--text-muted);
 }
 
-/* Stable first-load skeleton. One compact shimmer masks auto-layout until real rows settle;
-   simulating every column made small result sets shrink from a large fake table. */
 .table-wrap.table-loading {
     position: relative;
     min-height: var(--table-loader-height, 104px);
@@ -493,3 +327,27 @@
     .table-loading-overlay { transition: none; }
 }
 
+.settings-save {
+	position: sticky;
+	bottom: 0;
+	z-index: 5;
+	display: flex;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: center;
+	gap: 8px 16px;
+	margin-top: 20px;
+	padding: 12px;
+	background: var(--bg-card);
+	border: 1px solid var(--border);
+	border-radius: 12px;
+}
+
+.settings-save .btn {
+	padding: 12px 28px;
+}
+
+.unsaved-note {
+	color: var(--warning);
+	font-size: 0.9rem;
+}

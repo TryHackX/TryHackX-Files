@@ -2,10 +2,6 @@
 
 require_once dirname(__DIR__, 2) . '/src/includes/api/ReportController.php';
 
-/**
- * Mail goes out in the recipient's language — footer included — and the notification mails
- * sent from cron are rendered at all, which needs the translator to be loaded there.
- */
 final class MailLocalisationTest extends RepoTestCase
 {
 	protected function setUp(): void
@@ -40,6 +36,23 @@ final class MailLocalisationTest extends RepoTestCase
 		$this->assertStringContainsString('Wiadomość wysłana przez', $this->lastBody());
 	}
 
+	public function testAWarningHasAButtonAndTheWayToItsSettings(): void
+	{
+		$this->truncate('notifications', 'users');
+		$user = self::makeUser(['language' => 'en']);
+		Notifications::saveUserPrefs($user, ['plan.granted' => ['app' => true, 'mail' => true]]);
+		$link = 'https://files.example/panel.php?tab=premium&plan=1';
+		Notifications::send($user, 'plan.granted', ['subject' => '<b>Pro</b> & more', 'link' => $link, 'data' => Notifications::until(time())]);
+		$body = $this->lastBody();
+		preg_match_all("#<a href='([^']+)'[^>]*>([^<]+)</a>#", $body, $links);
+		$this->assertSame([htmlspecialchars($link), htmlspecialchars(filehostUrl('/panel.php?tab=notifications'))], $links[1]);
+		$this->assertSame(['Open', 'Notification settings'], $links[2]);
+		$this->assertStringContainsString('&lt;b&gt;Pro&lt;/b&gt; &amp; more', $body);
+
+		Notifications::send($user, 'plan.granted', ['subject' => 'Pro', 'data' => Notifications::until(time())]);
+		$this->assertStringNotContainsString('>Open<', $this->lastBody());
+	}
+
 	public function testReporterMailsAreTranslatedIntoTheDefaultLanguage(): void
 	{
 		Database::setSetting('default_language', 'en');
@@ -54,10 +67,8 @@ final class MailLocalisationTest extends RepoTestCase
 
 	public function testTheCronBootstrapCanRenderNotificationMail(): void
 	{
-		// scripts/cleanup.php loads the repositories without config.php; Notifications::mail()
-		// must still find the translator there, or every cron mail is silently dropped.
 		$root = str_replace('\\', '/', dirname(__DIR__, 2));
-		// Single quotes only: escapeshellarg() on Windows drops double quotes.
+		// Single quotes only: escapeshellarg() on Windows drops double ones.
 		$code = "define('PROJECT_ROOT', " . var_export($root, true) . ');'
 			. "define('UPLOADS_DIR', sys_get_temp_dir()); define('DATA_DIR', sys_get_temp_dir());"
 			. 'require ' . var_export($root . '/src/includes/Database.php', true) . ';'

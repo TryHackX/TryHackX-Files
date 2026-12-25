@@ -1,9 +1,5 @@
 <?php
 
-/**
- * Payment fulfilment is a recoverable state machine: claiming work is not success, and the
- * product mutation must commit together with COMPLETED/granted_at.
- */
 final class PaymentFulfillmentTest extends RepoTestCase
 {
 	private const FINALIZE_TRIGGER = 'fh_test_payment_finalize_fail';
@@ -25,10 +21,7 @@ final class PaymentFulfillmentTest extends RepoTestCase
 		$group = Database::saveGroup(null, ['name' => 'Payment Pro ' . bin2hex(random_bytes(3))]);
 		$this->groupId = (int) $group['id'];
 
-		$name = 'payuser' . bin2hex(random_bytes(3));
-		$registered = Database::registerUser($name, $name . '@example.com', 'Str0ng!pass');
-		$this->assertTrue($registered['success'], $registered['error'] ?? '');
-		$this->userId = (int) Database::loginUser($name, 'Str0ng!pass')['user']['id'];
+		$this->userId = self::makeUser();
 
 		$saved = PlanRepository::save(null, [
 			'name' => 'Payment plan',
@@ -149,7 +142,6 @@ final class PaymentFulfillmentTest extends RepoTestCase
 		$this->assertSame(PaymentRepository::NEW, $row['status']);
 		$this->assertNull($row['granted_at']);
 		$this->assertSame(0, (int) $row['fulfillment_attempts']);
-		// Parked for an operator: no later poll changes what the provider says was paid.
 		$this->assertSame('permanent:amount_or_currency_mismatch', $row['fulfillment_last_error']);
 		$this->assertSame($before['group_id'], $after['group_id']);
 		$this->assertSame($before['group_expires_at'], $after['group_expires_at']);
@@ -159,15 +151,15 @@ final class PaymentFulfillmentTest extends RepoTestCase
 	{
 		$ext = $this->startPayment((int) $this->plan['id']);
 
-		$first = PaymentRepository::claimForGrant($ext);
-		$this->assertSame(PaymentRepository::CLAIM_ACQUIRED, $first['state']);
+		$first = GrantLedger::claim($ext);
+		$this->assertSame(GrantLedger::CLAIM_ACQUIRED, $first['state']);
 		PaymentRepository::setStatus($ext, PaymentRepository::PENDING);
 		$stillOwned = PaymentRepository::byExtOrderId($ext);
 		$this->assertSame(PaymentRepository::PROCESSING, $stillOwned['status']);
 		$this->assertSame($first['token'], $stillOwned['processing_token']);
 		$this->assertSame(
-			PaymentRepository::CLAIM_BUSY,
-			PaymentRepository::claimForGrant($ext)['state']
+			GrantLedger::CLAIM_BUSY,
+			GrantLedger::claim($ext)['state']
 		);
 
 		Database::getInstance()
@@ -175,16 +167,16 @@ final class PaymentFulfillmentTest extends RepoTestCase
 				SET `processing_expires_at` = ? WHERE `ext_order_id` = ?')
 			->execute([time() - 1, $ext]);
 
-		$second = PaymentRepository::claimForGrant($ext);
-		$this->assertSame(PaymentRepository::CLAIM_ACQUIRED, $second['state']);
+		$second = GrantLedger::claim($ext);
+		$this->assertSame(GrantLedger::CLAIM_ACQUIRED, $second['state']);
 		$this->assertNotSame($first['token'], $second['token']);
 
 		$pdo = Database::getInstance();
 		$this->assertTrue($pdo->beginTransaction());
-		$this->assertFalse(PaymentRepository::lockGrant($ext, (string) $first['token']));
+		$this->assertFalse(GrantLedger::lock($ext, (string) $first['token']));
 		$this->assertTrue($pdo->rollBack());
-		$this->assertFalse(PaymentRepository::failGrant($ext, (string) $first['token'], 'stale_worker'));
-		$this->assertTrue(PaymentRepository::failGrant($ext, (string) $second['token'], 'forced_retry'));
+		$this->assertFalse(GrantLedger::fail($ext, (string) $first['token'], 'stale_worker'));
+		$this->assertTrue(GrantLedger::fail($ext, (string) $second['token'], 'forced_retry'));
 
 		$row = PaymentRepository::byExtOrderId($ext);
 		$this->assertSame(PaymentRepository::PENDING, $row['status']);
@@ -218,7 +210,7 @@ final class PaymentFulfillmentTest extends RepoTestCase
 		$this->assertSame($before['group_id'], $afterFailure['group_id']);
 		$this->assertSame($before['group_expires_at'], $afterFailure['group_expires_at']);
 		$this->assertSame(0, $this->notificationCount('payment.completed'));
-		$this->assertSame(1, $this->notificationCount('payment.failed'));
+		$this->assertSame(0, $this->notificationCount('payment.held'), 'a hiccup is retried before anybody is told');
 
 		$this->assertTrue(PaymentReconciler::fulfil($failed, 1900, 'PLN', 'notify'));
 		$completed = PaymentRepository::byExtOrderId($ext);
@@ -252,10 +244,10 @@ final class PaymentFulfillmentTest extends RepoTestCase
 		$this->assertSame($secondExt, $latest['group_payment_ext_order_id']);
 		$this->assertGreaterThan($firstExpiry, (int) $latest['group_expires_at']);
 
-		$firstToken = PaymentRepository::claimRefund($firstExt);
+		$firstToken = RefundLedger::claim($firstExt);
 		$this->assertNotNull($firstToken);
-		$this->assertNull(PaymentRepository::claimRefund($firstExt));
-		$oldRefund = PaymentRepository::finalizeRefund(
+		$this->assertNull(RefundLedger::claim($firstExt));
+		$oldRefund = RefundLedger::finalize(
 			$firstExt,
 			(string) $firstToken,
 			$this->groupId
@@ -266,9 +258,9 @@ final class PaymentFulfillmentTest extends RepoTestCase
 		$this->assertSame($this->groupId, (int) $afterOldRefund['group_id']);
 		$this->assertSame($secondExt, $afterOldRefund['group_payment_ext_order_id']);
 
-		$secondToken = PaymentRepository::claimRefund($secondExt);
+		$secondToken = RefundLedger::claim($secondExt);
 		$this->assertNotNull($secondToken);
-		$currentRefund = PaymentRepository::finalizeRefund(
+		$currentRefund = RefundLedger::finalize(
 			$secondExt,
 			(string) $secondToken,
 			$this->groupId
@@ -289,14 +281,51 @@ final class PaymentFulfillmentTest extends RepoTestCase
 			'PLN',
 			'notify'
 		));
-		$token = PaymentRepository::claimRefund($ext);
+		$token = RefundLedger::claim($ext);
 		$this->assertNotNull($token);
 
-		PaymentRepository::releaseRefund($ext, (string) $token);
+		RefundLedger::release($ext, (string) $token);
 		$row = PaymentRepository::byExtOrderId($ext);
 		$this->assertSame(PaymentRepository::COMPLETED, $row['status']);
 		$this->assertNull($row['processing_token']);
-		$this->assertNotNull(PaymentRepository::claimRefund($ext));
+		$this->assertNotNull(RefundLedger::claim($ext));
+	}
+
+	public function testAPaymentIsFulfilledExactlyOnce(): void
+	{
+		$ext = PaymentRepository::start('payu', (int) $this->plan['id'], $this->userId, 1900, 'PLN');
+		$this->assertNotNull($ext);
+
+		$claim = GrantLedger::claim($ext);
+		$this->assertSame(GrantLedger::CLAIM_ACQUIRED, $claim['state'], 'first notification wins');
+
+		$row = PaymentRepository::byExtOrderId($ext);
+		$this->assertSame(PaymentRepository::PROCESSING, $row['status']);
+		$this->assertNull($row['granted_at'], 'claiming must not report ungranted goods as complete');
+
+		$retry = GrantLedger::claim($ext);
+		$this->assertSame(GrantLedger::CLAIM_BUSY, $retry['state'], 'a live lease blocks a retry');
+
+		$pdo = Database::getInstance();
+		$this->assertTrue($pdo->beginTransaction());
+		$this->assertTrue(GrantLedger::lock($ext, (string) $claim['token']));
+		$this->assertTrue(GrantLedger::complete($ext, (string) $claim['token']));
+		$this->assertTrue($pdo->commit());
+
+		$row = PaymentRepository::byExtOrderId($ext);
+		$this->assertSame(PaymentRepository::COMPLETED, $row['status']);
+		$this->assertNotNull($row['granted_at']);
+
+		$completed = GrantLedger::claim($ext);
+		$this->assertSame(GrantLedger::CLAIM_COMPLETED, $completed['state']);
+	}
+
+	public function testOrderIdsAreUnique(): void
+	{
+		$a = PaymentRepository::start('payu', (int) $this->plan['id'], $this->userId, 1900, 'PLN');
+		$b = PaymentRepository::start('payu', (int) $this->plan['id'], $this->userId, 1900, 'PLN');
+		$this->assertNotSame($a, $b);
+		$this->assertLessThanOrEqual(64, strlen((string) $a), 'PayU caps extOrderId at 64 chars');
 	}
 
 	private function startPayment(int $planId): string

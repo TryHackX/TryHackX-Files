@@ -1,19 +1,19 @@
 <?php
-/** User administration panel view. Runs in views.php scope. */
+
 if (!defined('APP_ROOT')) {
 	exit;
 }
 ?>
 	<div class="filters">
-		<input type="text" class="search" id="userSearch" placeholder="<?= _h('panel.users.search_ph') ?>">
+		<input type="text" class="search" id="userSearch" placeholder="<?= _h('panel.users.search_ph') ?>" aria-label="<?= _h('panel.users.search_ph') ?>">
 		<button class="btn" data-fh-click="loadUsers()"><i class="fa-solid fa-arrows-rotate"></i> <?= _h('common.refresh') ?></button>
 		<button class="btn" data-fh-click="showCreateUserModal()"><i class="fa-solid fa-user-plus"></i> <?= _h('panel.users.add') ?></button>
 		<a class="btn" href="?tab=settings&stab=groups"><i class="fa-solid fa-users"></i> <?= _h('panel.users.groups') ?></a>
-		<button class="btn" data-fh-click="loadIPBans()"><i class="fa-solid fa-ban"></i> <?= _h('panel.users.ip_bans') ?></button>
+		<button class="btn" data-fh-click="openIPBans()"><i class="fa-solid fa-ban"></i> <?= _h('panel.users.ip_bans') ?></button>
 	</div>
 
 	<div class="table-wrap">
-		<table class="users-table">
+		<table>
 			<thead>
 				<tr>
 					<th class="col-primary" data-sort="username" data-fh-click="sortUsers('username', event)"><?= _h('panel.users.th_user') ?><span class="sort-icon"></span></th>

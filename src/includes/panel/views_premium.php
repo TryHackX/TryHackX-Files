@@ -1,28 +1,11 @@
 <?php
-/**
- * The Premium tab body (pt 6 / Faza 8 runda 3). Runs in panel.php scope.
- *
- * Included from two places: the user-facing top-level Premium tab (mine/history), and —
- * for administrators — Moderacja → Premium (overview/payments/subs + their own plan),
- * after the top bar outgrew its one line. $premiumBase keeps the sub-tab links pointing
- * back at whichever surface is hosting the view.
- */
+
 if (!defined('APP_ROOT')) {
 	exit;
 }
 $premiumBase = ($tab === 'moderate') ? '?tab=moderate&mstab=premium' : '?tab=premium';
 ?>
 	<?php
-	/**
-	 * pt 6: the Premium tab.
-	 *
-	 * The same tab means two different things depending on who opens it, which is the point:
-	 * an operator wants to know whether this is making money and who is subscribed; a user
-	 * wants to know what they are on, how much of it they are using and when it runs out.
-	 * Sub-tabs, like Settings, because both halves have more than one question.
-	 *
-	 * The tables and figures are filled over AJAX (see panel.js) so this file stays layout.
-	 */
 	$premiumStaffHost = $tab === 'moderate';
 	$pTab = $_GET['ptab'] ?? ($premiumStaffHost ? 'overview' : 'mine');
 	$adminTabs = ['overview' => 'panel.prem.tab_overview', 'payments' => 'panel.prem.tab_payments', 'subs' => 'panel.prem.tab_subs'];
@@ -38,11 +21,11 @@ $premiumBase = ($tab === 'moderate') ? '?tab=moderate&mstab=premium' : '?tab=pre
 		$pTab = array_key_first($tabsForMe);
 	}
 	?>
-	<div class="sub-tabs">
+	<nav class="sub-tabs" aria-label="<?= _h('premium.nav') ?>">
 		<?php foreach ($tabsForMe as $key => $label): ?>
-			<a href="<?= $premiumBase ?>&ptab=<?= $key ?>" class="sub-tab <?= $pTab === $key ? 'active' : '' ?>"><?= _h($label) ?></a>
+			<a href="<?= $premiumBase ?>&ptab=<?= $key ?>" class="sub-tab<?= $pTab === $key ? ' active" aria-current="page' : '' ?>"><?= _h($label) ?></a>
 		<?php endforeach; ?>
-	</div>
+	</nav>
 
 	<?php if ($pTab === 'overview' && Permissions::has('premium.metrics')): ?>
 		<div class="filters" style="margin-bottom:16px;">
@@ -55,31 +38,28 @@ $premiumBase = ($tab === 'moderate') ? '?tab=moderate&mstab=premium' : '?tab=pre
 		</div>
 
 		<div class="stats">
-			<div class="stat"><h3 id="premRevenue">—</h3><p><?= _h('panel.prem.stat_revenue') ?></p></div>
-			<div class="stat"><h3 id="premOrders">—</h3><p><?= _h('panel.prem.stat_orders') ?></p></div>
-			<div class="stat"><h3 id="premBuyers">—</h3><p><?= _h('panel.prem.stat_buyers') ?></p></div>
-			<div class="stat"><h3 id="premActive">—</h3><p><?= _h('panel.prem.stat_active') ?></p></div>
+			<div class="stat"><strong id="premRevenue">—</strong><p><?= _h('panel.prem.stat_revenue') ?></p></div>
+			<div class="stat"><strong id="premOrders">—</strong><p><?= _h('panel.prem.stat_orders') ?></p></div>
+			<div class="stat"><strong id="premBuyers">—</strong><p><?= _h('panel.prem.stat_buyers') ?></p></div>
+			<div class="stat"><strong id="premActive">—</strong><p><?= _h('panel.prem.stat_active') ?></p></div>
 		</div>
 
 		<div class="section-head">
-			<h3 style="margin:0;"><i class="fa-solid fa-chart-line"></i> <?= _h('panel.prem.chart_title') ?></h3>
+			<h2 style="margin:0;"><i class="fa-solid fa-chart-line"></i> <?= _h('panel.prem.chart_title') ?></h2>
 			<span style="color:var(--text-muted); font-size:0.85rem;" id="premChartMeta"></span>
 		</div>
-		<div class="chart-card">
-			<div id="premChart" class="prem-chart"></div>
-		</div>
+		<div id="premChart" class="prem-chart"></div>
 
-		<?php /* An unpaid attempt is not a failure to hide: it is the difference between
-		         "nobody came" and "they came and the checkout lost them". */ ?>
+		<?php ?>
 		<div class="stats" style="margin-top:18px;">
-			<div class="stat"><h3 id="premPending">—</h3><p><?= _h('panel.prem.stat_pending') ?></p></div>
-			<div class="stat"><h3 id="premCanceled">—</h3><p><?= _h('panel.prem.stat_canceled') ?></p></div>
-			<div class="stat"><h3 id="premAvg">—</h3><p><?= _h('panel.prem.stat_avg') ?></p></div>
-			<div class="stat"><h3 id="premConv">—</h3><p><?= _h('panel.prem.stat_conv') ?></p></div>
+			<div class="stat"><strong id="premPending">—</strong><p><?= _h('panel.prem.stat_pending') ?></p></div>
+			<div class="stat"><strong id="premCanceled">—</strong><p><?= _h('panel.prem.stat_canceled') ?></p></div>
+			<div class="stat"><strong id="premAvg">—</strong><p><?= _h('panel.prem.stat_avg') ?></p></div>
+			<div class="stat"><strong id="premConv">—</strong><p><?= _h('panel.prem.stat_conv') ?></p></div>
 		</div>
 
 		<div class="section-head" style="margin-top:28px;">
-			<h3 style="margin:0;"><i class="fa-solid fa-tags"></i> <?= _h('panel.prem.plans_title') ?></h3>
+			<h2 style="margin:0;"><i class="fa-solid fa-tags"></i> <?= _h('panel.prem.plans_title') ?></h2>
 			<?php if ($isAdmin): ?>
 				<a href="?tab=settings&stab=premium" class="btn btn-sm"><i class="fa-solid fa-gear"></i> <?= _h('panel.prem.manage_plans') ?></a>
 			<?php endif; ?>
@@ -100,14 +80,24 @@ $premiumBase = ($tab === 'moderate') ? '?tab=moderate&mstab=premium' : '?tab=pre
 
 	<?php elseif ($pTab === 'payments' && Permissions::has('premium.payments')): ?>
 		<div class="filters">
-			<input type="text" class="search" id="premSearch" placeholder="<?= _h('panel.prem.search_ph') ?>">
-			<select class="input" id="premStatus" style="max-width:200px;" data-fh-change="loadPremiumPayments(1)">
+			<input type="text" class="search" id="premSearch" aria-label="<?= _h('panel.prem.search_ph') ?>" value="<?= htmlspecialchars(mb_substr((string) ($_GET['order'] ?? ''), 0, 64), ENT_QUOTES) ?>" placeholder="<?= _h('panel.prem.search_ph') ?>">
+			<select class="input" id="premStatus" aria-label="<?= _h('panel.users.th_status') ?>" style="max-width:200px;" data-fh-change="loadPremiumPayments(1)">
 				<option value=""><?= _h('panel.prem.status_any') ?></option>
 				<option value="COMPLETED"><?= _h('panel.prem.status_completed') ?></option>
+				<option value="STUCK"><?= _h('panel.prem.status_stuck') ?></option>
 				<option value="PENDING"><?= _h('panel.prem.status_pending') ?></option>
+				<option value="PROCESSING"><?= _h('panel.prem.status_processing') ?></option>
 				<option value="CANCELED"><?= _h('panel.prem.status_canceled') ?></option>
 				<option value="REFUNDING"><?= _h('panel.prem.status_refunding') ?></option>
 				<option value="REFUNDED"><?= _h('panel.prem.status_refunded') ?></option>
+			</select>
+			<select class="input" id="premKind" aria-label="<?= _h('panel.ads.th_kind') ?>" style="max-width:200px;" data-fh-change="loadPremiumPayments(1)">
+				<option value=""><?= _h('panel.prem.kind_any') ?></option>
+				<option value="purchase"><?= _h('panel.prem.kind_plans') ?></option>
+				<option value="ads"><?= _h('panel.prem.kind_ads') ?></option>
+				<option value="external_grant"><?= _h('panel.prem.kind_external') ?></option>
+				<option value="admin_grant"><?= _h('panel.prem.kind_grant') ?></option>
+				<option value="admin_revoke"><?= _h('panel.prem.kind_revoke') ?></option>
 			</select>
 			<button class="btn" data-fh-click="loadPremiumPayments(1)"><i class="fa-solid fa-arrows-rotate"></i> <?= _h('common.refresh') ?></button>
 		</div>
@@ -115,12 +105,12 @@ $premiumBase = ($tab === 'moderate') ? '?tab=moderate&mstab=premium' : '?tab=pre
 			<table>
 				<thead>
 					<tr>
-						<th><?= _h('common.date') ?></th>
-						<th><?= _h('panel.users.th_user') ?></th>
+						<th class="col-date"><?= _h('common.date') ?></th>
+						<th class="col-primary"><?= _h('panel.users.th_user') ?></th>
 						<th><?= _h('panel.prem.th_plan') ?></th>
 						<th><?= _h('panel.prem.th_amount') ?></th>
 						<th><?= _h('panel.users.th_status') ?></th>
-						<th><?= _h('panel.prem.th_order') ?></th>
+						<th class="col-long"><?= _h('panel.prem.th_order') ?></th>
 					</tr>
 				</thead>
 				<tbody id="premPaymentsBody"><tr><td colspan="6" class="empty"><?= _h('common.loading') ?></td></tr></tbody>
@@ -129,28 +119,31 @@ $premiumBase = ($tab === 'moderate') ? '?tab=moderate&mstab=premium' : '?tab=pre
 		</div>
 
 	<?php elseif ($pTab === 'subs' && Permissions::has('premium.subscribers')): ?>
-		<?php if (Permissions::has('premium.bulk_grants')): ?>
-			<div class="premium-subs-head">
+		<p style="color:var(--text-muted); margin:0 0 14px;"><?= _h('panel.prem.subs_intro') ?></p>
+		<div class="filters">
+			<input type="text" class="search" id="premSubsSearch" aria-label="<?= _h('panel.prem.subs_search_ph') ?>" placeholder="<?= _h('panel.prem.subs_search_ph') ?>">
+			<button type="button" class="btn" data-fh-click="loadPremiumSubscribers(1)"><i class="fa-solid fa-arrows-rotate"></i> <?= _h('common.refresh') ?></button>
+			<?php if (Permissions::has('premium.bulk_grants')): ?>
 				<button type="button" class="btn btn-primary" data-fh-click="openBulkPlanGrant()">
 					<i class="fa-solid fa-users-gear"></i> <?= _h('panel.prem.bulk_open') ?>
 				</button>
-			</div>
-		<?php endif; ?>
-		<p style="color:var(--text-muted); margin:0 0 14px;"><?= _h('panel.prem.subs_intro') ?></p>
+			<?php endif; ?>
+		</div>
 		<div class="table-wrap">
 			<table>
 				<thead>
 					<tr>
 						<th><?= _h('panel.users.th_user') ?></th>
 						<th><?= _h('panel.grp.group') ?></th>
-						<th><?= _h('panel.prem.th_expires') ?></th>
+						<th class="col-date"><?= _h('panel.prem.th_expires') ?></th>
 						<th><?= _h('panel.prem.th_purchases') ?></th>
-						<th><?= _h('panel.prem.th_last_paid') ?></th>
-						<th><?= _h('common.actions') ?></th>
+						<th class="col-date"><?= _h('panel.prem.th_last_paid') ?></th>
+						<th class="col-actions"><?= _h('common.actions') ?></th>
 					</tr>
 				</thead>
 				<tbody id="premSubsBody"><tr><td colspan="6" class="empty"><?= _h('common.loading') ?></td></tr></tbody>
 			</table>
+			<div class="pagination" id="premSubsPagination"></div>
 		</div>
 
 	<?php elseif ($pTab === 'history'): ?>
@@ -158,8 +151,8 @@ $premiumBase = ($tab === 'moderate') ? '?tab=moderate&mstab=premium' : '?tab=pre
 			<table>
 				<thead>
 					<tr>
-						<th><?= _h('common.date') ?></th>
-						<th><?= _h('panel.prem.th_plan') ?></th>
+						<th class="col-date"><?= _h('common.date') ?></th>
+						<th class="col-primary"><?= _h('panel.prem.th_plan') ?></th>
 						<th><?= _h('panel.prem.th_amount') ?></th>
 						<th><?= _h('panel.users.th_status') ?></th>
 					</tr>
@@ -169,7 +162,7 @@ $premiumBase = ($tab === 'moderate') ? '?tab=moderate&mstab=premium' : '?tab=pre
 		</div>
 
 	<?php else: ?>
-		<?php /* "Mój plan" — what this account is on, what it gets, and how much of it is used. */ ?>
+		<?php ?>
 		<div id="myPremiumCard" class="prem-mine">
 			<p class="empty"><?= _h('common.loading') ?></p>
 		</div>

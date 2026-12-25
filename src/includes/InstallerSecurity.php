@@ -2,12 +2,7 @@
 
 declare(strict_types=1);
 
-/**
- * The installer is open only when neither installed-state artifact exists.
- *
- * Configuration is authoritative: restoring or deleting the lock volume alone must never
- * expose an already configured deployment.
- */
+// Open only when neither the configuration nor the lock exists: a missing lock alone must not open a configured site.
 function filehostInstallerState(bool $configExists, bool $lockExists): string
 {
 	if ($configExists) {
@@ -19,9 +14,6 @@ function filehostInstallerState(bool $configExists, bool $lockExists): string
 	return 'open';
 }
 
-/**
- * Reject empty, short and well-known placeholder bootstrap secrets.
- */
 function filehostInstallerSecretIsStrong(string $secret): bool
 {
 	$secret = trim($secret);
@@ -42,9 +34,6 @@ function filehostInstallerSecretIsStrong(string $secret): bool
 	return true;
 }
 
-/**
- * Match an IP against an exact address or an IPv4/IPv6 CIDR.
- */
 function filehostInstallerIpMatchesRule(string $ip, string $rule): bool
 {
 	if (filter_var($ip, FILTER_VALIDATE_IP) === false) {
@@ -93,9 +82,6 @@ function filehostInstallerIpMatchesRule(string $ip, string $rule): bool
 	return (ord($ipPacked[$fullBytes]) & $mask) === (ord($networkPacked[$fullBytes]) & $mask);
 }
 
-/**
- * Loopback is always available; every other peer must be explicitly allowlisted.
- */
 function filehostInstallerIpIsAllowed(string $ip, string $allowlist): bool
 {
 	if (in_array($ip, ['127.0.0.1', '::1'], true)) {
@@ -110,15 +96,13 @@ function filehostInstallerIpIsAllowed(string $ip, string $allowlist): bool
 	return false;
 }
 
-/**
- * Executable/server-active formats refused by a fresh installation.
- */
 function filehostInstallerDefaultBlockedExtensions(): array
 {
 	return [
 		'php', 'php3', 'php4', 'php5', 'php7', 'php8', 'phtml', 'phar',
 		'exe', 'bat', 'cmd', 'sh', 'bash', 'cgi', 'pl', 'py', 'rb',
 		'asp', 'aspx', 'jsp', 'jspx', 'cfm', 'htaccess', 'htpasswd',
-		'html', 'htm', 'xhtml', 'svg', 'shtml', 'xml',
+		'html', 'htm', 'xhtml', 'svg', 'svgz', 'shtml', 'xml',
+		'scr', 'com', 'pif', 'msi', 'lnk', 'hta', 'vbs', 'ps1',
 	];
 }

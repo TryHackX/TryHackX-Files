@@ -3,15 +3,8 @@
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 
-/**
- * scripts/check-repository-policy.php is what keeps CI from accepting a tag-pinned action, a
- * lock that no longer matches its requirements or a smoke test that stopped testing. Each case
- * below once passed it unnoticed. The real script runs on a copy of exactly the files it reads,
- * with one change applied, and has to refuse that change by name.
- */
 final class RepositoryPolicyTest extends TestCase
 {
-	/** Every file the policy reads; the copy holds nothing else, so its secret scan stays small. */
 	private const FILES = [
 		'scripts/check-repository-policy.php',
 		'.github/workflows/ci.yml',
@@ -28,7 +21,7 @@ final class RepositoryPolicyTest extends TestCase
 		'CHANGELOG.md',
 		'src/config.php',
 		'scripts/mail-worker.php',
-		'upload_server.py',
+		'sidecar/config.py',
 		'docs/MIGRATION.md',
 		'docs/P24.md',
 		'docs/ROADMAP.md',
@@ -64,7 +57,7 @@ final class RepositoryPolicyTest extends TestCase
 		rmdir($this->tree);
 	}
 
-	/** @return array{int, string} the exit status and everything the script printed */
+	/** @return array{int, string} */
 	private function runPolicy(): array
 	{
 		$process = proc_open(
@@ -85,11 +78,7 @@ final class RepositoryPolicyTest extends TestCase
 		$this->assertStringContainsString('Repository policy checks passed.', $output);
 	}
 
-	/**
-	 * file, regular expression, replacement, part of the refusal the script must print.
-	 *
-	 * @return array<string, array{string, string, string, string}>
-	 */
+	/** @return array<string, array{string, string, string, string}> */
 	public static function bypasses(): array
 	{
 		return [
@@ -142,13 +131,7 @@ final class RepositoryPolicyTest extends TestCase
 		$this->assertStringContainsString($expected, $output);
 	}
 
-	/**
-	 * Equivalent spellings stay accepted: the version comparison is numeric (`0.143` is below
-	 * `0.143.2`), ranges and compatible releases are understood, and comments, case and quoting
-	 * do not matter.
-	 *
-	 * @return array<string, array{string, string, string}>
-	 */
+	/** @return array<string, array{string, string, string}> */
 	public static function equivalents(): array
 	{
 		return [

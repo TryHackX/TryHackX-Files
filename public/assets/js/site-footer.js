@@ -29,7 +29,4 @@
 	}
 
 	document.addEventListener('click', handleContactClick);
-
-	// Small, immutable surface for regression tests and optional integrations.
-	window.FHSiteFooter = Object.freeze({ decodeContact });
 })();

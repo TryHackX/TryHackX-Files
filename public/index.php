@@ -1,79 +1,37 @@
 <?php
-// No executable inline scripts or HTML event handlers here: the CSP refuses both everywhere.
-// Only the translation keys this page's scripts use are inlined for the browser (see Lang::forBrowser).
+
 $i18nScope = 'public';
 require_once __DIR__ . '/../src/config.php';
 require_once __DIR__ . '/../src/includes/AdRenderer.php';
+require_once __DIR__ . '/../src/includes/FilePasswords.php';
 $appUrl = APP_URL;
 
-// Maintenance: anyone but an administrator gets the notice, with the sign-in dialog at
-// ?action=login (where the panel sends a signed-out visitor).
 MaintenanceMode::guardPage();
+IpBan::guardPage();
 
-// Ban Logic
-if (Database::getInstance()) {
-	$ban = Database::getBanDetails('ip', getClientIP());
-	if ($ban) {
-		http_response_code(403);
-		$pageTitle = __('error.denied_title');
-		$pageIcon = 'fa-ban';
-		$pageHeading = __('error.banned_heading');
-		$pageMessage = __('error.banned_message');
-		$pageMeta = [
-			__('error.ban_reason') => $ban['reason'] ?: __('error.ban_reason_none'),
-			__('error.ban_expires') => $ban['expires_at'] ? date('d.m.Y H:i', $ban['expires_at']) : __('error.ban_never'),
-		];
-		require __DIR__ . '/../src/includes/error_page.php';
-		exit;
-	}
-}
+$currentUser = PublicPage::viewer();
 
-$currentUser = null;
-if (isset($_SESSION['user_id'])) {
-	$currentUser = [
-		'id' => $_SESSION['user_id'],
-		'username' => $_SESSION['user_name'] ?? __('error.user_fallback'),
-		'is_admin' => $_SESSION['is_admin'] ?? false
-	];
-}
+$guestLimitMB = GroupRepository::maxFileSizeMb(GroupRepository::getBySlug('guest'));
+$userLimitMB = GroupRepository::maxFileSizeMb(
+	$currentUser ? Database::getUserEffectiveGroup((int) $currentUser['id']) : GroupRepository::getDefault()
+);
+$maxSizeMB = $currentUser ? $userLimitMB : $guestLimitMB;
+$keptDays = Retention::daysFor($currentUser ? (int) $currentUser['id'] : null);
 
-$theme = $_COOKIE['theme'] ?? 'dark';
+$recentDays = SiteOptions::number('recent_uploads_days');
+$collectionScripts = array_map(static fn(string $name): string => $appUrl . "/assets/js/{$name}.js?v=" . APP_VERSION, ['file-passwords', 'upload-collection']);
 
-// Effective per-user limits come from the user's group (A8), falling back to the flat
-// user-tier settings when a group leaves a field at 0. Guests use the guest-tier settings.
-// The files-per-session cap is the one the upload server applies (0 = no cap); see
-// GroupRepository::filesPerSession().
-$userLimitMB = USER_MAX_FILE_SIZE_MB;
-$userLimitFiles = GroupRepository::filesPerSessionFor(GroupRepository::getDefault(), true);
-$guestLimitFiles = GroupRepository::filesPerSession(null);
-if ($currentUser) {
-	$grp = Database::getUserEffectiveGroup((int) $currentUser['id']);
-	if ($grp) {
-		if ((int) $grp['max_file_size_mb'] > 0) {
-			$userLimitMB = (int) $grp['max_file_size_mb'];
-		}
-		$userLimitFiles = GroupRepository::filesPerSessionFor($grp, true);
-	}
-}
-$maxSizeMB = $currentUser ? $userLimitMB : GUEST_MAX_FILE_SIZE_MB;
-$maxFiles = $currentUser ? $userLimitFiles : $guestLimitFiles;
-
-// Single source of truth for the blocked-extension list (DB), shared with the Python server.
-$blockedExtList = array_values(array_filter(array_map(
-	'trim',
-	explode(',', strtolower(Database::getSetting('blocked_extensions', '')))
-)));
-
-// The activation link lands here with a fixed outcome code. Only codes listed here are ever
-// shown, so the parameter cannot be used to print text of a stranger's choosing.
 $homeNotice = [
 	'verified' => ['success', __('api.verification_success')],
 	'verify_failed' => ['error', __('api.verification_failed')],
 	'verify_missing' => ['error', __('api.verification_token_missing')],
+	'dl_stale' => ['error', __('download.refused_stale_home')],
+	'dl_busy' => ['error', __('download.refused_busy')],
 ][is_string($_GET['msg'] ?? null) ? $_GET['msg'] : ''] ?? null;
+require_once __DIR__ . '/../src/includes/password_checklist.php';
 ?>
 <!DOCTYPE html>
-<html lang="<?= Lang::current() ?>">
+<html lang="<?= Lang::current() ?>"<?= Theme::attributes() ?>>
 
 <head>
 	<?php require_once __DIR__ . '/../src/includes/head_meta.php'; ?>
@@ -88,10 +46,11 @@ $homeNotice = [
 	<?= AdRenderer::styles() ?>
 </head>
 
-<body class="<?= $theme === 'light' ? 'light' : '' ?>">
+<body>
 
 	<div class="container">
 		<?php require_once __DIR__ . '/../src/includes/header_ui.php'; ?>
+		<main id="main" tabindex="-1">
 
 		<?= AdRenderer::zone('home_top') ?>
 
@@ -116,27 +75,48 @@ $homeNotice = [
 					</svg>
 					<?= _h('home.upload_title') ?>
 				</h2>
-				<?php /* A files-per-session cap of 0 means none: the card then names the size alone. */ ?>
 				<span><?= _h('home.limit_prefix') ?>
-					<span
-						id="limitSize"><?= $maxSizeMB >= 1024 ? round($maxSizeMB / 1024, 2) . ' GiB' : $maxSizeMB . ' MiB' ?></span><span
-						id="limitFiles"<?= (int) $maxFiles > 0 ? '' : ' hidden' ?>> / <span id="limitCount"><?= (int) $maxFiles ?></span> <?= _h('home.limit_files_suffix') ?></span></span>
+					<span id="limitSize"><?= formatSize($maxSizeMB * 1048576) ?></span></span>
 			</div>
 			<div class="upload-body">
-				<div class="drop-zone" id="dropZone" role="group" aria-label="<?= _h('home.upload_title') ?>">
-					<svg class="drop-zone-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-						stroke-width="1.5">
-						<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-						<polyline points="17 8 12 3 7 8" />
-						<line x1="12" y1="3" x2="12" y2="15" />
-					</svg>
-					<p class="drop-zone-text"><?= _h('home.drop_text') ?> <button type="button" class="drop-zone-browse" id="browseBtn"><?= _h('home.drop_browse') ?></button></p>
-					<?php /* Keyboard path: "browse" is a real button (Enter/Space open the picker); the
-					         input stays out of sight and out of the tab order. */ ?>
-					<input type="file" id="fileInput" class="visually-hidden" multiple tabindex="-1" aria-hidden="true">
-				</div>
-				<div class="file-list" id="fileList"></div>
-				<div class="session-info" id="sessionInfo"></div>
+				<?php require __DIR__ . '/../src/includes/upload_zone.php'; ?>
+				<?php if (SiteOptions::on('upload_options')): ?>
+					<details class="upload-options" id="uploadOptions">
+						<summary>
+							<span class="upload-options-title"><i class="fa-solid fa-sliders" aria-hidden="true"></i> <?= _h('up.opt_title') ?></span>
+							<span class="upload-options-set" id="uploadOptionsSet"></span>
+						</summary>
+						<div class="upload-options-body">
+							<div class="upload-option is-wide">
+								<label for="uoPassword"><?= _h('up.opt_password') ?></label>
+								<div class="upload-option-password">
+									<input type="password" class="auth-input" id="uoPassword" maxlength="<?= InputLimits::PASSWORD_MAX ?>" autocomplete="new-password" aria-describedby="uoPasswordNote">
+									<button type="button" class="btn-icon" id="uoReveal" aria-pressed="false" title="<?= _h('up.opt_reveal') ?>"><i class="fa-solid fa-eye" aria-hidden="true"></i></button>
+								</div>
+								<small id="uoPasswordNote"><?= _h('up.opt_password_hint') ?></small>
+							</div>
+							<div class="upload-option">
+								<label for="uoDays"><?= _h('up.opt_expiry') ?></label>
+								<select class="auth-input" id="uoDays">
+									<option value="0"><?= $keptDays > 0 ? _h('up.opt_no_expiry_kept', ['time' => Lang::days($keptDays)]) : _h('up.opt_no_expiry') ?></option>
+									<?php foreach (array_filter([1, 3, 7, 14, 30, 90, 365], static fn(int $days): bool => $keptDays === 0 || $days < $keptDays) as $days): ?>
+										<option value="<?= $days ?>"><?= htmlspecialchars(Lang::days($days)) ?></option>
+									<?php endforeach; ?>
+								</select>
+							</div>
+							<div class="upload-option">
+								<label for="uoLimit"><?= _h('up.opt_limit') ?></label>
+								<input type="number" class="auth-input" id="uoLimit" min="1" max="1000000" step="1" inputmode="numeric" placeholder="<?= _h('up.opt_no_limit') ?>">
+							</div>
+							<label class="coll-check upload-option is-wide">
+								<input type="checkbox" id="uoOnce">
+								<span><?= _h('up.opt_once') ?></span>
+							</label>
+							<small class="upload-option is-wide"><?= _h('up.opt_note') ?></small>
+						</div>
+					</details>
+				<?php endif; ?>
+				<?php require __DIR__ . '/../src/includes/upload_queue.php'; ?>
 
 				<div class="login-prompt" id="loginPrompt" style="display: none;">
 					<p><?= _h('home.login_prompt') ?></p>
@@ -155,27 +135,44 @@ $homeNotice = [
 
 		<div class="results" id="results">
 			<div class="results-header">
-				<h3>
+				<h2>
 					<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
 						<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
 						<polyline points="22 4 12 14.01 9 11.01" />
 					</svg>
 					<?= _h('home.results_title') ?>
-				</h3>
+				</h2>
 				<div class="results-actions">
-					<?php if ($currentUser): ?>
-						<button class="copy-all" id="createCollectionHome" type="button" style="display:none;"><i class="fa-solid fa-box-archive"></i> <?= _h('home.create_collection') ?></button>
-					<?php endif; ?>
-					<button class="copy-all" id="copyAll" type="button"><?= _h('home.copy_all') ?></button>
+					<button class="copy-all is-secondary" id="createCollectionHome" type="button" hidden><i class="fa-solid fa-box-archive" aria-hidden="true"></i> <?= _h('home.create_collection') ?></button>
+					<button class="copy-all is-secondary" id="copyTokens" type="button" title="<?= _h('home.copy_tokens_hint') ?>" hidden><?= _h('home.copy_tokens') ?></button>
+					<button class="copy-all" id="copyAll" type="button" hidden><?= _h('home.copy_all') ?></button>
+					<button class="copy-all is-secondary" id="clearResults" type="button" title="<?= _h('home.clear_hint') ?>"><i class="fa-solid fa-broom" aria-hidden="true"></i> <?= _h('home.clear_results') ?></button>
 				</div>
 			</div>
 			<div id="resultList"></div>
+			<?php if ($recentDays > 0): ?>
+				<div class="login-prompt prompt-row" id="recentAsk" hidden>
+					<p id="recentAskText"></p>
+					<button type="button" class="login-prompt-btn" id="recentYes"><?= _h('up.recent_yes') ?></button>
+					<button type="button" class="copy-all is-secondary" id="recentNo"></button>
+				</div>
+			<?php endif; ?>
 		</div>
 
+		<?php if ($recentDays > 0): ?>
+			<details class="recent-uploads" id="recentUploads" hidden>
+				<summary><span class="recent-title"><i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i> <?= _h('up.recent_title') ?></span> <span class="option-chip" id="recentCount"></span></summary>
+				<div class="recent-body">
+					<div id="recentList"></div>
+					<div class="recent-foot">
+						<small><?= _h('up.recent_hint', ['time' => Lang::days($recentDays)]) ?></small>
+						<button type="button" class="queue-btn" id="recentClear"><i class="fa-solid fa-broom" aria-hidden="true"></i> <?= _h('home.clear_results') ?></button>
+					</div>
+				</div>
+			</details>
+		<?php endif; ?>
+
 		<?php
-		// pt 9: the upload page is where a visitor meets the limits, so it is where a bigger
-		// plan is worth mentioning — as a teaser that links to the full page, not a second
-		// pricing table to keep in sync.
 		$premiumTeaser = Database::getSetting('premium_enabled', '0') === '1'
 			&& Database::getSetting('premium_show_home', '1') === '1';
 		?>
@@ -192,42 +189,20 @@ $homeNotice = [
 
 		<?= AdRenderer::zone('home_bottom') ?>
 
-		<div class="captcha-overlay" id="captchaOverlay">
-			<div class="captcha-box">
-				<h3><?= _h('captcha.title') ?></h3>
-				<p><?= _h('captcha.subtitle') ?></p>
-				<div class="captcha-widget" id="captchaWidget"></div>
-				<div class="captcha-error" id="captchaError" role="alert"><?= _h('captcha.failed') ?></div>
-				<div class="captcha-loading" id="captchaLoading"><?= _h('common.loading') ?></div>
-				<div class="captcha-actions">
-					<button class="btn" id="captchaCancel" type="button"><?= _h('common.cancel') ?></button>
-				</div>
-			</div>
-		</div>
-
+		</main>
 		<?php require __DIR__ . '/../src/includes/site_footer.php'; ?>
 	</div>
 
 	<?php require_once __DIR__ . '/../src/includes/auth_modal.php'; ?>
 	<?php require_once __DIR__ . '/../src/includes/auth_scripts.php'; ?>
 
-	<div class="toast" id="toast">
-		<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
-			<path d="M22 11.08V12a10 10 0 1 1-5.93-9.14" />
-			<polyline points="22 4 12 14.01 9 11.01" />
-		</svg>
-		<span id="toastText"><?= _h('home.toast_copied') ?></span>
-	</div>
-
-	<!-- QR overlay. Shared by the per-file QR and the "collection created" result; the extra
-	     actions below only appear for the latter (see showCollectionResult). -->
 	<div class="captcha-overlay" id="qrOverlay">
 		<div class="captcha-box qr-box">
 			<h3><?= _h('qr.title') ?></h3>
 			<p><?= _h('qr.subtitle') ?></p>
 			<div id="qrHolder" class="qr-holder"></div>
 			<div id="qrLink" class="qr-link"></div>
-			<div class="qr-actions" id="qrActions">
+			<div class="qr-actions">
 				<a class="btn" id="qrOpenBtn" href="#" target="_blank" style="display:none;">
 					<i class="fa-solid fa-up-right-from-square"></i> <?= _h('qr.open') ?>
 				</a>
@@ -242,25 +217,18 @@ $homeNotice = [
 		</div>
 	</div>
 
-		<!-- Per-file password overlay (set from the upload result) -->
 		<div class="captcha-overlay" id="pwSetOverlay">
 			<div class="captcha-box pw-box">
 				<h3 id="pwSetTitle"><?= _h('pwset.title') ?></h3>
-				<p><?= _h('pwset.file_label') ?> <strong id="pwSetFileName"></strong></p>
+				<p><?= _h('pwset.file_label') ?> <strong id="pwSetFileName"></strong><br>
+					<small><?= _h(FilePasswords::namesHidden() ? 'pwset.name_hidden' : 'pwset.name_visible') ?></small></p>
 				<form id="pwSetForm">
 					<input type="password" id="pwSetInput" class="pw-set-input" maxlength="1024" placeholder="<?= _h('pwset.placeholder') ?>"
-						aria-label="<?= _h('pwset.placeholder') ?>" autocomplete="new-password" minlength="8">
-					<div class="pwd-meter"><div class="pwd-meter-fill" id="pwSetBar"></div></div>
-					<ul class="pwd-reqs pw-set-reqs">
-						<li id="pwSetReqLen"><?= _h('pwd.req_len') ?></li>
-						<li id="pwSetReqUpper"><?= _h('pwd.req_upper') ?></li>
-						<li id="pwSetReqDigit"><?= _h('pwd.req_digit') ?></li>
-						<li id="pwSetReqSpec"><?= _h('pwd.req_special') ?></li>
-					</ul>
+						aria-label="<?= _h('pwset.placeholder') ?>" autocomplete="new-password">
+					<?= passwordChecklist('pwSet', 8, 'pw-set-reqs') ?>
 					<input type="password" id="pwSetInput2" class="pw-set-input" maxlength="1024" placeholder="<?= _h('pwd.repeat') ?>"
 						aria-label="<?= _h('pwd.repeat') ?>" autocomplete="new-password">
-					<div id="pwSetMatch" class="field-status"></div>
-					<!-- Shown only when more than one file was uploaded (pt 9). -->
+					<div id="pwSetPassMatch" class="field-status"></div>
 					<label class="coll-check pw-apply-all" id="pwSetApplyAllRow" style="display:none;">
 						<input type="checkbox" id="pwSetApplyAll">
 						<span><?= _h('pwset.apply_all') ?></span>
@@ -278,9 +246,6 @@ $homeNotice = [
 			</div>
 		</div>
 
-		<!-- Collection overlay (pt 16): the upload page used to create a collection the instant
-		     the button was pressed, with an auto-generated name and no sharing options. It now
-		     asks for the same details the panel does before creating anything. -->
 		<div class="captcha-overlay" id="collOverlay">
 			<div class="captcha-box coll-box">
 				<h3><?= _h('panel.cc.title') ?></h3>
@@ -290,8 +255,6 @@ $homeNotice = [
 						<label for="collName"><?= _h('panel.cc.name') ?></label>
 						<input type="text" id="collName" class="pw-set-input" placeholder="<?= _h('panel.cc.name_ph') ?>" maxlength="255">
 					</div>
-					<!-- pt 1: password prompts for protected files, shown only when the install does
-					     not exempt files uploaded in this very session (collection_upload_exempt). -->
 					<div id="collLocked" class="coll-locked" style="display:none;">
 						<strong><i class="fa-solid fa-lock"></i> <?= _h('panel.cc.locked_title') ?></strong>
 						<p><?= _h('panel.cc.locked_intro') ?></p>
@@ -310,7 +273,7 @@ $homeNotice = [
 					<div class="coll-field">
 						<label for="collLimitAction"><?= _h('panel.fo.on_limit') ?></label>
 						<select id="collLimitAction" class="pw-set-input">
-							<option value="keep"><?= _h('panel.fo.on_limit_keep') ?></option>
+							<option value="keep"><?= _h('panel.cc.on_limit_keep') ?></option>
 							<option value="delete"><?= _h('panel.fo.on_limit_coll_delete') ?></option>
 						</select>
 					</div>
@@ -320,19 +283,13 @@ $homeNotice = [
 					</label>
 					<div class="coll-field">
 						<label for="collPassword"><?= _h('panel.cc.password') ?></label>
-						<input type="password" id="collPassword" class="pw-set-input" maxlength="1024" placeholder="<?= _h('panel.fo.password_ph') ?>"
-							autocomplete="new-password" minlength="8">
+						<input type="password" id="collPassword" class="pw-set-input" maxlength="1024" placeholder="<?= _h('panel.cc.pw_none') ?>"
+							autocomplete="new-password">
 					</div>
-					<div class="pwd-meter"><div class="pwd-meter-fill" id="collPwBar"></div></div>
-					<ul class="pwd-reqs pw-set-reqs">
-						<li id="collReqLen"><?= _h('pwd.req_len') ?></li>
-						<li id="collReqUpper"><?= _h('pwd.req_upper') ?></li>
-						<li id="collReqDigit"><?= _h('pwd.req_digit') ?></li>
-						<li id="collReqSpec"><?= _h('pwd.req_special') ?></li>
-					</ul>
+					<?= passwordChecklist('coll', 8, 'pw-set-reqs') ?>
 					<input type="password" id="collPassword2" class="pw-set-input" maxlength="1024" placeholder="<?= _h('pwd.repeat') ?>"
 						aria-label="<?= _h('pwd.repeat') ?>" autocomplete="new-password">
-					<div id="collMatch" class="field-status"></div>
+					<div id="collPassMatch" class="field-status"></div>
 					<div id="collError" class="pw-set-error" role="alert" style="display:none;"></div>
 					<div class="pw-set-actions">
 						<button type="button" class="btn" id="collCancelBtn"><?= _h('common.cancel') ?></button>
@@ -342,39 +299,44 @@ $homeNotice = [
 			</div>
 		</div>
 
-	<?php
-	$indexBootstrap = json_encode([
+	<?= PublicPage::data('indexBootstrap', [
 		'appUrl' => $appUrl,
 		'apiUrl' => $appUrl . '/api.php',
 		'uploadUrl' => $appUrl . '/api/upload',
-		'guestLimitMB' => GUEST_MAX_FILE_SIZE_MB,
+		'partSize' => (int) Database::getSetting('upload_resume_hours', 24) > 0
+			? max(1, (int) Database::getSetting('upload_part_mb', 16)) * 1048576
+			: 0,
+		'guestLimitMB' => $guestLimitMB,
 		'userLimitMB' => $userLimitMB,
-		'guestLimitFiles' => $guestLimitFiles,
-		'userLimitFiles' => $userLimitFiles,
 		'maxSizeMB' => $maxSizeMB,
-		'maxFiles' => $maxFiles,
-		'blockedExtensions' => $blockedExtList,
-		'loggedIn' => (bool) $currentUser,
-		// Enforced server-side; this only decides whether the form asks up front.
+		'blockedExtensions' => UploadRefusal::blockedExtensions(),
+		'parallel' => SiteOptions::number('upload_parallel'),
+		'keepResults' => SiteOptions::on('upload_keep_results'),
+		'batchFiles' => SiteOptions::number('upload_batch'),
+		'recentDays' => $recentDays,
+		'folders' => SiteOptions::on('upload_folders'),
+		'collectionMax' => CollectionRepository::MAX_MEMBERS,
+		'collectionScripts' => $collectionScripts,
 		'collUploadExempt' =>
 			Database::getSetting('collection_upload_exempt', '1') === '1',
-	], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
-	if ($indexBootstrap === false) {
-		$indexBootstrap = '{}';
-	}
-	?>
-	<div id="indexBootstrap" hidden
-		data-config="<?= htmlspecialchars(
-			$indexBootstrap,
-			ENT_QUOTES | ENT_SUBSTITUTE,
-			'UTF-8'
-		) ?>"></div>
+	]) ?>
 	<script src="<?= $appUrl ?>/assets/js/util.js?v=<?= APP_VERSION ?>"></script>
 	<script src="<?= $appUrl ?>/assets/js/api.js?v=<?= APP_VERSION ?>"></script>
 	<script src="<?= $appUrl ?>/assets/js/ui.js?v=<?= APP_VERSION ?>"></script>
 	<script src="<?= $appUrl ?>/assets/js/notifications.js?v=<?= APP_VERSION ?>" defer></script>
 	<script src="<?= $appUrl ?>/assets/js/file-icons.js?v=<?= APP_VERSION ?>"></script>
-	<?php /* captcha.js came in with auth_scripts.php above. */ ?>
+	<?php ?>
+	<script src="<?= $appUrl ?>/assets/js/upload-options.js?v=<?= APP_VERSION ?>"></script>
+	<script src="<?= $appUrl ?>/assets/js/upload-sources.js?v=<?= APP_VERSION ?>"></script>
+	<script src="<?= $appUrl ?>/assets/js/upload-session.js?v=<?= APP_VERSION ?>"></script>
+	<script src="<?= $appUrl ?>/assets/js/upload-parts.js?v=<?= APP_VERSION ?>"></script>
+	<script src="<?= $appUrl ?>/assets/js/uploader.js?v=<?= APP_VERSION ?>"></script>
+	<script src="<?= $appUrl ?>/assets/js/recent-uploads.js?v=<?= APP_VERSION ?>"></script>
+	<script src="<?= $appUrl ?>/assets/js/upload-results.js?v=<?= APP_VERSION ?>"></script>
+	<script src="<?= $appUrl ?>/assets/js/upload-password.js?v=<?= APP_VERSION ?>"></script>
+	<?php foreach ($currentUser ? $collectionScripts : [] as $address): ?>
+		<script src="<?= $address ?>"></script>
+	<?php endforeach; ?>
 	<script src="<?= $appUrl ?>/assets/js/index.js?v=<?= APP_VERSION ?>"></script>
 	<?= AdRenderer::scripts() ?>
 

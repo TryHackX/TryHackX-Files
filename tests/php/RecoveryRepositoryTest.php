@@ -1,8 +1,5 @@
 <?php
 
-/**
- * RecoveryRepository: per-IP attempt throttle + short-lived single-user reset tokens.
- */
 final class RecoveryRepositoryTest extends RepoTestCase
 {
 	protected function setUp(): void
@@ -23,10 +20,9 @@ final class RecoveryRepositoryTest extends RepoTestCase
 		Database::logRecoveryAttempt('203.0.113.9');
 		Database::logRecoveryAttempt('203.0.113.9');
 		$this->assertSame(2, Database::getRecoveryAttemptsCount('203.0.113.9', 48));
-		$this->assertSame(0, Database::getRecoveryAttemptsCount('203.0.113.10', 48)); // different IP
+		$this->assertSame(0, Database::getRecoveryAttemptsCount('203.0.113.10', 48));
 	}
 
-	/** Only the token's hash is stored, and the link it is mailed in works once. */
 	public function testTokenIsStoredHashedAndResetsThePasswordOnce(): void
 	{
 		$token = (string) Database::createRecoveryToken(77);
@@ -37,22 +33,22 @@ final class RecoveryRepositoryTest extends RepoTestCase
 		$this->assertSame(hash('sha256', $token), $stored);
 		$this->assertNotSame($token, $stored);
 
-		$this->assertTrue(Database::consumeRecoveryTokenAndResetPassword($token, 'NewPass2!'));
-		$this->assertFalse(Database::consumeRecoveryTokenAndResetPassword($token, 'OtherPass3!'));
+		$this->assertSame(77, Database::consumeRecoveryTokenAndResetPassword($token, 'NewPass2!'));
+		$this->assertSame(0, Database::consumeRecoveryTokenAndResetPassword($token, 'OtherPass3!'));
 	}
 
 	public function testOnlyOneLiveTokenPerUser(): void
 	{
 		$first = (string) Database::createRecoveryToken(88);
-		$second = (string) Database::createRecoveryToken(88); // replaces the first
+		$second = (string) Database::createRecoveryToken(88);
 
-		$this->assertFalse(Database::consumeRecoveryTokenAndResetPassword($first, 'NewPass2!'));
-		$this->assertTrue(Database::consumeRecoveryTokenAndResetPassword($second, 'NewPass2!'));
+		$this->assertSame(0, Database::consumeRecoveryTokenAndResetPassword($first, 'NewPass2!'));
+		$this->assertSame(88, Database::consumeRecoveryTokenAndResetPassword($second, 'NewPass2!'));
 	}
 
 	public function testUnknownTokenResetsNothing(): void
 	{
-		$this->assertFalse(Database::consumeRecoveryTokenAndResetPassword('deadbeef', 'NewPass2!'));
+		$this->assertSame(0, Database::consumeRecoveryTokenAndResetPassword('deadbeef', 'NewPass2!'));
 	}
 
 	public function testResetClaimsTokenOnceAndRevokesEveryCredential(): void
@@ -79,12 +75,8 @@ final class RecoveryRepositoryTest extends RepoTestCase
 		)->execute([91, hash('sha256', 'api-key'), 'api-key', 'old', time()]);
 
 		$token = Database::createRecoveryToken(91);
-		$this->assertTrue(
-			Database::consumeRecoveryTokenAndResetPassword($token, 'NewPass2!')
-		);
-		$this->assertFalse(
-			Database::consumeRecoveryTokenAndResetPassword($token, 'OtherPass3!')
-		);
+		$this->assertSame(91, Database::consumeRecoveryTokenAndResetPassword($token, 'NewPass2!'));
+		$this->assertSame(0, Database::consumeRecoveryTokenAndResetPassword($token, 'OtherPass3!'));
 
 		$user = $pdo->query(
 			'SELECT `password_hash`,`session_version` FROM `'
@@ -106,7 +98,6 @@ final class RecoveryRepositoryTest extends RepoTestCase
 		);
 	}
 
-	/** A link issued moments ago is left alone instead of being replaced by every request. */
 	public function testRecentlyIssuedLinkIsRecognisedUntilItAgesOrExpires(): void
 	{
 		$this->assertFalse(RecoveryRepository::issuedWithin(77, 300));

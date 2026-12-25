@@ -1,236 +1,78 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const fs = require('node:fs');
-const path = require('node:path');
 const test = require('node:test');
-const vm = require('node:vm');
 
-const source = fs.readFileSync(
-	path.join(__dirname, '..', '..', 'public', 'assets', 'js', 'panel-events.js'),
-	'utf8'
-);
+const { createPage } = require('./support/page');
 
-class TestElement {
-	constructor(attributes = {}) {
-		this.attributes = { ...attributes };
-		this.children = [];
-		this.parentNode = null;
-		this.style = {};
-		this.checked = false;
-		this.hidden = false;
-		this.selected = false;
-		this.removed = false;
-	}
-
-	append(child) {
-		child.parentNode = this;
-		this.children.push(child);
-	}
-
-	hasAttribute(name) {
-		return Object.hasOwn(this.attributes, name);
-	}
-
-	getAttribute(name) {
-		return this.hasAttribute(name) ? this.attributes[name] : null;
-	}
-
-	setAttribute(name, value) {
-		this.attributes[name] = String(value);
-	}
-
-	removeAttribute(name) {
-		delete this.attributes[name];
-	}
-
-	matches(selector) {
-		const attribute = selector.match(/^\[([a-z0-9-]+)\]$/i);
-		return Boolean(attribute && this.hasAttribute(attribute[1]));
-	}
-
-	closest(selector) {
-		let current = this;
-		while (current) {
-			if (current.matches(selector)) return current;
-			current = current.parentNode;
-		}
-		return null;
-	}
-
-	querySelectorAll(selector) {
-		const attributes = Array.from(selector.matchAll(/\[([a-z0-9-]+)\]/gi))
-			.map((match) => match[1]);
-		const found = [];
-		const visit = (element) => {
-			if (attributes.some((attribute) => element.hasAttribute(attribute))) {
-				found.push(element);
-			}
-			element.children.forEach(visit);
-		};
-		this.children.forEach(visit);
-		return found;
-	}
-
-	select() {
-		this.selected = true;
-	}
-
-	remove() {
-		this.removed = true;
-	}
-}
-
-function createHarness(initialElements = []) {
-	const listeners = {};
-	const elementsById = {};
-	const documentElement = new TestElement();
-	initialElements.forEach((element) => documentElement.append(element));
-	const errors = [];
+function loadEvents(html, actions) {
 	const toasts = [];
-
-	const document = {
-		documentElement,
-		addEventListener(type, listener) {
-			listeners[type] = listener;
-		},
-		querySelectorAll(selector) {
-			return documentElement.querySelectorAll(selector);
-		},
-		getElementById(id) {
-			return elementsById[id] || null;
-		}
-	};
-	class TestMutationObserver {
-		constructor() {}
-		observe() {}
-	}
-
-	const context = {
-		console: { error: (...args) => errors.push(args) },
-		document,
-		Element: TestElement,
-		HTMLElement: TestElement,
-		MutationObserver: TestMutationObserver,
-		setTimeout,
-		clearTimeout
-	};
-	context.window = context;
-	context.FHUi = { toast: (...args) => toasts.push(args) };
-	context.t = () => 'Błąd';
-	vm.createContext(context);
-
-	return {
-		context,
-		document,
-		elementsById,
-		errors,
-		listeners,
-		toasts,
-		run() {
-			vm.runInContext(source, context, { filename: 'panel-events.js' });
-		},
-		addDynamically(element) {
-			documentElement.append(element);
-		}
-	};
+	const page = createPage({ html, globals: { t: () => 'Błąd', FHUi: { toast: (...args) => toasts.push(args) }, FHPanelActions: Object.freeze(actions) } });
+	page.run('panel-events.js');
+	return Object.assign(page, { toasts });
 }
 
-function dispatch(listener, target, properties = {}) {
-	const event = {
-		target,
-		defaultPrevented: false,
-		propagationStopped: false,
-		preventDefault() {
-			this.defaultPrevented = true;
-		},
-		stopPropagation() {
-			this.propagationStopped = true;
-		},
-		...properties
-	};
-	listener(event);
+function fire(target, type, properties = {}) {
+	const event = Object.assign({ type }, properties);
+	target.dispatchEvent(event);
 	return event;
 }
 
 test('declarative attributes invoke only explicit actions', () => {
-	const button = new TestElement({
-		'data-fh-click': "event.preventDefault(); sample('ok', 7, this.checked); return false"
-	});
-	button.checked = true;
 	const calls = [];
-	const harness = createHarness([button]);
-	harness.context.FHPanelActions = Object.freeze({
-		sample: (...args) => calls.push(args)
-	});
-
-	harness.run();
-	assert.equal(button.getAttribute('data-fh-click'), (
-		"event.preventDefault(); sample('ok', 7, this.checked); return false"
-	));
-
-	const event = dispatch(harness.listeners.click, button);
-	assert.deepEqual(calls, [['ok', 7, true]]);
+	const handler = "event.preventDefault(); sample('ok', 7, this.checked); return false";
+	const { $, errors } = loadEvents(`<input type="checkbox" checked data-fh-click="${handler}">`, { sample: (...args) => calls.push(args) });
+	const control = $('input');
+	assert.equal(control.getAttribute('data-fh-click'), handler);
+	const event = fire(control, 'click');
+	assert.deepEqual(JSON.parse(JSON.stringify(calls)), [['ok', 7, true]]);
 	assert.equal(event.defaultPrevented, true);
-	assert.equal(event.propagationStopped, true);
-	assert.deepEqual(harness.errors, []);
+	assert.equal(event._stop, true);
+	assert.deepEqual(errors, []);
 });
 
 test('event delegation handles dynamically inserted declarative controls', () => {
 	const calls = [];
-	const harness = createHarness();
-	harness.context.FHPanelActions = Object.freeze({
-		dynamicAction: (value) => calls.push(value)
-	});
-	harness.run();
-
-	const button = new TestElement({ 'data-fh-click': "dynamicAction('created later')" });
-	harness.addDynamically(button);
+	const { document } = loadEvents('', { dynamicAction: value => calls.push(value) });
+	document.body.insertAdjacentHTML('beforeend', `<button data-fh-click="dynamicAction('created later')"></button>`);
+	const button = document.querySelector('button');
 	assert.equal(button.hasAttribute('onclick'), false);
 	assert.equal(button.getAttribute('data-fh-click'), "dynamicAction('created later')");
-	dispatch(harness.listeners.click, button);
+	fire(button, 'click');
 	assert.deepEqual(calls, ['created later']);
 });
 
-test('keydown actions are delegated without inline JavaScript', () => {
-	const input = new TestElement({
-		'data-fh-keydown': "submitPanelOnEnter(event, 'fileDownload')"
-	});
+test('a form with an action is sent by the action alone, which may ask which button it was', () => {
 	const calls = [];
-	const harness = createHarness([input]);
-	harness.context.FHPanelActions = Object.freeze({
-		submitPanelOnEnter: (...args) => calls.push(args)
-	});
-	harness.run();
+	const { $ } = loadEvents('<form data-fh-submit="save(event.submitter, 1)"><input><button type="submit">Save</button></form><form id="plain"></form>', { save: (...args) => calls.push(args) });
+	const event = fire($('form'), 'submit', { submitter: $('button') });
+	assert.equal(event.defaultPrevented, true);
+	assert.deepEqual(calls, [[$('button'), 1]]);
+	fire($('form'), 'submit');
+	assert.equal(calls[1][0], null);
+	assert.ok(!fire($('#plain'), 'submit').defaultPrevented);
+});
 
-	const event = dispatch(harness.listeners.keydown, input, { key: 'Enter' });
+test('keydown actions are delegated without inline JavaScript', () => {
+	const calls = [];
+	const { $ } = loadEvents(`<input data-fh-keydown="submitPanelOnEnter(event, 'fileDownload')">`, { submitPanelOnEnter: (...args) => calls.push(args) });
+	const event = fire($('input'), 'keydown', { key: 'Enter' });
 	assert.equal(calls.length, 1);
 	assert.equal(calls[0][0], event);
 	assert.equal(calls[0][1], 'fileDownload');
 });
 
 test('a failed image hides its holder with an inline display, not the overridable hidden attribute', () => {
-	const holder = new TestElement({ class: 'qr-holder' });
-	const image = new TestElement({ 'data-fh-error': "this.parentNode.style.display='none'" });
-	holder.append(image);
-	const harness = createHarness([holder]);
-	harness.context.FHPanelActions = Object.freeze({});
-	harness.run();
-
-	dispatch(harness.listeners.error, image);
-	assert.equal(holder.style.display, 'none');
-	assert.deepEqual(harness.errors, []);
+	const { $, errors } = loadEvents(`<div class="qr-holder"><img data-fh-error="this.parentNode.style.display='none'"></div>`, {});
+	fire($('img'), 'error');
+	assert.equal($('.qr-holder').style.display, 'none');
+	assert.deepEqual(errors, []);
 });
 
 test('prototype functions and unsupported expressions are rejected', () => {
-	const inherited = new TestElement({ 'data-fh-click': 'constructor()' });
-	const unsupported = new TestElement({ 'data-fh-click': 'window.alert(1)' });
-	const harness = createHarness([inherited, unsupported]);
-	harness.context.FHPanelActions = Object.freeze({});
-	harness.run();
-
-	dispatch(harness.listeners.click, inherited);
-	dispatch(harness.listeners.click, unsupported);
-	assert.equal(harness.errors.length, 2);
-	assert.equal(harness.toasts.length, 2);
+	const { $, errors, toasts } = loadEvents('<button data-fh-click="constructor()"></button><a data-fh-click="window.alert(1)"></a>', {});
+	fire($('button'), 'click');
+	fire($('a'), 'click');
+	assert.equal(errors.length, 2);
+	assert.equal(toasts.length, 2);
 });

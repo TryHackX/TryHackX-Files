@@ -1,16 +1,14 @@
 <?php
-/** Notifications panel view. Runs in views.php scope. */
+
 if (!defined('APP_ROOT')) {
 	exit;
 }
 ?>
-	<?php /* Two halves of one subject: what has been said, and what may be said. Keeping the
-	         preferences on this tab rather than in Account means the row you just muted is
-	         directly under the notification that made you want to. */ ?>
+	<?php ?>
 	<div class="section-head">
-		<h3 style="margin:0;"><i class="fa-solid fa-bell"></i> <?= _h('notif.history') ?>
+		<h2 style="margin:0;"><i class="fa-solid fa-bell"></i> <?= _h('notif.history') ?>
 			<span class="badge badge-muted" id="notifUnreadBadge" style="display:none;">0</span>
-		</h3>
+		</h2>
 		<div class="section-head-actions">
 			<div class="range-picker" id="notifFilter">
 				<button type="button" class="range-btn active" data-filter="all" data-notification-action="filter"><?= _h('notif.filter_all') ?></button>
@@ -27,7 +25,7 @@ if (!defined('APP_ROOT')) {
 	<div class="pagination" id="notifPagination"></div>
 
 	<div class="settings-section" style="margin-top:28px;">
-		<h3><i class="fa-solid fa-sliders"></i> <?= _h('notif.prefs_title') ?></h3>
+		<h2><i class="fa-solid fa-sliders"></i> <?= _h('notif.prefs_title') ?></h2>
 		<p style="color:var(--text-muted); margin:-6px 0 14px;"><?= _h('notif.prefs_hint') ?></p>
 		<div class="table-wrap">
 			<table class="notif-prefs">

@@ -1,75 +1,33 @@
 <?php
 
-/**
- * Verify every DB file row against its exact local object and SHA-256 manifest.
- *
- * Usage:
- *   php scripts/check-storage-integrity.php
- *   php scripts/check-storage-integrity.php --repair-missing
- *   php scripts/check-storage-integrity.php --json   (the full report as JSON, for scripts)
- *
- * The default is read-only. --repair-missing hashes a legacy object only when its exact
- * database filename and size match, then writes the versioned manifest atomically.
- */
-
 if (PHP_SAPI !== 'cli') {
 	http_response_code(403);
 	exit("This script is CLI-only.\n");
 }
 
 require_once dirname(__DIR__) . '/src/includes/CliGuard.php';
-CliGuard::refuseRoot('--repair-missing');
+CliGuard::refuseRoot(['--repair-missing', '--remove-orphans']);
 
-// See scripts/mail-worker.php: `register_argc_argv` is Off in Debian's default php.ini, so
-// static analysis reports $argv as possibly undefined even though the CLI SAPI always sets it.
 $argv = $_SERVER['argv'] ?? [];
 
-$projectRoot = dirname(__DIR__);
-$configLocal = $projectRoot . '/config/config.local.php';
-if (!is_file($configLocal)) {
-	fwrite(STDERR, "config.local.php not found — is the app installed?\n");
-	exit(1);
-}
-require_once $configLocal;
+require_once dirname(__DIR__) . '/src/includes/CliBootstrap.php';
+$pdo = CliBootstrap::start();
+require_once dirname(__DIR__) . '/src/includes/StorageOrphans.php';
 
-$resolveRoot = static function (string $constant, string $fallback) use ($projectRoot): string {
-	$value = defined($constant) ? trim((string) constant($constant)) : $fallback;
-	$value = str_replace('\\', '/', rtrim($value, '/\\'));
-	$absolute = str_starts_with($value, '/')
-		|| str_starts_with($value, '//')
-		|| preg_match('/\A[A-Za-z]:\//', $value) === 1;
-	return $absolute ? $value : $projectRoot . '/' . $value;
-};
-if (!defined('UPLOADS_DIR')) {
-	define('UPLOADS_DIR', $resolveRoot('UPLOADS_PATH', 'uploads'));
-}
-if (!defined('DATA_DIR')) {
-	define('DATA_DIR', $resolveRoot('DATA_PATH', 'data'));
-}
-
-require_once $projectRoot . '/src/includes/Database.php';
-require_once $projectRoot . '/src/includes/StorageManifest.php';
-
-$repair = in_array('--repair-missing', $argv, true);
-$unknown = array_values(array_filter(
-	array_slice($argv, 1),
-	static fn(string $arg): bool => $arg !== '--repair-missing' && $arg !== '--json'
-));
+$unknown = array_diff(array_slice($argv, 1), ['--repair-missing', '--remove-orphans', '--force', '--json']);
 if ($unknown) {
 	fwrite(STDERR, 'Unknown option: ' . implode(', ', $unknown) . PHP_EOL);
 	exit(64);
 }
-
-$pdo = Database::getInstance();
-if (!$pdo) {
-	fwrite(STDERR, "Cannot connect to the database.\n");
-	exit(1);
-}
+$repair = in_array('--repair-missing', $argv, true);
+$remove = in_array('--remove-orphans', $argv, true);
 
 $checked = 0;
 $repaired = 0;
 $invalidCount = 0;
 $invalid = [];
+$removed = 0;
+$refused = false;
 try {
 	$stmt = $pdo->query(
 		'SELECT `id`,`original_name`,`size` FROM `' . Database::table('files') . '` ORDER BY `id`'
@@ -96,23 +54,36 @@ try {
 			$repaired++;
 		}
 	}
+	['orphans' => $orphans, 'folders' => $folders] = StorageOrphans::find($pdo);
+	$refused = $remove && count($orphans) * 2 > $folders && !in_array('--force', $argv, true);
+	if ($remove && !$refused) {
+		foreach (array_keys($orphans) as $id) {
+			if (FileDeletion::purgeFileArtifacts((string) $id)) {
+				unset($orphans[$id]);
+				$removed++;
+			}
+		}
+	}
 } catch (Throwable $e) {
 	fwrite(STDERR, "Storage integrity report failed: {$e->getMessage()}\n");
 	exit(1);
 }
 
-$result = [
-	'success' => $invalidCount === 0,
-	'uploads_dir' => UPLOADS_DIR,
-	'checked_files' => $checked,
-	'repaired_manifests' => $repaired,
-	'invalid_count' => $invalidCount,
-	'invalid_file_ids' => $invalid,
-];
+$clean = $invalidCount === 0 && $orphans === [];
 if (in_array('--json', $argv, true)) {
-	fwrite(STDOUT, json_encode($result, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . PHP_EOL);
+	fwrite(STDOUT, json_encode([
+		'success' => $clean,
+		'uploads_dir' => UPLOADS_DIR,
+		'checked_files' => $checked,
+		'repaired_manifests' => $repaired,
+		'invalid_count' => $invalidCount,
+		'invalid_file_ids' => $invalid,
+		'orphan_count' => count($orphans),
+		'orphan_bytes' => array_sum($orphans),
+		'orphans' => (object) array_slice($orphans, 0, 100, true),
+		'orphans_removed' => $removed,
+	], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . PHP_EOL);
 } else {
-	// For a person at the terminal; the exit code is the same either way.
 	fwrite(STDOUT, sprintf(
 		"Checked %d file(s) in %s: %d invalid, %d manifest(s) written.\n",
 		$checked,
@@ -126,5 +97,25 @@ if (in_array('--json', $argv, true)) {
 	if ($invalidCount > count($invalid)) {
 		fwrite(STDOUT, sprintf("  ... and %d more.\n", $invalidCount - count($invalid)));
 	}
+	fwrite(STDOUT, sprintf(
+		"Folders that belong to no file, older than a day: %d (%s MiB), %d removed.\n",
+		count($orphans),
+		number_format(array_sum($orphans) / 1048576, 1, '.', ''),
+		$removed
+	));
+	foreach (array_slice($orphans, 0, 100, true) as $id => $bytes) {
+		fwrite(STDOUT, sprintf("  orphan: %s  %s MiB\n", $id, number_format($bytes / 1048576, 1, '.', '')));
+	}
+	if ($orphans !== [] && !$remove) {
+		fwrite(STDOUT, "Remove them for good with --remove-orphans.\n");
+	}
 }
-exit($invalidCount === 0 ? 0 : 2);
+if ($refused) {
+	fwrite(STDERR, sprintf(
+		"Nothing removed: %d of %d folders look orphaned. Check UPLOADS_PATH and the database first,\n"
+		. "then add --force if they really belong to nothing.\n",
+		count($orphans),
+		$folders
+	));
+}
+exit($clean ? 0 : 2);

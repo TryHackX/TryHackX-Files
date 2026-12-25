@@ -1,94 +1,117 @@
 <?php
 
-/**
- * Migration publication is fail-closed: an incomplete contract never becomes ready, and every
- * attempt leaves an operator-visible journal entry.
- */
 final class MigrationJournalTest extends RepoTestCase
 {
 	protected function setUp(): void
 	{
-		// Earlier repository tests intentionally replace system-group data with tiny fixtures.
-		// Force a real contract pass so this class starts from the same invariant as production.
 		Database::setSetting('schema_contract_checked_at', '0');
 		Database::migrate();
 		Database::invalidateSettingsCache();
+	}
 
-		// The group-repository tests intentionally exercise arbitrary operator permission
-		// edits. The publication-boundary matrix below simulates a historical upgrade and
-		// therefore needs the one-time v24/v31 upgrade postconditions as its own fixture,
-		// rather than depending on whichever editable group state a previous test left behind.
-		$pdo = Database::getInstance();
-		$groups = Database::table('groups');
-		$rows = $pdo->query(
-			"SELECT `id`, `slug`, `permissions` FROM `{$groups}`"
-		)->fetchAll(PDO::FETCH_ASSOC);
-		$update = $pdo->prepare("UPDATE `{$groups}` SET `permissions` = ? WHERE `id` = ?");
-		foreach ($rows as $row) {
-			if (($row['slug'] ?? null) === 'guest') {
-				continue;
-			}
-			$permissions = array_filter(array_map(
-				'trim',
-				explode(',', (string) $row['permissions'])
-			));
-			$permissions = array_merge($permissions, [
-				'myfiles.collections',
-				'myfiles.coll_create',
-				'myfiles.coll_add',
-				'myfiles.coll_delete',
-				'ads.buy',
-			]);
-			$update->execute([
-				Permissions::serialize($permissions),
-				(int) $row['id'],
-			]);
-		}
-		$plans = Database::table('plans');
-		foreach (['free' => 'user', 'guest' => 'guest'] as $kind => $slug) {
-			$exists = $pdo->prepare(
-				"SELECT `id` FROM `{$plans}` WHERE `kind` = ? AND `is_system` = 1 LIMIT 1"
-			);
-			$exists->execute([$kind]);
-			if ($exists->fetchColumn()) {
-				continue;
-			}
-			$groupId = $pdo->prepare("SELECT `id` FROM `{$groups}` WHERE `slug` = ?");
-			$groupId->execute([$slug]);
-			$pdo->prepare(
-				"INSERT INTO `{$plans}`
-				 (`name`, `kind`, `group_id`, `checkout_type`, `auto_content`,
-				  `show_limits`, `is_system`, `enabled`, `sort_order`, `created_at`)
-				 VALUES (?, ?, ?, 'none', 1, 1, 1, 0, ?, ?)"
-			)->execute([
-				ucfirst($kind),
-				$kind,
-				$groupId->fetchColumn() ?: null,
-				$kind === 'guest' ? -2 : -1,
-				time(),
-			]);
+	private function assertStepCompleted(int $version, int $attempts = 1): void
+	{
+		$stmt = Database::getInstance()->prepare(
+			"SELECT `status`, `attempts`, `last_error` FROM `" . Database::table('migration_journal') . "` WHERE `version` = ?"
+		);
+		$stmt->execute([$version]);
+		$row = $stmt->fetch(PDO::FETCH_ASSOC);
+		$this->assertIsArray($row, "no journal entry of step {$version}");
+		$this->assertSame('completed', $row['status']);
+		$this->assertGreaterThanOrEqual($attempts, (int) $row['attempts']);
+		$this->assertNull($row['last_error']);
+	}
+
+	public function testEachVersionHasAContractAndTheDatabaseKeepsAllOfThem(): void
+	{
+		$this->assertSame(range(1, Database::CURRENT_SCHEMA_VERSION), array_keys(SchemaContracts::steps()));
+		$this->assertSame([], Database::schemaContractProblems());
+	}
+
+	public function testTheCodeKnowsTheContractsWithoutLoadingThem(): void
+	{
+		$this->assertSame(
+			SchemaContracts::hash(),
+			Database::SCHEMA_CONTRACT,
+			'a contract has changed: a version that was released gets a new step instead, otherwise put this value into Database::SCHEMA_CONTRACT'
+		);
+	}
+
+	public function testNoStepIsWrittenForAVersionThatDoesNotExist(): void
+	{
+		$steps = array_filter(
+			array_map(static fn(ReflectionMethod $method): string => $method->getName(), (new ReflectionClass(MigrationSteps::class))->getMethods()),
+			static fn(string $name): bool => preg_match('/^step\d+$/', $name) === 1
+		);
+		$known = array_map(static fn(int $version): string => "step{$version}", range(2, Database::CURRENT_SCHEMA_VERSION));
+		$this->assertSame([], array_values(array_diff($steps, $known)));
+		foreach (array_diff($known, $steps) as $withoutCode) {
+			$version = (int) substr($withoutCode, 4);
+			$settled = SchemaContracts::steps()[$version] !== [] || $version === 55 || $version === 67;
+			$this->assertTrue($settled, "version {$version} changes nothing");
 		}
 	}
 
-	public function testCurrentSchemaSatisfiesEveryDeclaredHistoricalContract(): void
+	/** @return array<string, array<string, string>> */
+	private static function schemaOutline(): array
 	{
-		$contractsMethod = new ReflectionMethod(Database::class, 'migrationStepContracts');
-		$contracts = $contractsMethod->invoke(null);
-		$this->assertSame(range(2, Database::CURRENT_SCHEMA_VERSION), array_keys($contracts));
+		$pdo = Database::getInstance();
+		$prefix = str_replace('_', '\\_', defined('DB_PREFIX') ? DB_PREFIX : '');
+		$outline = [];
+		foreach ($pdo->query(
+			"SELECT `TABLE_NAME`, `COLUMN_NAME`, `COLUMN_TYPE`, `IS_NULLABLE`, `COLUMN_DEFAULT`, `EXTRA`
+			 FROM information_schema.COLUMNS WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` LIKE '{$prefix}%'"
+		) as $row) {
+			$outline[$row['TABLE_NAME']]['column ' . $row['COLUMN_NAME']] = $row['COLUMN_TYPE']
+				. ($row['IS_NULLABLE'] === 'YES' ? ' NULL' : ' NOT NULL')
+				. ' DEFAULT ' . ($row['COLUMN_DEFAULT'] ?? 'none') . ' ' . $row['EXTRA'];
+		}
+		foreach ($pdo->query(
+			"SELECT `TABLE_NAME`, `INDEX_NAME`, MAX(`NON_UNIQUE`) AS `NON_UNIQUE`,
+			        GROUP_CONCAT(`COLUMN_NAME` ORDER BY `SEQ_IN_INDEX`) AS `COLUMNS`
+			 FROM information_schema.STATISTICS WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` LIKE '{$prefix}%'
+			 GROUP BY `TABLE_NAME`, `INDEX_NAME`"
+		) as $row) {
+			$outline[$row['TABLE_NAME']]['index ' . $row['INDEX_NAME']] = ($row['NON_UNIQUE'] ? '' : 'unique ') . $row['COLUMNS'];
+		}
+		ksort($outline);
+		array_walk($outline, static fn(array &$table): bool => ksort($table));
+		return $outline;
+	}
 
-		$problemsMethod = new ReflectionMethod(Database::class, 'migrationStepProblems');
+	private static function dropTables(PDO $pdo): void
+	{
+		$pdo->exec('SET FOREIGN_KEY_CHECKS=0');
+		foreach ($pdo->query('SHOW TABLES')->fetchAll(PDO::FETCH_COLUMN) as $table) {
+			$pdo->exec("DROP TABLE `{$table}`");
+		}
+		$pdo->exec('SET FOREIGN_KEY_CHECKS=1');
+	}
+
+	public function testADatabaseOfTheFirstPublicReleaseBecomesLikeAFreshOne(): void
+	{
 		$pdo = Database::getInstance();
 		$prefix = defined('DB_PREFIX') ? DB_PREFIX : '';
-		foreach (array_keys($contracts) as $version) {
-			$this->assertSame(
-				[],
-				$problemsMethod->invoke(null, $pdo, $prefix, $version),
-				"Current schema violates the historical contract for migration {$version}."
-			);
+		$fresh = self::schemaOutline();
+		self::dropTables($pdo);
+		foreach (file(__DIR__ . '/fixtures/schema-62.txt', FILE_IGNORE_NEW_LINES) as $statement) {
+			$pdo->exec($statement);
+		}
+		Database::invalidateSettingsCache();
+		try {
+			$this->assertNotEquals($fresh, self::schemaOutline());
+			Database::migrate();
+			$this->assertEquals($fresh, self::schemaOutline());
+			Database::setSetting('user_activation_mode', 'auto');
+			$this->assertTrue(Database::registerUser('upgraded', 'upgraded@example.test', self::USER_PASSWORD)['success']);
+		} finally {
+			self::dropTables($pdo);
+			Database::createTables($prefix);
+			Database::invalidateSettingsCache();
+			Database::migrate();
 		}
 	}
 
-	/** Seeded data that breaks a step's contract is reported, step by step, without migrating. */
 	public function testSchemaContractProblemsNamesSeededDrift(): void
 	{
 		$this->assertSame([], Database::schemaContractProblems());
@@ -105,117 +128,181 @@ final class MigrationJournalTest extends RepoTestCase
 		$this->assertSame([], Database::schemaContractProblems());
 	}
 
-	public function testRepresentativeHistoricalContractSnapshotsStayStable(): void
+	public function testAVersionThatLacksAColumnIsNotRecorded(): void
 	{
-		$fixture = json_decode(
-			file_get_contents(__DIR__ . '/fixtures/migration-contract-snapshots.json'),
-			true,
-			512,
-			JSON_THROW_ON_ERROR
-		);
-		$this->assertSame(1, $fixture['format']);
-
-		$contractsMethod = new ReflectionMethod(Database::class, 'migrationStepContracts');
-		$contracts = $contractsMethod->invoke(null);
-		$foreignKeysMethod = new ReflectionMethod(Database::class, 'migrationForeignKeyRules');
-		$foreignKeys = $foreignKeysMethod->invoke(null);
-		foreach ($fixture['milestones'] as $rawMilestone => $expected) {
-			$milestone = (int) $rawMilestone;
-			$artifacts = [];
-			for ($version = 2; $version <= $milestone; $version++) {
-				foreach (($contracts[$version]['columns'] ?? []) as $table => $columns) {
-					foreach ($columns as $column) {
-						$artifacts[] = "column:{$table}.{$column}";
-					}
-				}
-				foreach (($contracts[$version]['indexes'] ?? []) as $table => $indexes) {
-					foreach ($indexes as $name => $columns) {
-						$artifacts[] = "index:{$table}.{$name}("
-							. implode(',', $columns) . ')';
-					}
-				}
-				foreach (($contracts[$version]['unique_indexes'] ?? []) as $table => $indexes) {
-					foreach ($indexes as $name) {
-						$artifacts[] = "unique-index:{$table}.{$name}";
-					}
-				}
-			}
-			if ($milestone >= 54) {
-				foreach ($foreignKeys as $name => $deleteRule) {
-					$artifacts[] = "foreign-key:{$name}:{$deleteRule}";
-				}
-			}
-			$artifacts = array_values(array_unique($artifacts));
-			sort($artifacts, SORT_STRING);
-			$serialized = json_encode(
-				$artifacts,
-				JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR
-			);
-			$this->assertSame(
-				$expected,
-				[
-					'artifact_count' => count($artifacts),
-					'sha256' => hash('sha256', $serialized),
-				],
-				"Historical contract snapshot {$milestone} changed unexpectedly."
-			);
+		$pdo = Database::getInstance();
+		$queue = Database::table('file_deletion_queue');
+		$pdo->exec("ALTER TABLE `{$queue}` DROP COLUMN `last_error`");
+		Database::setSetting('schema_version', '41');
+		try {
+			Migrator::publish(42);
+			$this->fail('A step without its column was recorded.');
+		} catch (RuntimeException $e) {
+			$this->assertStringContainsString('last_error', $e->getMessage());
 		}
+		$this->assertSame('41', (string) Database::getSetting('schema_version'));
+		Database::migrate();
+		$this->assertSame([], Database::schemaContractProblems());
 	}
 
-	public function testEveryMigrationPublicationBoundaryIsFailClosedAndRetryable(): void
+	public function testAVersionIsRecordedOnlyWhenItsStepIsDone(): void
 	{
-		$persist = new ReflectionMethod(Database::class, 'persistMigrationVersion');
+		$pdo = Database::getInstance();
+		$settings = Database::table('settings');
+		$refusal = 'fh_test_refuse_version';
 		$this->assertTrue(Database::setSetting('schema_version', '1'));
 		$this->assertTrue(Database::setSetting('schema_ready', '0'));
-
 		try {
 			foreach (range(2, Database::CURRENT_SCHEMA_VERSION) as $version) {
-				putenv("FILEHOST_TEST_FAIL_MIGRATION_BEFORE_PUBLISH={$version}");
+				$pdo->exec(
+					"CREATE TRIGGER `{$refusal}` BEFORE UPDATE ON `{$settings}` FOR EACH ROW
+					 IF NEW.`setting_key` = 'schema_version' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'refused'; END IF"
+				);
 				try {
-					$persist->invoke(null, $version);
-					$this->fail("Migration {$version} publication fault was not injected.");
-				} catch (RuntimeException $e) {
-					$this->assertStringContainsString(
-						"migration {$version} failure",
-						strtolower($e->getMessage())
-					);
+					Migrator::publish($version);
+					$this->fail("Version {$version} was recorded although the database refused it.");
+				} catch (RuntimeException) {
+				} finally {
+					$pdo->exec("DROP TRIGGER `{$refusal}`");
 				}
 				Database::invalidateSettingsCache();
-				$this->assertSame(
-					(string) ($version - 1),
-					(string) Database::getSetting('schema_version'),
-					"Migration {$version} published its number after an injected failure."
-				);
-
-				putenv('FILEHOST_TEST_FAIL_MIGRATION_BEFORE_PUBLISH');
-				$persist->invoke(null, $version);
+				$this->assertSame((string) ($version - 1), (string) Database::getSetting('schema_version'));
+				Migrator::publish($version);
 				Database::invalidateSettingsCache();
-				$this->assertSame(
-					(string) $version,
-					(string) Database::getSetting('schema_version'),
-					"Migration {$version} did not publish cleanly on retry."
-				);
+				$this->assertSame((string) $version, (string) Database::getSetting('schema_version'));
 			}
 		} finally {
-			putenv('FILEHOST_TEST_FAIL_MIGRATION_BEFORE_PUBLISH');
+			$pdo->exec("DROP TRIGGER IF EXISTS `{$refusal}`");
 		}
 
 		Database::migrate();
 		Database::invalidateSettingsCache();
-		$this->assertSame((string) Database::CURRENT_SCHEMA_VERSION, (string) Database::getSetting('schema_version'));
 		$this->assertSame('1', (string) Database::getSetting('schema_ready'));
+	}
+
+	public function testARepairKeepsTheLimitsAndPermissionsOfTheModerators(): void
+	{
+		$pdo = Database::getInstance();
+		$groups = Database::table('groups');
+		$users = Database::table('users');
+		$group = (int) $pdo->query("SELECT `id` FROM `{$groups}` WHERE `slug` = 'moderator'")->fetchColumn();
+		$chosen = ['permissions' => 'files.view_all', 'max_file_size_mb' => 777, 'storage_quota_mb' => 999];
+		$pdo->exec("UPDATE `{$groups}` SET `permissions` = 'files.view_all', `max_file_size_mb` = 777, `storage_quota_mb` = 999 WHERE `id` = {$group}");
+		$moderator = self::makeUser(['role' => 'moderator', 'staff_group_id' => null]);
+		$member = self::makeUser(['role' => 'user', 'staff_group_id' => $group]);
+		try {
+			Database::setSetting('schema_contract_checked_at', '0');
+			Database::migrate();
+
+			$this->assertEquals($chosen, $pdo->query(
+				"SELECT `permissions`, `max_file_size_mb`, `storage_quota_mb` FROM `{$groups}` WHERE `id` = {$group}"
+			)->fetch(PDO::FETCH_ASSOC));
+			$this->assertEquals([$moderator => $group, $member => null], $pdo->query(
+				"SELECT `id`, `staff_group_id` FROM `{$users}` WHERE `id` IN ({$moderator}, {$member})"
+			)->fetchAll(PDO::FETCH_KEY_PAIR));
+		} finally {
+			$pdo->exec("DELETE FROM `{$users}` WHERE `id` IN ({$moderator}, {$member})");
+			self::restoreSystemGroups();
+		}
+	}
+
+	public function testRowsOfDeletedAccountsDoNotStopTheUpgradeToForeignKeys(): void
+	{
+		$pdo = Database::getInstance();
+		foreach ($pdo->query(
+			"SELECT `TABLE_NAME`, `CONSTRAINT_NAME` FROM information_schema.TABLE_CONSTRAINTS
+			 WHERE `TABLE_SCHEMA` = DATABASE() AND `CONSTRAINT_TYPE` = 'FOREIGN KEY'"
+		)->fetchAll(PDO::FETCH_NUM) as [$table, $key]) {
+			$pdo->exec("ALTER TABLE `{$table}` DROP FOREIGN KEY `{$key}`");
+		}
+		$gone = 987654;
+		self::insertRow('webhooks', ['id' => 71, 'user_id' => $gone, 'url' => 'https://gone.example', 'secret' => 'x', 'created_at' => 1]);
+		self::insertRow('webhook_deliveries', [
+			'webhook_id' => 71, 'event_id' => str_repeat('a', 32), 'event' => 'upload', 'payload' => '{}', 'next_attempt_at' => 1, 'created_at' => 1,
+		]);
+		$this->insertFile('kept1');
+		$this->insertCollection('coll1', 'Of nobody', $gone);
+		self::insertRow('collection_files', ['collection_id' => 'coll1', 'file_id' => 'kept1']);
+		Database::setSetting('schema_version', '53');
+		Database::setSetting('schema_ready', '0');
+
+		Database::migrate();
+
+		foreach (['webhooks', 'webhook_deliveries', 'collections', 'collection_files'] as $table) {
+			$this->assertSame(0, (int) $pdo->query('SELECT COUNT(*) FROM `' . Database::table($table) . '`')->fetchColumn(), $table);
+		}
+		$this->assertSame([], Database::schemaContractProblems());
+		$this->truncate('files');
+	}
+
+	public function testAMissingTableOfTheFirstVersionIsReportedAndNotReplacedByAnEmptyOne(): void
+	{
+		$pdo = Database::getInstance();
+		$events = Database::table('security_events');
+		$pdo->exec("RENAME TABLE `{$events}` TO `{$events}_away`");
+		try {
+			Database::setSetting('schema_contract_checked_at', '0');
+			try {
+				Database::migrate();
+				$this->fail('The missing table was not noticed.');
+			} catch (RuntimeException $e) {
+				$this->assertStringContainsString("table {$events} is missing", $e->getMessage());
+			}
+			$this->assertSame([], $pdo->query("SHOW TABLES LIKE '{$events}'")->fetchAll());
+		} finally {
+			$pdo->exec("RENAME TABLE `{$events}_away` TO `{$events}`");
+		}
+		Database::migrate();
+		$this->assertSame('1', (string) Database::getSetting('schema_ready'));
+	}
+
+	public function testVisitorsDoNotPayForTheDailyCheckWhileTheHousekeepingRuns(): void
+	{
+		$checked = static fn(): int => (int) Database::getSetting('schema_contract_checked_at');
+		$beforeVisit = time() - Database::SCHEMA_RECHECK_SECONDS + 600;
+		Database::setSetting('schema_contract_checked_at', (string) $beforeVisit);
+		Database::migrate(false);
+		$this->assertSame($beforeVisit, $checked(), 'a visit within a day checks nothing');
+
+		require_once dirname(__DIR__, 2) . '/src/includes/Housekeeping.php';
+		$result = Housekeeping::run(Database::getInstance());
+		$this->assertSame('in order', $result['lines']['schema']);
+		$this->assertEqualsWithDelta(time(), $checked(), 30, 'the housekeeping checks before the day is over');
+
+		Database::setSetting('schema_contract_checked_at', (string) (time() - 3600));
+		Housekeeping::run(Database::getInstance());
+		$this->assertEqualsWithDelta(time() - 3600, $checked(), 30, 'and not at every run');
+
+		Database::setSetting('schema_contract_checked_at', (string) (time() - Database::SCHEMA_RECHECK_SECONDS - 1));
+		Database::migrate(false);
+		$this->assertEqualsWithDelta(time(), $checked(), 30, 'without housekeeping a visit checks once a day');
 	}
 
 	public function testVersion46UpgradeCreatesIndexesLeasesAndCompletesJournal(): void
 	{
 		$pdo = Database::getInstance();
-		$files = Database::table('files');
-		$active = Database::table('active_downloads');
-		$journal = Database::table('migration_journal');
-		$pdo->exec("ALTER TABLE `{$files}` DROP INDEX `idx_user_uploaded_id`");
-		$pdo->prepare(
-			"DELETE FROM `{$journal}` WHERE `version` BETWEEN 47 AND 59"
-		)->execute();
+		$pdo->exec('ALTER TABLE `' . Database::table('files') . '` ADD INDEX `idx_user_id` (`user_id`)');
+		$dropped = [
+			'files' => [[], ['idx_user_uploaded_id']],
+			'active_downloads' => [['instance_id', 'heartbeat_at'], []],
+			'webhook_deliveries' => [['event_id', 'lease_owner', 'lease_until'], []],
+			'notifications' => [['open_stack_key', 'dedupe_key'], ['uniq_open_stack', 'uniq_notification_dedupe']],
+			'download_reservations' => [['state', 'bytes_sent', 'lease_until'], []],
+			'download_tokens' => [['reservation_id', 'reserved_until', 'used_at'], []],
+		];
+		foreach ($dropped as $table => [$columns, $indexes]) {
+			$name = Database::table($table);
+			foreach ($indexes as $index) {
+				$pdo->exec("ALTER TABLE `{$name}` DROP INDEX `{$index}`");
+			}
+			foreach ($columns as $column) {
+				$pdo->exec("ALTER TABLE `{$name}` DROP COLUMN `{$column}`");
+			}
+		}
+		foreach (['download_reservation_effects', 'traffic_daily'] as $table) {
+			$pdo->exec('DROP TABLE `' . Database::table($table) . '`');
+		}
+		$pdo->exec('DELETE FROM `' . Database::table('migration_journal') . '` WHERE `version` > 46');
 		$this->assertTrue(Database::setSetting('schema_version', '46'));
 		$this->assertTrue(Database::setSetting('schema_ready', '0'));
 
@@ -224,125 +311,22 @@ final class MigrationJournalTest extends RepoTestCase
 
 		$this->assertSame((string) Database::CURRENT_SCHEMA_VERSION, (string) Database::getSetting('schema_version'));
 		$this->assertSame('1', (string) Database::getSetting('schema_ready'));
-		$index = $pdo->query("SHOW INDEX FROM `{$files}` WHERE `Key_name` = 'idx_user_uploaded_id'")
-			->fetchAll(PDO::FETCH_ASSOC);
-		$this->assertCount(3, $index);
-		$stmt = $pdo->prepare(
-			"SELECT `status`, `attempts`, `last_error` FROM `{$journal}` WHERE `version` = 47"
-		);
-		$stmt->execute();
-		$row = $stmt->fetch(PDO::FETCH_ASSOC);
-		$this->assertSame('completed', $row['status']);
-		$this->assertGreaterThanOrEqual(1, (int) $row['attempts']);
-		$this->assertNull($row['last_error']);
-		$stmt = $pdo->prepare(
-			"SELECT `status`, `attempts`, `last_error`
-			 FROM `{$journal}` WHERE `version` = 59"
-		);
-		$stmt->execute();
-		$row = $stmt->fetch(PDO::FETCH_ASSOC);
-		$this->assertSame('completed', $row['status']);
-		$this->assertGreaterThanOrEqual(1, (int) $row['attempts']);
-		$this->assertNull($row['last_error']);
-		$stmt = $pdo->prepare(
-			"SELECT `status`, `attempts`, `last_error`
-			 FROM `{$journal}` WHERE `version` = 54"
-		);
-		$stmt->execute();
-		$row = $stmt->fetch(PDO::FETCH_ASSOC);
-		$this->assertSame('completed', $row['status']);
-		$this->assertGreaterThanOrEqual(1, (int) $row['attempts']);
-		$this->assertNull($row['last_error']);
-		$effects = Database::table('download_reservation_effects');
-		$columns = $pdo->query(
-			"SHOW COLUMNS FROM `{$effects}`"
-		)->fetchAll(PDO::FETCH_COLUMN);
-		$this->assertContains('effect_type', $columns);
-		$this->assertContains('applied_at', $columns);
-		$tokens = Database::table('download_tokens');
-		$columns = $pdo->query(
-			"SHOW COLUMNS FROM `{$tokens}`"
-		)->fetchAll(PDO::FETCH_COLUMN);
-		$this->assertContains('reservation_id', $columns);
-		$this->assertContains('reserved_until', $columns);
-		$this->assertContains('used_at', $columns);
-		$stmt = $pdo->prepare(
-			"SELECT `status`, `attempts`, `last_error`
-			 FROM `{$journal}` WHERE `version` = 53"
-		);
-		$stmt->execute();
-		$row = $stmt->fetch(PDO::FETCH_ASSOC);
-		$this->assertSame('completed', $row['status']);
-		$this->assertGreaterThanOrEqual(1, (int) $row['attempts']);
-		$this->assertNull($row['last_error']);
-		$daily = Database::table('traffic_daily');
-		$columns = $pdo->query("SHOW COLUMNS FROM `{$daily}`")->fetchAll(PDO::FETCH_COLUMN);
-		$this->assertContains('day', $columns);
-		$this->assertContains('transfer_size', $columns);
-		$reservations = Database::table('download_reservations');
-		$columns = $pdo->query("SHOW COLUMNS FROM `{$reservations}`")->fetchAll(PDO::FETCH_COLUMN);
-		$this->assertContains('state', $columns);
-		$this->assertContains('bytes_sent', $columns);
-		$this->assertContains('lease_until', $columns);
-		$stmt = $pdo->prepare(
-			"SELECT `status`, `attempts`, `last_error` FROM `{$journal}` WHERE `version` = 52"
-		);
-		$stmt->execute();
-		$row = $stmt->fetch(PDO::FETCH_ASSOC);
-		$this->assertSame('completed', $row['status']);
-		$this->assertGreaterThanOrEqual(1, (int) $row['attempts']);
-		$this->assertNull($row['last_error']);
-		$stmt = $pdo->prepare(
-			"SELECT `status`, `attempts`, `last_error` FROM `{$journal}` WHERE `version` = 51"
-		);
-		$stmt->execute();
-		$row = $stmt->fetch(PDO::FETCH_ASSOC);
-		$this->assertSame('completed', $row['status']);
-		$this->assertGreaterThanOrEqual(1, (int) $row['attempts']);
-		$this->assertNull($row['last_error']);
-		$notifications = Database::table('notifications');
-		$columns = $pdo->query("SHOW COLUMNS FROM `{$notifications}`")->fetchAll(PDO::FETCH_COLUMN);
-		$this->assertContains('open_stack_key', $columns);
-		$this->assertContains('dedupe_key', $columns);
-		$stmt = $pdo->prepare(
-			"SELECT `status`, `attempts`, `last_error` FROM `{$journal}` WHERE `version` = 50"
-		);
-		$stmt->execute();
-		$row = $stmt->fetch(PDO::FETCH_ASSOC);
-		$this->assertSame('completed', $row['status']);
-		$this->assertGreaterThanOrEqual(1, (int) $row['attempts']);
-		$this->assertNull($row['last_error']);
-		$deliveries = Database::table('webhook_deliveries');
-		$columns = $pdo->query("SHOW COLUMNS FROM `{$deliveries}`")->fetchAll(PDO::FETCH_COLUMN);
-		$this->assertContains('event_id', $columns);
-		$this->assertContains('lease_owner', $columns);
-		$this->assertContains('lease_until', $columns);
-		$stmt = $pdo->prepare(
-			"SELECT `status`, `attempts`, `last_error` FROM `{$journal}` WHERE `version` = 49"
-		);
-		$stmt->execute();
-		$row = $stmt->fetch(PDO::FETCH_ASSOC);
-		$this->assertSame('completed', $row['status']);
-		$this->assertGreaterThanOrEqual(1, (int) $row['attempts']);
-		$this->assertNull($row['last_error']);
-		$columns = $pdo->query("SHOW COLUMNS FROM `{$active}`")->fetchAll(PDO::FETCH_COLUMN);
-		$this->assertContains('instance_id', $columns);
-		$this->assertContains('heartbeat_at', $columns);
-		$stmt = $pdo->prepare(
-			"SELECT `status`, `attempts`, `last_error` FROM `{$journal}` WHERE `version` = 48"
-		);
-		$stmt->execute();
-		$row = $stmt->fetch(PDO::FETCH_ASSOC);
-		$this->assertSame('completed', $row['status']);
-		$this->assertGreaterThanOrEqual(1, (int) $row['attempts']);
-		$this->assertNull($row['last_error']);
+		foreach (range(47, Database::CURRENT_SCHEMA_VERSION) as $version) {
+			$this->assertStepCompleted($version);
+		}
+		$this->assertSame([], $pdo->query('SHOW INDEX FROM `' . Database::table('files') . "` WHERE `Key_name` = 'idx_user_id'")->fetchAll());
+		$dropped['download_reservation_effects'] = [['effect_type', 'applied_at'], []];
+		$dropped['traffic_daily'] = [['day', 'transfer_size'], []];
+		foreach ($dropped as $table => [$columns, $indexes]) {
+			$name = Database::table($table);
+			$present = $pdo->query("SHOW COLUMNS FROM `{$name}`")->fetchAll(PDO::FETCH_COLUMN);
+			$this->assertSame([], array_diff($columns, $present), $table);
+			foreach ($indexes as $index) {
+				$this->assertNotEmpty($pdo->query("SHOW INDEX FROM `{$name}` WHERE `Key_name` = '{$index}'")->fetchAll(), $index);
+			}
+		}
 	}
 
-	/**
-	 * The five-minute re-check of a healthy schema runs on some visitor's request. It must not
-	 * mark the schema "not ready" (the upload server answers 503 while it says so), must not
-	 * journal or create anything, and must not make other requests queue behind it.
-	 */
 	public function testRoutineRecheckNeitherFlipsReadinessNorQueuesOtherRequests(): void
 	{
 		$pdo = Database::getInstance();
@@ -354,7 +338,6 @@ final class MigrationJournalTest extends RepoTestCase
 		Database::invalidateSettingsCache();
 		$before = $journalState();
 
-		// Another worker is already doing the re-check.
 		$other = new PDO(
 			'mysql:host=' . DB_HOST . ';dbname=' . DB_NAME . ';charset=utf8mb4',
 			DB_USER,
@@ -381,6 +364,29 @@ final class MigrationJournalTest extends RepoTestCase
 		$this->assertSame($before, $journalState(), 'a routine re-check journals nothing');
 	}
 
+	public function testAnIndexThatStoppedBeingUniqueIsNoticedAndRebuilt(): void
+	{
+		$pdo = Database::getInstance();
+		foreach (['groups' => ['uniq_slug', 'slug'], 'remember_tokens' => ['uniq_remember_series', 'series']] as $name => [$index, $column]) {
+			$table = Database::table($name);
+			$pdo->exec("ALTER TABLE `{$table}` DROP INDEX `{$index}`, ADD INDEX `{$index}` (`{$column}`)");
+			$this->assertStringContainsString("{$table}.{$index} is missing or malformed", implode("\n", Database::schemaContractProblems()));
+			Database::setSetting('schema_contract_checked_at', '0');
+			Database::migrate();
+			$this->assertSame(0, (int) $pdo->query("SHOW INDEX FROM `{$table}` WHERE `Key_name` = '{$index}'")->fetch(PDO::FETCH_ASSOC)['Non_unique']);
+		}
+	}
+
+	public function testAnIndexAForeignKeyNeedsIsRepairedInOneStatement(): void
+	{
+		$pdo = Database::getInstance();
+		$files = Database::table('files');
+		$pdo->exec("ALTER TABLE `{$files}` DROP INDEX `idx_user_uploaded_id`, ADD INDEX `idx_user_uploaded_id` (`user_id`)");
+		Database::setSetting('schema_contract_checked_at', '0');
+		Database::migrate();
+		$this->assertSame([], Database::schemaContractProblems());
+	}
+
 	public function testPublishedVersionRepairsMissingHistoricalColumnWithoutDowngrade(): void
 	{
 		$pdo = Database::getInstance();
@@ -401,15 +407,7 @@ final class MigrationJournalTest extends RepoTestCase
 		$this->assertContains('created_at', $columns);
 		$this->assertSame((string) Database::CURRENT_SCHEMA_VERSION, (string) Database::getSetting('schema_version'));
 		$this->assertSame('1', (string) Database::getSetting('schema_ready'));
-		$stmt = $pdo->prepare(
-			"SELECT `status`, `attempts`, `last_error` "
-			. "FROM `{$journal}` WHERE `version` = 44"
-		);
-		$stmt->execute();
-		$row = $stmt->fetch(PDO::FETCH_ASSOC);
-		$this->assertSame('completed', $row['status']);
-		$this->assertGreaterThan((int) $before, (int) $row['attempts']);
-		$this->assertNull($row['last_error']);
+		$this->assertStepCompleted(44, (int) $before + 1);
 	}
 
 	public function testPublishedVersionRepairsOldTableAndAlterColumnContracts(): void
@@ -444,15 +442,7 @@ final class MigrationJournalTest extends RepoTestCase
 			$pdo->query("SHOW COLUMNS FROM `{$users}`")->fetchAll(PDO::FETCH_COLUMN)
 		);
 		foreach ([10, 16] as $step) {
-			$stmt = $pdo->prepare(
-				"SELECT `status`, `attempts`, `last_error` "
-				. "FROM `{$journal}` WHERE `version` = ?"
-			);
-			$stmt->execute([$step]);
-			$row = $stmt->fetch(PDO::FETCH_ASSOC);
-			$this->assertSame('completed', $row['status']);
-			$this->assertGreaterThan($before[$step], (int) $row['attempts']);
-			$this->assertNull($row['last_error']);
+			$this->assertStepCompleted($step, $before[$step] + 1);
 		}
 	}
 
@@ -503,15 +493,7 @@ final class MigrationJournalTest extends RepoTestCase
 		$this->assertSame('bucket', (string) $primary[0]['Column_name']);
 
 		foreach ([8, 10] as $step) {
-			$stmt = $pdo->prepare(
-				"SELECT `status`, `attempts`, `last_error` "
-				. "FROM `{$journal}` WHERE `version` = ?"
-			);
-			$stmt->execute([$step]);
-			$row = $stmt->fetch(PDO::FETCH_ASSOC);
-			$this->assertSame('completed', $row['status']);
-			$this->assertGreaterThan($before[$step], (int) $row['attempts']);
-			$this->assertNull($row['last_error']);
+			$this->assertStepCompleted($step, $before[$step] + 1);
 		}
 	}
 
@@ -586,7 +568,7 @@ final class MigrationJournalTest extends RepoTestCase
 		$stmt->execute([
 			$username,
 			$email,
-			password_hash('Migration-Test-Password-42!', PASSWORD_DEFAULT),
+			self::USER_PASSWORD_HASH,
 			$now,
 			$tokenHash,
 			$now + 900,
@@ -644,7 +626,7 @@ final class MigrationJournalTest extends RepoTestCase
 		$stmt->execute([
 			$username,
 			$username . '@example.test',
-			password_hash('Migration-Test-Password-42!', PASSWORD_DEFAULT),
+			self::USER_PASSWORD_HASH,
 			$now,
 			$rawToken,
 			$now + 900,
@@ -766,21 +748,9 @@ final class MigrationJournalTest extends RepoTestCase
 
 		$this->assertSame((string) Database::CURRENT_SCHEMA_VERSION, (string) Database::getSetting('schema_version'));
 		$this->assertSame('1', (string) Database::getSetting('schema_ready'));
-		$stmt = $pdo->prepare(
-			"SELECT `status`, `attempts`, `last_error`
-			 FROM `{$journal}` WHERE `version` = 3"
-		);
-		$stmt->execute();
-		$row = $stmt->fetch(PDO::FETCH_ASSOC);
-		$this->assertSame('completed', $row['status']);
-		$this->assertGreaterThanOrEqual(2, (int) $row['attempts']);
-		$this->assertNull($row['last_error']);
+		$this->assertStepCompleted(3, 2);
 	}
 
-	/**
-	 * A failed step is not re-run by every web request: for five minutes they refuse at once,
-	 * touching nothing, and the CLI (scripts/migrate.php, the installer) retries immediately.
-	 */
 	public function testWebRequestsWaitBeforeRetryingAFailedStep(): void
 	{
 		$pdo = Database::getInstance();
@@ -803,7 +773,6 @@ final class MigrationJournalTest extends RepoTestCase
 			}
 			$afterFailure = $attempts();
 
-			// A web request right after: refused at once, nothing locked, journalled or re-run.
 			try {
 				Database::migrate(false);
 				$this->fail('A web request must not re-run a step that just failed.');
@@ -815,8 +784,6 @@ final class MigrationJournalTest extends RepoTestCase
 			Database::invalidateSettingsCache();
 			$this->assertSame('0', (string) Database::getSetting('schema_ready'));
 
-			// Once the wait is over, the next web request tries again. (Every failure is aged:
-			// earlier tests in this class leave failed rows of their own behind.)
 			$pdo->exec("UPDATE `{$journal}` SET `finished_at` = `finished_at` - 301 WHERE `status` = 'failed'");
 			try {
 				Database::migrate(false);
@@ -829,7 +796,6 @@ final class MigrationJournalTest extends RepoTestCase
 			$pdo->exec("RENAME TABLE `{$blockedReports}` TO `{$reports}`");
 		}
 
-		// The deliberate retry does not wait.
 		Database::migrate(true);
 		Database::invalidateSettingsCache();
 		$this->assertSame((string) Database::CURRENT_SCHEMA_VERSION, (string) Database::getSetting('schema_version'));
@@ -870,15 +836,27 @@ final class MigrationJournalTest extends RepoTestCase
 		);
 		$stmt->execute([$constraintName]);
 		$this->assertSame('SET NULL', $stmt->fetchColumn());
-		$stmt = $pdo->prepare(
-			"SELECT `status`, `attempts`, `last_error`
-			 FROM `{$journal}` WHERE `version` = 55"
-		);
-		$stmt->execute();
-		$row = $stmt->fetch(PDO::FETCH_ASSOC);
-		$this->assertSame('completed', $row['status']);
-		$this->assertGreaterThanOrEqual(1, (int) $row['attempts']);
-		$this->assertNull($row['last_error']);
+		$this->assertStepCompleted(55);
+	}
+
+	public function testAForeignKeyWithoutARuleIsAsGoodAsOneThatRestricts(): void
+	{
+		$pdo = Database::getInstance();
+		$files = Database::table('files');
+		$key = (string) $pdo->query(
+			"SELECT `CONSTRAINT_NAME` FROM information_schema.REFERENTIAL_CONSTRAINTS
+			 WHERE `CONSTRAINT_SCHEMA` = DATABASE() AND `TABLE_NAME` = '{$files}' AND `CONSTRAINT_NAME` LIKE '%file_owner'"
+		)->fetchColumn();
+		$make = static function (string $rule) use ($pdo, $files, $key): void {
+			$pdo->exec("ALTER TABLE `{$files}` DROP FOREIGN KEY `{$key}`");
+			$pdo->exec("ALTER TABLE `{$files}` ADD CONSTRAINT `{$key}` FOREIGN KEY (`user_id`) REFERENCES `" . Database::table('users') . "` (`id`) {$rule}");
+		};
+		$make('ON DELETE NO ACTION');
+		try {
+			$this->assertSame([], Database::schemaContractProblems());
+		} finally {
+			$make('ON DELETE RESTRICT');
+		}
 	}
 
 	public function testVersion56RepairsThePublishedMailRetentionIndex(): void
@@ -904,14 +882,6 @@ final class MigrationJournalTest extends RepoTestCase
 		);
 		$stmt->execute([$outbox]);
 		$this->assertSame(['status', 'sent_at'], $stmt->fetchAll(PDO::FETCH_COLUMN));
-		$stmt = $pdo->prepare(
-			"SELECT `status`, `attempts`, `last_error`
-			 FROM `{$journal}` WHERE `version` = 57"
-		);
-		$stmt->execute();
-		$row = $stmt->fetch(PDO::FETCH_ASSOC);
-		$this->assertSame('completed', $row['status']);
-		$this->assertGreaterThanOrEqual(1, (int) $row['attempts']);
-		$this->assertNull($row['last_error']);
+		$this->assertStepCompleted(57);
 	}
 }

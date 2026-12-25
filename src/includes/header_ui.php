@@ -1,4 +1,12 @@
 <?php require __DIR__ . '/bg_decoration.php'; ?>
+<a class="skip-link" href="#main"><?= _h('nav.skip') ?></a>
+<?php if (!empty($_SESSION['is_admin']) && MaintenanceMode::active()): ?>
+    <div class="auth-message show warning" role="status">
+        <i class="fa-solid fa-screwdriver-wrench" aria-hidden="true"></i>
+        <?= _h('error.maintenance_bar') ?>
+        <a href="<?= $appUrl ?>/panel.php?tab=settings&amp;stab=general"><?= _h('error.maintenance_open') ?></a>
+    </div>
+<?php endif; ?>
 <header>
     <a href="<?= $appUrl ?>/" class="logo">
         <div class="logo-icon">
@@ -9,52 +17,44 @@
             </svg>
         </div>
         <span class="logo-text">
-            <?= htmlspecialchars(defined('APP_NAME') ? APP_NAME : (defined('PRODUCT_NAME') ? PRODUCT_NAME : 'TryHackX Files'), ENT_QUOTES, 'UTF-8') ?>
+            <?= htmlspecialchars(filehostAppName(), ENT_QUOTES, 'UTF-8') ?>
         </span>
     </a>
+    <?php if (!empty($withCommandPalette)): ?>
+        <button class="btn-icon header-search" type="button" data-fh-click="openCmdPalette()" aria-haspopup="dialog" title="<?= _h('panel.cmd.open') ?>">
+            <i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i>
+        </button>
+    <?php endif; ?>
     <div class="header-actions">
         <?php
-        // Language switcher (Faza 4.3). Plain links carrying ?lang= so it works without JS;
-        // Lang::init() remembers the choice in a cookie, then we drop the param from the URL.
-        // pt 4: first in the row, so the switcher sits at the far left of the actions and the
-        // premium link takes the place it used to occupy.
         $__langBase = strtok($_SERVER['REQUEST_URI'] ?? '/', '?');
-        $__langQuery = $_GET;
-        // A password-reset link must not travel on in the language links: auth.js strips the
-        // token from the address bar so it is not shared by accident, and the live switch would
-        // put it straight back. `action` only opens that form (or sign-in) once.
-        unset($__langQuery['token'], $__langQuery['action']);
+        parse_str((string) parse_url((string) ($_SERVER['REQUEST_URI'] ?? ''), PHP_URL_QUERY), $__langQuery);
+        unset($__langQuery['token'], $__langQuery['action'], $__langQuery['refused'], $__langQuery['msg']);
         ?>
         <div class="lang-switch" role="group" aria-label="<?= _h('common.language') ?>">
-            <?php /* pt 6: the switcher lists what the admin chose to offer here — not every
-                     installed file, which is what it used to show (a language switched off in
-                     Settings → Languages still appeared). */ ?>
+            <?php ?>
             <?php foreach (Lang::forSwitcher() as $__code => $__name): ?>
                 <?php $__langQuery['lang'] = $__code; ?>
                 <a href="<?= htmlspecialchars($__langBase . '?' . http_build_query($__langQuery)) ?>"
                     class="lang-opt<?= Lang::current() === $__code ? ' active' : '' ?>"
-                    hreflang="<?= $__code ?>" title="<?= htmlspecialchars($__name) ?>"><?= strtoupper($__code) ?></a>
+                    <?= Lang::current() === $__code ? 'aria-current="true" ' : '' ?>hreflang="<?= $__code ?>" title="<?= htmlspecialchars($__name) ?>"><?= strtoupper($__code) ?></a>
             <?php endforeach; ?>
         </div>
         <?php
-        // pt 9: link to the plans page, when the operator turned premium on and chose to
-        // advertise it here. Kept as a plain link so it works without JS, like the switcher.
         $__premiumOn = class_exists('Database')
             && Database::getSetting('premium_enabled', '0') === '1'
             && Database::getSetting('premium_show_header', '1') === '1';
         ?>
         <?php if ($__premiumOn): ?>
-            <?php /* Icon-only on phones (base.css), so the name also lives in aria-label/title. */ ?>
+            <?php ?>
             <a href="<?= $appUrl ?>/premium" class="btn btn-premium" title="<?= _h('premium.nav') ?>" aria-label="<?= _h('premium.nav') ?>">
                 <i class="fa-solid fa-gem" aria-hidden="true"></i> <?= _h('premium.nav') ?>
             </a>
         <?php endif; ?>
-        <?php /* Between premium and the theme toggle: the bell is about this account, so it sits
-                 with the account controls rather than out with the site-wide links. Renders
-                 nothing at all for a signed-out visitor. */ ?>
+        <?php ?>
         <?php require __DIR__ . '/notification_bell.php'; ?>
-        <button class="btn-icon" type="button" data-fh-action="toggle-theme" title="<?= _h('nav.theme') ?>">
-            <svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <button class="btn-icon" type="button" data-fh-action="toggle-theme" title="<?= _h('nav.theme', ['theme' => __('theme.' . Theme::chosen())]) ?>">
+            <svg class="theme-icon is-light" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <circle cx="12" cy="12" r="5" />
                 <line x1="12" y1="1" x2="12" y2="3" />
                 <line x1="12" y1="21" x2="12" y2="23" />
@@ -65,8 +65,12 @@
                 <line x1="4.22" y1="19.78" x2="5.64" y2="18.36" />
                 <line x1="18.36" y1="5.64" x2="19.78" y2="4.22" />
             </svg>
-            <svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <svg class="theme-icon is-dark" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z" />
+            </svg>
+            <svg class="theme-icon is-auto" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <circle cx="12" cy="12" r="9" />
+                <path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" stroke="none" />
             </svg>
         </button>
         <button class="btn-icon" id="authBtn" type="button" data-fh-action="open-auth"

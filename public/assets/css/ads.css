@@ -1,8 +1,3 @@
-/* Advertising slots (Faza 8). Loaded only while the ads feature is enabled — the page
-   carries no ad markup at all when it is off, so nothing here may be load-bearing for
-   anything else. Colours ride the shared theme variables, so slots follow dark/light
-   automatically. */
-
 .ad-slot {
 	position: relative;
 	margin: 18px 0;
@@ -13,8 +8,6 @@
 	text-align: center;
 }
 
-/* Transparency label: every slot says what it is. A filled pill, not bare muted text —
-   it has to stay readable on top of whatever creative sits underneath. */
 .ad-slot-label {
 	position: absolute;
 	top: 8px;
@@ -40,8 +33,6 @@
 .ad-slot--image img {
 	max-width: 100%;
 	height: auto;
-	/* Static creatives are cover-cropped server-side to the zone box; this cap is for the
-	   one format that is not (animated GIF), so an oversized upload cannot stretch the page. */
 	max-height: 240px;
 	object-fit: cover;
 	border-radius: 8px;
@@ -55,7 +46,6 @@
 	min-height: 50px;
 }
 
-/* Admin-only zone preview shown to exempt admins instead of a live ad. */
 .ad-slot--placeholder {
 	border: 1px dashed var(--border);
 	background: transparent;
@@ -64,8 +54,6 @@
 	padding: 20px 14px;
 }
 
-/* Consent bar (runda 8): asks once before the AdSense loader may fetch. Fixed to the
-   bottom, theme-coloured, and out of the way — declining leaves the page ad-cookie-free. */
 .ads-consent {
 	position: fixed;
 	left: 12px;
@@ -85,10 +73,8 @@
 	font-size: 0.88rem;
 	color: var(--text-secondary);
 }
-.ads-consent[hidden] { display: none; }
 .ads-consent-text { max-width: 720px; }
 .ads-consent-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-/* Self-contained button styling — public pages do not all ship the panel's .btn classes. */
 .ads-consent-actions button {
 	padding: 8px 16px;
 	border-radius: 8px;

@@ -1,12 +1,5 @@
 <?php
-/**
- * ActiveDownloadRepository (Faza 5 · #2).
- *
- * Tracks in-progress downloads (Faza 2.1): concurrency limits and the admin's live
- * view / kill-switch. Extracted from the Database god-object; the matching Database::*
- * methods delegate here. Stale rows are purged by cron (cleanupExpired); the
- * concurrency count filters by timestamp so a dead download can't inflate it.
- */
+
 final class ActiveDownloadRepository
 {
 	public static function add(string $ip, string $fileId): ?int
@@ -30,15 +23,11 @@ final class ActiveDownloadRepository
 		}
 	}
 
-	/**
-	 * Refresh a stream's lease. False when the row is gone — an administrator killed the
-	 * transfer from the live list — so the streamer stops instead of carrying on unseen.
-	 */
 	public static function heartbeat(int $id): bool
 	{
 		$pdo = Database::getInstance();
 		if (!$pdo) {
-			return true; // never cut a transfer because the database blinked
+			return true;
 		}
 		$table = Database::table('active_downloads');
 		try {
@@ -69,41 +58,29 @@ final class ActiveDownloadRepository
 		}
 	}
 
-	/**
-	 * Downloads in progress for one client, counted as the upload server counts them: an IPv4
-	 * address on its own, an IPv6 one together with every address of its /64 (a client can
-	 * pick any of them at will).
-	 */
-	public static function concurrentFor(string $ip): int
+	/** @return array{0: int, 1: int} */
+	public static function running(string $ip, string $resource): array
 	{
 		$pdo = Database::getInstance();
 		if (!$pdo) {
-			return 0;
+			return [0, 0];
 		}
-		$table = Database::table('active_downloads');
-		// Ignore stale entries (> 4 h) so a dead download can't inflate the total.
-		$staleTime = time() - (4 * 3600);
 		[$sameClient, $params] = self::sameClientCondition('ip_address', $ip);
 		try {
 			$stmt = $pdo->prepare(
-				"SELECT COUNT(*) FROM `{$table}` WHERE {$sameClient} AND `heartbeat_at` > ?"
+				"SELECT COALESCE(SUM(`file_id` = ?), 0), COUNT(DISTINCT NULLIF(`file_id`, ?))
+				 FROM `" . Database::table('active_downloads') . "`
+				 WHERE {$sameClient} AND `heartbeat_at` >= ? AND `instance_id` NOT LIKE 'php-%'"
 			);
-			$stmt->execute(array_merge($params, [$staleTime]));
-			return (int) $stmt->fetchColumn();
+			$stmt->execute(array_merge([$resource, $resource], $params, [time() - 3600]));
+			$row = $stmt->fetch(PDO::FETCH_NUM) ?: [0, 0];
+			return [(int) $row[0], (int) $row[1]];
 		} catch (PDOException $e) {
-			return 0;
+			return [0, 0];
 		}
 	}
 
-	/**
-	 * SQL matching every stored address counted under $ip's throttle key (filehostThrottleKey),
-	 * the PHP twin of the upload server's _same_client_condition(). Rows keep the exact address,
-	 * which is what the live list shows; IPv6 rows are matched by their /64 network on the
-	 * packed form, so the spelling of an address cannot matter, and a row that already stores
-	 * the key itself matches too. INET6_ATON() only ever sees valid IPv6 strings.
-	 *
-	 * @return array{0: string, 1: list<string>}
-	 */
+	/** @return array{0: string, 1: list<string>} */
 	private static function sameClientCondition(string $column, string $ip): array
 	{
 		$key = filehostThrottleKey($ip);
@@ -137,13 +114,6 @@ final class ActiveDownloadRepository
 		}
 	}
 
-	/**
-	 * Uploads currently in flight (pt 8) — the mirror of listActive().
-	 *
-	 * Written by the upload server as it streams, so a row can outlive its transfer if that
-	 * process is killed mid-write. Rows untouched for a couple of minutes are therefore left
-	 * out rather than shown as live, and swept by the cleanup job.
-	 */
 	public static function listActiveUploads(int $limit = 100): array
 	{
 		$pdo = Database::getInstance();
@@ -167,10 +137,6 @@ final class ActiveDownloadRepository
 		}
 	}
 
-	/**
-	 * Mark an upload as cancelled. Keeping the row briefly lets both the Python stream and the
-	 * browser observe the same terminal state.
-	 */
 	public static function killUpload(int $id): bool
 	{
 		$pdo = Database::getInstance();
@@ -190,7 +156,6 @@ final class ActiveDownloadRepository
 		}
 	}
 
-	/** Public opaque client handle used only to stop the matching browser XHR. */
 	public static function uploadStatus(string $clientId): ?string
 	{
 		if (!preg_match('/\A[a-f0-9]{32}\z/', $clientId)) {
@@ -214,7 +179,6 @@ final class ActiveDownloadRepository
 		}
 	}
 
-	/** Drop upload rows whose writer went away without cleaning up. */
 	public static function pruneUploads(int $olderThan = 3600): int
 	{
 		$pdo = Database::getInstance();
@@ -230,7 +194,6 @@ final class ActiveDownloadRepository
 		}
 	}
 
-	/** Live list of in-progress downloads (Faza 2.1), joined with the file name. */
 	public static function listActive(int $limit = 100): array
 	{
 		$pdo = Database::getInstance();
@@ -254,10 +217,6 @@ final class ActiveDownloadRepository
 		}
 	}
 
-	/**
-	 * Sever an in-progress download by deleting its lease row. Every file and collection
-	 * response is streamed through a bounded iterator which notices the missing row.
-	 */
 	public static function kill(int $id): bool
 	{
 		$pdo = Database::getInstance();
@@ -267,7 +226,6 @@ final class ActiveDownloadRepository
 		try {
 			$stmt = $pdo->prepare("DELETE FROM `" . Database::table('active_downloads') . "` WHERE `id` = ?");
 			$stmt->execute([$id]);
-			// Saying "killed" about a transfer that had already ended would be a false report.
 			return $stmt->rowCount() === 1;
 		} catch (PDOException $e) {
 			return false;

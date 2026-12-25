@@ -1,11 +1,8 @@
-/**
- * Executable page bootstrap kept out of PHP templates so script-src does not need
- * unsafe-inline. Tokens and translations stay in inert meta/JSON elements.
- */
 (function () {
 	'use strict';
 
 	var csrfMeta = document.querySelector('meta[name="csrf-token"]');
+	var userMeta = document.querySelector('meta[name="session-user"]');
 	var apiMeta = document.querySelector('meta[name="api-base"]');
 	var token = csrfMeta ? csrfMeta.getAttribute('content') || '' : '';
 	window.CSRF_TOKEN = token;
@@ -15,11 +12,7 @@
 	window.LANG = document.documentElement.getAttribute('lang') || 'en';
 	window.I18N = data ? JSON.parse(data.textContent) : {};
 
-	/**
-	 * Translate a key. `:name` placeholders are replaced in ONE pass, so a parameter called `n`
-	 * can never eat the front of `:name` (the old sequential split/join turned
-	 * "belonging to :name" into "belonging to 12ame" when both were supplied).
-	 */
+	// One pass, so that a parameter called n cannot eat the front of :name.
 	window.t = function (key, params) {
 		var value = (window.I18N && window.I18N[key]) || key;
 		if (params) {
@@ -30,13 +23,7 @@
 		return value;
 	};
 
-	/**
-	 * Web storage that never throws.
-	 *
-	 * With site data blocked (some privacy settings, sandboxed frames) merely *reading*
-	 * `window.localStorage` raises SecurityError, which used to abort whole page scripts at load.
-	 * Each area falls back to an in-memory map for the life of the page.
-	 */
+	// With site data blocked even reading localStorage throws.
 	function safeArea(name) {
 		var memory = Object.create(null);
 		function area() {
@@ -53,7 +40,7 @@
 					try {
 						var value = store.getItem(key);
 						if (value !== null && value !== undefined) return value;
-					} catch (error) { /* fall through to memory */ }
+					} catch (error) { }
 				}
 				return Object.prototype.hasOwnProperty.call(memory, key) ? memory[key] : null;
 			},
@@ -63,7 +50,7 @@
 					try {
 						store.setItem(key, String(value));
 						return true;
-					} catch (error) { /* fall through to memory */ }
+					} catch (error) { }
 				}
 				memory[key] = String(value);
 				return false;
@@ -72,21 +59,17 @@
 				delete memory[key];
 				var store = area();
 				if (store) {
-					try { store.removeItem(key); } catch (error) { /* nothing to remove */ }
+					try { store.removeItem(key); } catch (error) { }
 				}
 			}
 		};
 	}
 	window.FHStorage = { local: safeArea('localStorage'), session: safeArea('sessionStorage') };
 
-	// The upload token is what the upload server attributes files by. The upload page keeps it
-	// in sessionStorage and in memory; signing in or out changes whose token it must be, so the
-	// sign-in and sign-out code goes through here and the upload page subscribes. Before, a
-	// token survived sign-out and later uploads in the same tab went to the previous account.
 	var uploadSessionListeners = [];
 	function announceUploadSession(token, expiresAtMs) {
 		uploadSessionListeners.forEach(function (listener) {
-			try { listener(token, expiresAtMs); } catch (error) { /* one listener cannot stop the rest */ }
+			try { listener(token, expiresAtMs); } catch (error) { }
 		});
 	}
 	window.FHUploadSession = {
@@ -100,10 +83,6 @@
 			window.FHStorage.session.remove('uploadTokenExpiry');
 			announceUploadSession('', 0);
 		},
-		/**
-		 * Same token, new owner: signing in hands the tab's upload session to the account, whose
-		 * cap is not the guest's. Subscribers read the session again.
-		 */
 		refresh: function () {
 			var token = window.FHStorage.session.get('uploadToken') || '';
 			announceUploadSession(token, token ? Number(window.FHStorage.session.get('uploadTokenExpiry')) || 0 : 0);
@@ -116,9 +95,62 @@
 		}
 	};
 
+	var sessionUser = Number(userMeta ? userMeta.getAttribute('content') : 0) || 0;
+	var plainFetch = window.fetch;
+	var refreshing = null;
+	function refreshSession() {
+		if (!refreshing) {
+			refreshing = plainFetch.call(window, window.API_BASE + '?action=session', {
+				cache: 'no-store',
+				credentials: 'same-origin'
+			}).then(function (response) {
+				return response.json();
+			}).then(function (data) {
+				if (!data || !data.csrf) return null;
+				token = data.csrf;
+				window.CSRF_TOKEN = token;
+				if (csrfMeta) csrfMeta.setAttribute('content', token);
+				document.querySelectorAll('input[name="_csrf"]').forEach(function (field) {
+					field.value = token;
+				});
+				return { userId: Number(data.user_id) || 0 };
+			}).catch(function () {
+				return null;
+			}).finally(function () {
+				refreshing = null;
+			});
+		}
+		return refreshing;
+	}
+	window.FHSession = {
+		userId: function () { return sessionUser; },
+		setUser: function (id) { sessionUser = Number(id) || 0; },
+		refresh: refreshSession
+	};
+
+	function isStaleToken(response) {
+		if (!response || response.status !== 403 || typeof response.clone !== 'function') {
+			return Promise.resolve(false);
+		}
+		return response.clone().json().then(function (data) {
+			return Boolean(data && data.code === 'csrf');
+		}, function () {
+			return false;
+		});
+	}
+
+	function sessionChanged(userId) {
+		return new Response(JSON.stringify({
+			success: false,
+			code: userId === 0 ? 'signed_out' : 'account_changed',
+			error: window.t(userId === 0 ? 'js.session_ended' : 'js.session_other')
+		}), { status: userId === 0 ? 401 : 409, headers: { 'Content-Type': 'application/json' } });
+	}
+
 	if (window.fetch && !window.fetch.__fhCsrfWrapped) {
 		var originalFetch = window.fetch;
 		var wrappedFetch = function (input, init) {
+			var self = this;
 			init = init || {};
 			var method = (
 				init.method
@@ -141,8 +173,22 @@
 						|| (input && typeof input === 'object' && input.headers)
 						|| {}
 					);
-					if (!headers.has('X-CSRF-Token')) headers.set('X-CSRF-Token', token);
+					var ownToken = headers.has('X-CSRF-Token');
+					if (!ownToken) headers.set('X-CSRF-Token', token);
 					init.headers = headers;
+					if (!ownToken && typeof input === 'string') {
+						return originalFetch.call(self, input, init).then(function (response) {
+							return isStaleToken(response).then(function (stale) {
+								if (!stale) return response;
+								return refreshSession().then(function (session) {
+									if (!session) return response;
+									if (session.userId !== sessionUser) return sessionChanged(session.userId);
+									headers.set('X-CSRF-Token', token);
+									return originalFetch.call(self, input, init);
+								});
+							});
+						});
+					}
 				}
 			}
 			return originalFetch.call(this, input, init);

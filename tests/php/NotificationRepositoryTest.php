@@ -2,11 +2,6 @@
 
 require_once PROJECT_ROOT . '/src/includes/api/NotificationController.php';
 
-/**
- * Notifications: the two behaviours everything else depends on — stacking (a hundred downloads
- * are one line that counts up, and reading it closes the stack) and the three-way preference
- * decision (operator veto → account choice → default).
- */
 final class NotificationRepositoryTest extends RepoTestCase
 {
 	private int $userId;
@@ -14,18 +9,8 @@ final class NotificationRepositoryTest extends RepoTestCase
 	protected function setUp(): void
 	{
 		$this->truncate('mail_outbox', 'notifications', 'notification_prefs');
-		// Back to the suite's baseline (all types on, no mail): tests below change the defaults
-		// on purpose, and a veto left behind would silently disable the next one.
 		applyTestNotificationDefaults();
 		$this->userId = $this->makeUser();
-	}
-
-	private function makeUser(): int
-	{
-		$name = 'notifuser' . bin2hex(random_bytes(3));
-		$res = Database::registerUser($name, $name . '@example.com', 'Str0ng!pass');
-		$this->assertTrue($res['success'], $res['error'] ?? '');
-		return (int) Database::loginUser($name, 'Str0ng!pass')['user']['id'];
 	}
 
 	public function testRepeatsOfTheSameSubjectStackIntoOneRow(): void
@@ -48,7 +33,6 @@ final class NotificationRepositoryTest extends RepoTestCase
 		$this->assertSame(2, NotificationRepository::browse($this->userId, 10)['total']);
 	}
 
-	/** Reading is what closes a stack: the next event is news again, not a bigger old number. */
 	public function testReadingClosesTheStack(): void
 	{
 		NotificationRepository::push($this->userId, 'file.downloaded', 'a.png', '', [], 'file.downloaded:a');
@@ -69,7 +53,6 @@ final class NotificationRepositoryTest extends RepoTestCase
 		$this->assertSame(2, NotificationRepository::browse($this->userId, 10)['total']);
 	}
 
-	/** A sweep that removed forty files says so once, with the count, not forty times. */
 	public function testBulkBumpRaisesTheCountInOneCall(): void
 	{
 		NotificationRepository::push($this->userId, 'file.deleted', 'old.zip', '', [], 'file.deleted:retention', 40);
@@ -123,8 +106,6 @@ final class NotificationRepositoryTest extends RepoTestCase
 		$this->assertSame(1, $res['unread']);
 	}
 
-	/* ---- preferences ---- */
-
 	public function testUnknownTypeIsNeverAllowed(): void
 	{
 		$this->assertFalse(Notifications::allows($this->userId, 'nope.nothing'));
@@ -138,7 +119,6 @@ final class NotificationRepositoryTest extends RepoTestCase
 		$this->assertFalse(Notifications::allows($this->userId, 'file.downloaded'));
 	}
 
-	/** The operator's veto is not a default — no account preference can lift it. */
 	public function testOperatorVetoBeatsTheAccountPreference(): void
 	{
 		Notifications::saveUserPrefs($this->userId, ['file.downloaded' => ['app' => true]]);
@@ -188,21 +168,12 @@ final class NotificationRepositoryTest extends RepoTestCase
 		);
 	}
 
-	/**
-	 * Embeds ship off.
-	 *
-	 * An image hotlinked into a forum post fires on every page view by every reader, so this
-	 * type has to be something an owner opts into rather than something they discover by
-	 * finding four thousand unread lines.
-	 */
 	public function testEmbedNotificationsAreOffUntilAskedFor(): void
 	{
-		// The suite's baseline turns every type on, so ask the catalogue rather than the
-		// installation: what matters here is what a fresh install would do.
 		$this->assertFalse(Notifications::TYPES['file.embedded']['app']);
 		$this->assertFalse(Notifications::TYPES['file.embedded']['mailable']);
 
-		Notifications::saveDefaults([]);   // nothing enabled anywhere
+		Database::setSetting('notification_defaults', '');
 		$this->assertFalse(Notifications::allows($this->userId, 'file.embedded'));
 
 		applyTestNotificationDefaults();
@@ -214,7 +185,39 @@ final class NotificationRepositoryTest extends RepoTestCase
 		);
 	}
 
-	/** A warning is said once, however many times the sweep re-notices the condition. */
+	public function testAListThatNeverLoadedChangesNothing(): void
+	{
+		Notifications::saveUserPrefs($this->userId, ['file.downloaded' => ['app' => false]]);
+		$before = [Notifications::defaults(), NotificationRepository::prefs($this->userId)];
+		foreach ([[], ['no.such' => ['app' => true]], ['file.downloaded' => 'yes']] as $input) {
+			$this->assertFalse(Notifications::saveDefaults($input));
+			$this->assertFalse(Notifications::saveUserPrefs($this->userId, $input));
+		}
+		$this->assertSame($before, [Notifications::defaults(), NotificationRepository::prefs($this->userId)]);
+	}
+
+	public function testASavedPartOfTheListLeavesTheRestAlone(): void
+	{
+		$before = Notifications::defaults();
+		$this->assertTrue(Notifications::saveDefaults(['file.downloaded' => ['enabled' => false]]));
+		$this->assertSame(['enabled' => false, 'app' => false, 'mail' => false], Notifications::defaults()['file.downloaded']);
+		$this->assertSame(array_diff_key($before, ['file.downloaded' => 1]), array_diff_key(Notifications::defaults(), ['file.downloaded' => 1]));
+	}
+
+	public function testAChoiceSurvivesATypeThatWasSwitchedOffForAWhile(): void
+	{
+		Notifications::saveDefaults(['file.expiring' => ['enabled' => true, 'app' => true, 'mail' => true]]);
+		Notifications::saveUserPrefs($this->userId, ['file.expiring' => ['app' => true, 'mail' => false]]);
+		Notifications::saveDefaults(['file.expiring' => ['enabled' => false, 'app' => true, 'mail' => true]]);
+
+		$screen = array_column(Notifications::userMatrix($this->userId), null, 'type');
+		$this->assertArrayNotHasKey('file.expiring', $screen);
+		$this->assertTrue(Notifications::saveUserPrefs($this->userId, $screen));
+
+		Notifications::saveDefaults(['file.expiring' => ['enabled' => true, 'app' => true, 'mail' => true]]);
+		$this->assertFalse(Notifications::allows($this->userId, 'file.expiring', 'mail'));
+	}
+
 	public function testOnceSuppressesRepeats(): void
 	{
 		for ($i = 0; $i < 3; $i++) {
@@ -230,6 +233,99 @@ final class NotificationRepositoryTest extends RepoTestCase
 		$this->assertSame(1, (int) $res['items'][0]['count']);
 	}
 
+	private function warn(): bool
+	{
+		return Notifications::send($this->userId, 'plan.expiring', ['subject' => 'Pro', 'group' => 'plan.expiring:777', 'once' => true, 'link' => '/premium']);
+	}
+
+	private static function mails(): int
+	{
+		return (int) Database::getInstance()->query('SELECT COUNT(*) FROM `' . Database::table('mail_outbox') . '`')->fetchColumn();
+	}
+
+	private function mailsOn(): void
+	{
+		Database::setSetting('email_from', 'noreply@example.test');
+		Notifications::saveUserPrefs($this->userId, ['plan.expiring' => ['app' => true, 'mail' => true]]);
+	}
+
+	/** @return array<string, array{0: callable(int): int}> */
+	public static function waysToTidyUp(): array
+	{
+		return [
+			'the whole list' => [static fn(int $user): int => NotificationRepository::clear($user)],
+			'one of them' => [static fn(int $user): int => NotificationRepository::delete($user, array_column(NotificationRepository::browse($user)['items'], 'id'))],
+			'what was read' => [static function (int $user): int {
+				NotificationRepository::markAllRead($user);
+				return NotificationRepository::clear($user, true);
+			}],
+		];
+	}
+
+	#[\PHPUnit\Framework\Attributes\DataProvider('waysToTidyUp')]
+	public function testAWarningThatWasRemovedDoesNotComeBack(callable $tidy): void
+	{
+		$this->mailsOn();
+		for ($i = 0; $i < 3; $i++) {
+			$this->assertSame($i === 0, $this->warn());
+			$this->assertSame($i === 0 ? 1 : 0, $tidy($this->userId));
+			$this->assertSame([0, 0, 0], [NotificationRepository::browse($this->userId)['total'], NotificationRepository::unreadCount($this->userId), NotificationRepository::freshCount($this->userId)]);
+		}
+		$this->assertSame(1, self::mails());
+	}
+
+	public function testAWarningPushedOutByOthersIsNotMailedAgain(): void
+	{
+		$this->mailsOn();
+		$this->warn();
+		NotificationRepository::markAllRead($this->userId);
+		for ($i = 0; $i < 505; $i++) {
+			NotificationRepository::push($this->userId, 'file.deleted', 'f' . $i);
+		}
+		$this->assertSame(500, NotificationRepository::browse($this->userId)['total']);
+		$this->warn();
+		$this->assertSame(1, self::mails());
+	}
+
+	public function testRemovedWarningsTakeNoRoomOnTheList(): void
+	{
+		$this->warn();
+		NotificationRepository::clear($this->userId);
+		for ($i = 0; $i < 500; $i++) {
+			NotificationRepository::push($this->userId, 'file.deleted', 'f' . $i);
+		}
+		$this->assertSame(500, NotificationRepository::browse($this->userId)['total']);
+		$this->assertFalse($this->warn(), 'and are remembered');
+	}
+
+	public function testAnEventWithoutAKeyIsReallyDeleted(): void
+	{
+		Notifications::send($this->userId, 'file.deleted', ['subject' => 'a.txt']);
+		$this->assertSame(1, NotificationRepository::clear($this->userId));
+		$this->assertSame(0, (int) Database::getInstance()->query('SELECT COUNT(*) FROM `' . Database::table('notifications') . '`')->fetchColumn());
+	}
+
+	public function testAFailureIsLoggedOnceForEachKind(): void
+	{
+		$table = Database::table('notifications');
+		$pdo = Database::getInstance();
+		$log = tempnam(sys_get_temp_dir(), 'fhlog');
+		$before = ini_set('error_log', $log);
+		$pdo->exec("RENAME TABLE `{$table}` TO `{$table}_away`");
+		try {
+			for ($i = 0; $i < 3; $i++) {
+				$this->assertFalse(Notifications::send($this->userId, 'security.webhook', ['subject' => 'secret name']));
+			}
+		} finally {
+			$pdo->exec("RENAME TABLE `{$table}_away` TO `{$table}`");
+			ini_set('error_log', (string) $before);
+		}
+		$written = (string) file_get_contents($log);
+		unlink($log);
+		$this->assertSame(1, substr_count($written, 'security.webhook'));
+		$this->assertStringNotContainsString('secret name', $written);
+	}
+
 	public function testBroadcastRespectsMutesAndIgnoresARetry(): void
 	{
 		$muted = $this->makeUser();
@@ -242,20 +338,16 @@ final class NotificationRepositoryTest extends RepoTestCase
 			return (int) $stmt->fetchColumn();
 		};
 
-		$first = Notifications::broadcastApp('Maintenance tonight', '/panel', 'broadcast:test:1');
+		$announce = static fn(): int => NotificationRepository::pushMany(Notifications::audience()['app'], 'system.announcement', 'Maintenance tonight', '/panel', 'broadcast:test:1');
+		$first = $announce();
 		$this->assertGreaterThanOrEqual(1, $first);
 		$this->assertSame(1, $count($this->userId));
 		$this->assertSame(0, $count($muted), 'a muted account stays muted');
 
-		$this->assertSame(0, Notifications::broadcastApp('Maintenance tonight', '/panel', 'broadcast:test:1'));
+		$this->assertSame(0, $announce());
 		$this->assertSame(1, $count($this->userId), 'a retried broadcast adds nothing');
 	}
 
-	/**
-	 * C-F25: "the same message within ten minutes is a retry" was a fixed wall-clock bucket, so
-	 * a retry two seconds after the first send could cross into the next bucket and send
-	 * everything again. The previous bucket is reused while its send is under ten minutes old.
-	 */
 	public function testABroadcastRetryAcrossTheBucketBoundaryKeepsTheFirstKey(): void
 	{
 		$now = 600 * 3000000 + 2;
@@ -266,7 +358,9 @@ final class NotificationRepositoryTest extends RepoTestCase
 		};
 
 		$this->assertSame($window, NotificationController::broadcastWindow('app', 'standard', 'Maintenance tonight', '', '', $now));
-		$this->assertGreaterThanOrEqual(1, Notifications::broadcastApp(
+		$this->assertGreaterThanOrEqual(1, NotificationRepository::pushMany(
+			Notifications::audience()['app'],
+			'system.announcement',
 			'Maintenance tonight',
 			'/panel',
 			'broadcast:' . sha1('Maintenance tonight') . ':' . ($window - 1)
@@ -285,11 +379,6 @@ final class NotificationRepositoryTest extends RepoTestCase
 		$this->assertSame($window, NotificationController::broadcastWindow('email', 'html', '', 'Planned work', 'The site is down at night.', $now));
 	}
 
-	/**
-	 * The shape a row is rendered into. The sentence itself is not asserted: this suite runs
-	 * without the i18n layer (bootstrap stubs `__()` to return the key), which is deliberate —
-	 * these are DB tests. What matters here is that every field the list needs comes back.
-	 */
 	public function testRenderProducesTheFieldsTheListNeeds(): void
 	{
 		NotificationRepository::push($this->userId, 'file.downloaded', 'raport.pdf', '/x', [], 'g', 3);
