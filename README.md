@@ -53,6 +53,46 @@ into memory.
 - Windows launchers, native Debian systemd services and a Docker Compose option that CI installs
   and exercises end to end.
 
+## Screenshots
+
+*Version 2.83.2 with made-up files and accounts. Click a picture to see it in full size.*
+
+<table>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/images/upload.webp"><img src="docs/images/upload.webp" alt="The home page: files being uploaded, the options for new files and the finished links" width="100%"></a>
+      <p align="center"><em>The home page. A password, an end date and a download limit are set before the upload, and every
+      file gets a short link, a QR code and a delete token.</em></p>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/images/download.webp"><img src="docs/images/download.webp" alt="The page of a file with the preview of a picture" width="100%"></a>
+      <p align="center"><em>The page behind a link, with a preview of pictures, films, sound, PDF and text.</em></p>
+      <a href="docs/images/drop-box.webp"><img src="docs/images/drop-box.webp" alt="A drop box: a page where people without an account put files for its owner" width="100%"></a>
+      <p align="center"><em>A drop box: people without an account put files straight on yours.</em></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/images/my-files.webp"><img src="docs/images/my-files.webp" alt="My files in the panel, three of them ticked" width="100%"></a>
+      <p align="center"><em>My files: search, filters, and options of many files at once.</em></p>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/images/dashboard.webp"><img src="docs/images/dashboard.webp" alt="The dashboard of the panel: the state of the service, traffic and the most downloaded files" width="100%"></a>
+      <p align="center"><em>The dashboard: does every part of the service work, traffic, what is downloaded most.</em></p>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" valign="top">
+      <a href="docs/images/settings.webp"><img src="docs/images/settings.webp" alt="Settings of the groups in the light theme" width="100%"></a>
+      <p align="center"><em>Settings, here the limits and permissions of groups, in the light theme.</em></p>
+    </td>
+    <td width="50%" valign="top">
+      <a href="docs/images/phone.webp"><img src="docs/images/phone.webp" alt="Three screens on a phone: the page of a file, a collection and the dashboard" width="100%"></a>
+      <p align="center"><em>On a phone: a file, a collection and the dashboard.</em></p>
+    </td>
+  </tr>
+</table>
+
 ## Architecture
 
 ```text

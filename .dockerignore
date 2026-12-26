@@ -47,6 +47,7 @@ dist/
 
 # Development-only sources and reports
 tests/
+docs/images/
 requirements-dev.txt
 requirements-dev-lock.txt
 composer.json

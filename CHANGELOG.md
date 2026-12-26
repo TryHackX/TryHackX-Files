@@ -7,6 +7,14 @@ Notable TryHackX Files changes are recorded here. The format follows
 Only the newest release is supported. Listed are its changes and those of 2.82.0, the big release it builds on; an
 upgrade from any older release follows [docs/MIGRATION.md](docs/MIGRATION.md).
 
+## [2.83.2] - 2026-12-26
+
+### Added
+
+- Screenshots in the README: the home page, the page of a file, a drop box, My files, the dashboard, the settings and
+  the site on a phone, all with made-up data. They are in `docs/images/` and stay out of the Docker image. The program
+  itself has not changed.
+
 ## [2.83.1] - 2026-12-25
 
 ### Fixed

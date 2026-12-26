@@ -5,7 +5,7 @@ if (basename($_SERVER['PHP_SELF']) === 'config.php') {
 	exit('Direct access forbidden');
 }
 
-define('APP_VERSION', '2.83.1');
+define('APP_VERSION', '2.83.2');
 define('APP_ROOT', dirname(__FILE__));
 define('PROJECT_ROOT', dirname(APP_ROOT));
 
