@@ -7,6 +7,13 @@ Notable TryHackX Files changes are recorded here. The format follows
 Only the newest release is supported. Listed are its changes and those of 2.82.0, the big release it builds on; an
 upgrade from any older release follows [docs/MIGRATION.md](docs/MIGRATION.md).
 
+## [2.83.3] - 2026-12-26
+
+### Added
+
+- README: a chapter [Support the project](README.md#support-the-project), with a button at the top that leads to it. The
+  program itself has not changed.
+
 ## [2.83.2] - 2026-12-26
 
 ### Added

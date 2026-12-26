@@ -1,6 +1,6 @@
 # Upgrading an existing TryHackX Files installation
 
-This guide upgrades a running installation to **2.83.2**, database schema **68**. It works from any
+This guide upgrades a running installation to **2.83.3**, database schema **68**. It works from any
 older release: all missing database steps run in one go. Containers have their own guide,
 [DOCKER.md](DOCKER.md).
 

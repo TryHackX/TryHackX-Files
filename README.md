@@ -16,8 +16,32 @@ into memory.
 ![MySQL](https://img.shields.io/badge/MySQL%208.0.1%2B%20%7C%20MariaDB%2010.6%2B-4479A1?logo=mysql&logoColor=white)
 ![Platform](https://img.shields.io/badge/Windows%20%7C%20Debian-informational)
 ![License](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue)
+[![Donate: XMR · BTC · ETH](https://img.shields.io/badge/donate-XMR%20%C2%B7%20BTC%20%C2%B7%20ETH-f26822.svg)](#support-the-project)
 
 </div>
+
+## Support the project
+
+TryHackX Files is written and maintained in spare time, and anybody may use it for noncommercial purposes. If it is useful
+to you, please consider a donation: it pays for the server and keeps new releases coming. Any amount helps. Thank you!
+
+<table>
+  <thead>
+    <tr><th>Currency</th><th>Network</th></tr>
+  </thead>
+  <tbody>
+    <tr><td><b>Monero</b> (XMR)</td><td>Monero</td></tr>
+    <tr><td colspan="2"><code>45hvee4Jv7qeAm6SrBzXb9YVjb8DkHtFtFh7qkDMxS9zYX3NRi1dV27MtSdVC5X8T1YVoiG8XFiJkh4p9UncqWGxHi4tiwk</code></td></tr>
+    <tr><td><b>Bitcoin</b> (BTC)</td><td>Bitcoin (on-chain)</td></tr>
+    <tr><td colspan="2"><code>bc1qncavcek4kknpvykedxas8kxash9kdng990qed2</code></td></tr>
+    <tr><td><b>Ethereum</b> (ETH)</td><td>Ethereum (mainnet)</td></tr>
+    <tr><td colspan="2"><code>0xa3d38d5Cf202598dd782C611e9F43f342C967cF5</code></td></tr>
+  </tbody>
+</table>
+
+Send each coin only over the network named beside it. A transfer over a different network may never arrive. The same
+addresses are on the home page of [tracker.tryhackx.org](https://tracker.tryhackx.org/), so you can compare each one with
+a second source before you send.
 
 ## Features
 
@@ -55,7 +79,7 @@ into memory.
 
 ## Screenshots
 
-*Version 2.83.2 with made-up files and accounts. Click a picture to see it in full size.*
+*Version 2.83.3 with made-up files and accounts. Click a picture to see it in full size.*
 
 <table>
   <tr>
