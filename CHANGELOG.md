@@ -7,6 +7,12 @@ Notable TryHackX Files changes are recorded here. The format follows
 Only the newest release is supported. Listed are its changes and those of 2.82.0, the big release it builds on; an
 upgrade from any older release follows [docs/MIGRATION.md](docs/MIGRATION.md).
 
+## [2.83.5] - 2026-12-31
+
+### Changed
+
+- The transfer server runs on FastAPI 0.169.1. The program itself has not changed.
+
 ## [2.83.4] - 2026-12-30
 
 ### Changed
