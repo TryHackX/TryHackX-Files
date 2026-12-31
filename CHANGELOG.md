@@ -7,6 +7,12 @@ Notable TryHackX Files changes are recorded here. The format follows
 Only the newest release is supported. Listed are its changes and those of 2.82.0, the big release it builds on; an
 upgrade from any older release follows [docs/MIGRATION.md](docs/MIGRATION.md).
 
+## [2.83.6] - 2026-12-31
+
+### Changed
+
+- The transfer server uses annotated-types 0.9.0. The program itself has not changed.
+
 ## [2.83.5] - 2026-12-31
 
 ### Changed
